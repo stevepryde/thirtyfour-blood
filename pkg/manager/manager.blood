@@ -1,3 +1,580 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 namespace thirtyfour.manager
 
-pub const MANAGER_MODULE_READY: bool = true
+@derive(std.Eq, std.Hash)
+priv struct LocalVersionKey {
+    pub browser: BrowserKind,
+    pub custom_binary: Option<str>,
+}
+
+@derive(std.Eq, std.Hash)
+priv struct ResolvedVersionKey {
+    pub browser: BrowserKind,
+    pub local_version: Option<str>,
+    pub caps_version: Option<str>,
+}
+
+priv struct PoolSlot {
+    pub key: DriverKey,
+    pub process: ManagedDriverProcess,
+    pub active_leases: u64,
+}
+
+priv struct DriverPoolState {
+    pub entries: Vec<PoolSlot>,
+    pub local_versions: Map<LocalVersionKey, str>,
+    pub resolved_versions: Map<ResolvedVersionKey, str>,
+}
+
+priv fn pool_find_index(entries: Vec<PoolSlot>, key: DriverKey) -> Option<u64> {
+    let n: u64 = entries.len()
+    for i in 0u64..n {
+        if entries[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn pool_find_index_by_id(entries: Vec<PoolSlot>, driver_id: DriverId) -> Option<u64> {
+    let n: u64 = entries.len()
+    for i in 0u64..n {
+        if entries[i].process.driver_id == driver_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn pool_remove(mut entries: Vec<PoolSlot>, key: DriverKey) -> Option<PoolSlot> {
+    match pool_find_index(entries, key) {
+        .None => .None,
+        .Some(idx) => match (try entries.swap_remove(idx)) {
+            .Ok(slot) => .Some(move slot),
+            .Err(_) => .None,
+        },
+    }
+}
+
+priv fn pool_remove_by_id(mut entries: Vec<PoolSlot>, driver_id: DriverId) -> Option<PoolSlot> {
+    match pool_find_index_by_id(entries, driver_id) {
+        .None => .None,
+        .Some(idx) => match (try entries.swap_remove(idx)) {
+            .Ok(slot) => .Some(move slot),
+            .Err(_) => .None,
+        },
+    }
+}
+
+priv fn pool_drop_state(move st: DriverPoolState) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let DriverPoolState { entries, local_versions: _, resolved_versions: _ } = move st
+    entries.drain_with(|move slot: PoolSlot| {
+        let PoolSlot { key: _, process, active_leases: _ } = move slot
+        try {
+            process.shutdown_with_budget(0u64)?
+        } catch {
+            err => {
+                let _ = err
+            },
+        }
+    })
+}
+
+/// An active lease on a managed driver process returned by
+/// `WebDriverManager.acquire_driver`.
+///
+/// Explicitly release via `DriverLease.release(move lease, session_id, cleanup_profile)`.
+/// Bound to its exact `driver_id`; when the last lease on that `driver_id`
+/// releases, the underlying driver is gracefully shut down and reaped.
+pub struct DriverLease {
+    pub driver_id: DriverId,
+    pub browser: BrowserKind,
+    pub version: str,
+    pub url: str,
+    pub port: u16,
+    pub shutdown_timeout_ms: u64,
+    pub log_sink: DriverLogSink,
+    priv status_sink: StatusSink,
+    priv key: DriverKey,
+    priv pool: std.sync.Shared<std.sync.Mutex<DriverPoolState>>,
+}
+
+/// Drain any newly written stdout/stderr lines from the underlying driver
+/// process into `lease.log_sink`.
+pub fn DriverLease.drain_logs(lease: DriverLease) needs { std.sys.Fs } {
+    std.sync.Shared.with_mutex<DriverPoolState, ()>(lease.pool, |mut st: DriverPoolState| {
+        if pool_remove_by_id(mut st.entries, lease.driver_id) is .Some(slot) {
+            let s: PoolSlot = move slot
+            s.process.drain_logs()
+            st.entries.push_linear(move s)
+        }
+    })
+}
+
+/// Release this driver lease.
+///
+/// If `session_id` is provided, emits `Status.SessionEnded`. If
+/// `cleanup_profile` and `session_id` are both provided and
+/// `shutdown_timeout_ms > 0`, waits for managed Chromium/Edge profile cleanup
+/// while still holding the lease. Decrements/removes ONLY the pool entry
+/// matching this lease's exact `driver_id`; when that entry's final active
+/// lease releases, shuts down the managed driver process with the remaining
+/// grace budget and propagates any cleanup error (`ARCH-3`).
+pub fn DriverLease.release(
+    move lease: DriverLease,
+    session_id: Option<str>,
+    cleanup_profile: Option<str>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+  fails { Error } {
+    let DriverLease {
+        driver_id,
+        browser,
+        version: _,
+        url,
+        port: _,
+        shutdown_timeout_ms,
+        log_sink,
+        status_sink,
+        key,
+        pool,
+    } = move lease
+    let first_err: Option<Error> = .None
+    let budget_ns: u64 = std.u64.saturating_mul(shutdown_timeout_ms, 1_000_000u64)
+    let deadline_ns: u64 = std.u64.saturating_add(std.sys.Clock.now(), budget_ns)
+    if session_id is .Some(sid) {
+        if cleanup_profile is .Some(profile) {
+            if shutdown_timeout_ms > 0u64 {
+                wait_for_chromium_cleanup(profile, url, sid, deadline_ns)
+            }
+        }
+        status_sink.emit(.SessionEnded { browser, session_id: sid.clone() })
+    }
+    let to_shutdown: Option<ManagedDriverProcess> = std.sync.Shared.with_mutex<DriverPoolState, Option<ManagedDriverProcess>>(
+        pool,
+        |mut st: DriverPoolState| -> Option<ManagedDriverProcess> {
+            match pool_remove_by_id(mut st.entries, driver_id) {
+                .None => .None,
+                .Some(slot) => {
+                    let s: PoolSlot = move slot
+                    if s.key == key && s.active_leases <= 1u64 {
+                        let PoolSlot { key: _, process, active_leases: _ } = move s
+                        .Some(move process)
+                    } else if s.key == key {
+                        s.active_leases -= 1u64
+                        st.entries.push_linear(move s)
+                        .None
+                    } else {
+                        st.entries.push_linear(move s)
+                        .None
+                    }
+                },
+            }
+        },
+    )
+    if move to_shutdown is .Some(proc) {
+        let now: u64 = std.sys.Clock.now()
+        let rem_ms: u64 = if now < deadline_ns {
+            (deadline_ns - now) / 1_000_000u64
+        } else {
+            0u64
+        }
+        let sd_err: Option<Error> = try {
+            proc.shutdown_with_budget(rem_ms)?
+            .None
+        } catch {
+            err => .Some(err),
+        }
+        if move sd_err is .Some(err) {
+            if first_err is .None {
+                first_err = .Some(move err)
+            }
+        }
+    }
+    log_sink.release()
+    status_sink.release()
+    std.sync.Shared.release_mutex_with<DriverPoolState>(move pool, |move st: DriverPoolState| {
+        pool_drop_state(move st)
+    })
+    if move first_err is .Some(err) {
+        fail err
+    }
+}
+
+/// Auto-download and lifetime-managed local WebDriver process manager.
+///
+/// Explicitly clean up with `WebDriverManager.shutdown_all(move mgr)`.
+pub struct WebDriverManager {
+    pub config: WebDriverManagerConfig,
+    pub platform: HostPlatform,
+    pub status_sink: StatusSink,
+    pub log_sink: DriverLogSink,
+    priv pool: std.sync.Shared<std.sync.Mutex<DriverPoolState>>,
+    priv next_driver_id: std.sync.Shared<std.sync.Atomic<u64>>,
+}
+
+/// Create a fresh `WebDriverManagerBuilder`.
+pub fn WebDriverManager.builder() -> WebDriverManagerBuilder {
+    WebDriverManagerBuilder.new()
+}
+
+/// Share the manager's `StatusSink` for external inspection.
+pub fn WebDriverManager.status_sink_handle(mgr: WebDriverManager) -> StatusSink {
+    mgr.status_sink.share()
+}
+
+/// Share the manager's `DriverLogSink` for external inspection.
+pub fn WebDriverManager.log_sink_handle(mgr: WebDriverManager) -> DriverLogSink {
+    mgr.log_sink.share()
+}
+
+/// Mint a unique monotonic `DriverId`.
+pub fn WebDriverManager.mint_driver_id(mgr: WebDriverManager) -> DriverId {
+    let raw: u64 = std.sync.Shared.with<std.sync.Atomic<u64>, u64>(
+        mgr.next_driver_id,
+        |a: std.sync.Atomic<u64>| -> u64 { a.fetch_add(1u64, std.sync.Ordering.Relaxed) },
+    )
+    DriverId.new(raw)
+}
+
+/// Build the `DownloadConfig` corresponding to this manager's settings.
+pub fn WebDriverManager.download_config(mgr: WebDriverManager) -> DownloadConfig {
+    DownloadConfig {
+        cache_dir: mgr.config.cache_dir.clone(),
+        mirrors: mgr.config.mirrors.clone(),
+        download_timeout_ms: mgr.config.download_timeout_ms,
+        offline: mgr.config.offline,
+        retry_base_delay_ms: mgr.config.retry_base_delay_ms,
+    }
+}
+
+priv fn resolve_local_version_cached(
+    mgr: WebDriverManager,
+    browser: BrowserKind,
+    custom_binary: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let key = LocalVersionKey { browser, custom_binary: custom_binary.clone() }
+    let cached: Option<str> = std.sync.Shared.with_mutex<DriverPoolState, Option<str>>(
+        mgr.pool,
+        |mut st: DriverPoolState| -> Option<str> {
+            match st.local_versions.get_view(key) {
+                .Some(v) => .Some(v.to_owned()),
+                .None => .None,
+            }
+        },
+    )
+    if cached is .Some(v) {
+        return v
+    }
+    let detected: str = detect_local_version_for(browser, custom_binary, mgr.platform, mgr.status_sink)?
+    std.sync.Shared.with_mutex<DriverPoolState, ()>(mgr.pool, |mut st: DriverPoolState| {
+        st.local_versions.insert(key.clone(), detected.clone())
+    })
+    detected
+}
+
+priv fn resolve_version_cached(
+    mgr: WebDriverManager,
+    browser: BrowserKind,
+    local_ver: Option<str>,
+    caps_ver: Option<str>,
+    platform: HostPlatform,
+) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    if mgr.config.version is .Latest {
+        return resolve_driver_version(
+            mgr.download_config(),
+            browser,
+            mgr.config.version,
+            local_ver,
+            caps_ver,
+            mgr.status_sink,
+            platform,
+        )?
+    }
+    let key = ResolvedVersionKey {
+        browser,
+        local_version: local_ver.clone(),
+        caps_version: caps_ver.clone(),
+    }
+    let cached: Option<str> = std.sync.Shared.with_mutex<DriverPoolState, Option<str>>(
+        mgr.pool,
+        |mut st: DriverPoolState| -> Option<str> {
+            match st.resolved_versions.get_view(key) {
+                .Some(v) => .Some(v.to_owned()),
+                .None => .None,
+            }
+        },
+    )
+    if cached is .Some(v) {
+        return v
+    }
+    let resolved: str = resolve_driver_version(
+        mgr.download_config(),
+        browser,
+        mgr.config.version,
+        local_ver,
+        caps_ver,
+        mgr.status_sink,
+        platform,
+    )?
+    std.sync.Shared.with_mutex<DriverPoolState, ()>(mgr.pool, |mut st: DriverPoolState| {
+        st.resolved_versions.insert(key.clone(), resolved.clone())
+    })
+    resolved
+}
+
+/// Resolve the driver version and ensure the driver binary exists on disk,
+/// returning `(resolved_version, binary_path)`.
+pub fn WebDriverManager.ensure_driver(
+    mgr: WebDriverManager,
+    browser: BrowserKind,
+    caps: thirtyfour.protocol.Capabilities,
+) -> (str, str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    if mgr.config.driver_paths.get_view(browser) is .Some(manual_path) {
+        let owned_path: str = manual_path.to_owned()
+        let ver: str = "manual:${owned_path}"
+        return (move ver, move owned_path)
+    }
+    let platform: HostPlatform = mgr.platform
+    let local_ver: Option<str> = match mgr.config.version {
+        .MatchLocalBrowser => {
+            let custom: Option<str> = browser.binary_from_caps(caps)
+            .Some(resolve_local_version_cached(mgr, browser, custom)?)
+        },
+        _ => .None,
+    }
+    let caps_ver: Option<str> = match caps.get("browserVersion") {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+    let resolved: str = resolve_version_cached(mgr, browser, local_ver, caps_ver, platform)?
+    let bin_path: str = ensure_driver_binary(
+        mgr.download_config(),
+        browser,
+        resolved,
+        mgr.status_sink,
+        platform,
+    )?
+    (move resolved, move bin_path)
+}
+
+priv fn try_reuse_driver(
+    mgr: WebDriverManager,
+    key: DriverKey,
+) -> Option<DriverLease> {
+    let reused: Option<DriverLease> = std.sync.Shared.with_mutex<DriverPoolState, Option<DriverLease>>(
+        mgr.pool,
+        |mut st: DriverPoolState| -> Option<DriverLease> {
+            match pool_remove(mut st.entries, key) {
+                .None => .None,
+                .Some(slot) => {
+                    let s: PoolSlot = move slot
+                    s.active_leases += 1u64
+                    let lease = DriverLease {
+                        driver_id: s.process.driver_id,
+                        browser: s.process.browser,
+                        version: s.process.version.clone(),
+                        url: s.process.url(),
+                        port: s.process.port,
+                        shutdown_timeout_ms: mgr.config.shutdown_timeout_ms,
+                        log_sink: s.process.log_sink.share(),
+                        status_sink: mgr.status_sink.share(),
+                        key: key.clone(),
+                        pool: std.sync.Shared.share<std.sync.Mutex<DriverPoolState>>(mgr.pool),
+                    }
+                    st.entries.push_linear(move s)
+                    .Some(move lease)
+                },
+            }
+        },
+    )
+    if reused is .Some(lease) {
+        mgr.status_sink.emit(.DriverReused {
+            browser: lease.browser,
+            version: lease.version.clone(),
+            url: lease.url.clone(),
+        })
+    }
+    reused
+}
+
+/// Ensure a driver is running for `caps` (reusing a live driver for the same
+/// `(browser, version, host)` if present, or downloading & spawning a new one)
+/// and return an owned `DriverLease`.
+///
+/// Lookup-and-insertion is atomic under the pool mutex so concurrent
+/// acquisitions for the same `DriverKey` can never insert duplicate entries:
+/// any losing spawn is immediately shut down and the winning entry's lease
+/// count is incremented atomically.
+pub fn WebDriverManager.acquire_driver(
+    mgr: WebDriverManager,
+    caps: thirtyfour.protocol.Capabilities,
+) -> DriverLease
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let browser: BrowserKind = BrowserKind.from_capabilities(caps)?
+    mgr.status_sink.emit(.BrowserKindResolved { browser })
+    let (version, binary): (str, str) = mgr.ensure_driver(browser, caps)?
+    let key = DriverKey {
+        browser,
+        version: version.clone(),
+        host: mgr.config.host.clone(),
+    }
+    if try_reuse_driver(mgr, key) is .Some(lease) {
+        return lease
+    }
+    let extra_args: Vec<str> = match mgr.config.driver_args.get_view(browser) {
+        .Some(v) => v.to_owned(),
+        .None => Vec.new<str>(),
+    }
+    let spawn_cfg = SpawnConfig {
+        host: mgr.config.host.clone(),
+        ready_timeout_ms: mgr.config.ready_timeout_ms,
+        shutdown_timeout_ms: mgr.config.shutdown_timeout_ms,
+        stdio: mgr.config.stdio,
+        extra_args,
+        log_dir: mgr.config.log_dir.clone(),
+    }
+    let driver_id: DriverId = mgr.mint_driver_id()
+    let proc_log_sink: DriverLogSink = DriverLogSink.new()
+    proc_log_sink.attach(mgr.log_sink.share())
+    let proc: ManagedDriverProcess = try {
+        ManagedDriverProcess.spawn(
+            binary,
+            browser,
+            version,
+            driver_id,
+            spawn_cfg,
+            mgr.status_sink,
+            proc_log_sink,
+        )?
+    } catch {
+        err => {
+            proc_log_sink.release()
+            fail err
+        },
+    }
+    proc_log_sink.release()
+
+    // Single atomic mutex critical section: either reuse the winning live
+    // entry (returning our redundant `proc` for immediate shutdown) or insert
+    // `proc` as the sole entry for `key`.
+    let (lease, redundant): (DriverLease, Option<ManagedDriverProcess>) =
+        std.sync.Shared.with_mutex<DriverPoolState, (DriverLease, Option<ManagedDriverProcess>)>(
+            mgr.pool,
+            |mut st: DriverPoolState| -> (DriverLease, Option<ManagedDriverProcess>) {
+                match pool_remove(mut st.entries, key) {
+                    .Some(existing) => {
+                        let s: PoolSlot = move existing
+                        s.active_leases += 1u64
+                        let winner_lease = DriverLease {
+                            driver_id: s.process.driver_id,
+                            browser: s.process.browser,
+                            version: s.process.version.clone(),
+                            url: s.process.url(),
+                            port: s.process.port,
+                            shutdown_timeout_ms: mgr.config.shutdown_timeout_ms,
+                            log_sink: s.process.log_sink.share(),
+                            status_sink: mgr.status_sink.share(),
+                            key: key.clone(),
+                            pool: std.sync.Shared.share<std.sync.Mutex<DriverPoolState>>(mgr.pool),
+                        }
+                        st.entries.push_linear(move s)
+                        (move winner_lease, .Some(move proc))
+                    },
+                    .None => {
+                        let fresh_lease = DriverLease {
+                            driver_id: proc.driver_id,
+                            browser: proc.browser,
+                            version: proc.version.clone(),
+                            url: proc.url(),
+                            port: proc.port,
+                            shutdown_timeout_ms: mgr.config.shutdown_timeout_ms,
+                            log_sink: proc.log_sink.share(),
+                            status_sink: mgr.status_sink.share(),
+                            key: key.clone(),
+                            pool: std.sync.Shared.share<std.sync.Mutex<DriverPoolState>>(mgr.pool),
+                        }
+                        st.entries.push_linear(PoolSlot {
+                            key: key.clone(),
+                            process: move proc,
+                            active_leases: 1u64,
+                        })
+                        (move fresh_lease, .None)
+                    },
+                }
+            },
+        )
+    if move redundant is .Some(extra_proc) {
+        mgr.status_sink.emit(.DriverReused {
+            browser: lease.browser,
+            version: lease.version.clone(),
+            url: lease.url.clone(),
+        })
+        let cleanup_res: Result<(), Error> = try {
+            extra_proc.shutdown_with_budget(0u64)?
+            .Ok(())
+        } catch {
+            err => .Err(err),
+        }
+        if move cleanup_res is .Err(err) {
+            try {
+                lease.release(.None, .None)?
+            } catch {
+                rel_err => fail Error.Spawn {
+                    msg: "redundant driver cleanup failed (${std.text.show(err)}); lease release also failed (${std.text.show(rel_err)})",
+                },
+            }
+            fail err
+        }
+    }
+    lease
+}
+
+/// Shut down all live managed driver processes held by this manager, release
+/// its owned shared handles, and propagate the first cleanup error if any.
+pub fn WebDriverManager.shutdown_all(
+    move mgr: WebDriverManager,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+  fails { Error } {
+    let WebDriverManager { config, status_sink, log_sink, pool, next_driver_id } = move mgr
+    let procs: Vec<ManagedDriverProcess> = std.sync.Shared.with_mutex<DriverPoolState, Vec<ManagedDriverProcess>>(
+        pool,
+        |mut st: DriverPoolState| -> Vec<ManagedDriverProcess> {
+            let out = Vec.new_linear<ManagedDriverProcess>()
+            while !st.entries.is_empty() {
+                if (try st.entries.pop_linear()) is .Ok(slot) {
+                    let PoolSlot { key: _, process, active_leases: _ } = move slot
+                    out.push_linear(move process)
+                }
+            }
+            out
+        },
+    )
+    let first_err: Option<Error> = .None
+    procs.drain_with(|move proc: ManagedDriverProcess| {
+        let sd_err: Option<Error> = try {
+            proc.shutdown_with_budget(config.shutdown_timeout_ms)?
+            .None
+        } catch {
+            err => .Some(err),
+        }
+        if move sd_err is .Some(err) {
+            if first_err is .None {
+                first_err = .Some(move err)
+            }
+        }
+    })
+    log_sink.release()
+    status_sink.release()
+    std.sync.Shared.release_atomic<u64>(move next_driver_id)
+    std.sync.Shared.release_mutex_with<DriverPoolState>(move pool, |move st: DriverPoolState| {
+        pool_drop_state(move st)
+    })
+    if move first_err is .Some(err) {
+        fail err
+    }
+}

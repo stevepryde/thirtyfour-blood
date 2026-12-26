@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+pub const MAX_DRIVER_BINARY_BYTES: u64 = 134_217_728u64
+priv const ARCHIVE_MAX_TOTAL_BYTES: u64 = 268_435_456u64
+priv const TAR_INITIAL_CAPACITY_CAP: u64 = 1_048_576u64
+priv const POSIX_EXEC_MASK: u16 = 73u16 // 0o111
+priv const POSIX_DRIVER_MODE: u32 = 493u32 // 0o755
+
+/// Decode text returned by msedgedriver `LATEST_*` endpoints, handling UTF-16
+/// LE with BOM (`0xFF 0xFE`) as well as UTF-8.
+pub fn decode_edge_text(bytes: [u8]) -> str {
+    let n: u64 = bytes.len()
+    if n >= 2u64 && bytes[0u64] == 0xFFu8 && bytes[1u64] == 0xFEu8 {
+        let b = std.text.Builder.with_capacity(n / 2u64)
+        let i: u64 = 2u64
+        while i + 1u64 < n {
+            let lo: u32 = bytes[i].to_u32()
+            let hi: u32 = bytes[i + 1u64].to_u32()
+            let unit: u32 = lo | (hi << 8u32)
+            i += 2u64
+            if unit >= 0xD800u32 && unit <= 0xDBFFu32 {
+                if i + 1u64 < n {
+                    let lo2: u32 = bytes[i].to_u32()
+                    let hi2: u32 = bytes[i + 1u64].to_u32()
+                    let next: u32 = lo2 | (hi2 << 8u32)
+                    if next >= 0xDC00u32 && next <= 0xDFFFu32 {
+                        i += 2u64
+                        let cp: u32 = 0x10000u32
+                            + ((unit - 0xD800u32) << 10u32)
+                            + (next - 0xDC00u32)
+                        let _ = b.push_scalar(cp)
+                    } else {
+                        let _ = b.push_scalar(0xFFFDu32)
+                    }
+                } else {
+                    let _ = b.push_scalar(0xFFFDu32)
+                }
+            } else if unit >= 0xDC00u32 && unit <= 0xDFFFu32 {
+                let _ = b.push_scalar(0xFFFDu32)
+            } else {
+                let _ = b.push_scalar(unit)
+            }
+        }
+        return b.finish()
+    }
+    let b = std.text.Builder.with_capacity(n)
+    b.push_utf8_lossy(bytes)
+    b.finish()
+}
+
+/// Extract the final path component (handling both `/` and `\`).
+pub fn path_basename(entry_path: str) -> str {
+    let bytes: [u8] = entry_path
+    let end: u64 = bytes.len()
+    while end > 0u64 && (bytes[end - 1u64] == 47u8 || bytes[end - 1u64] == 92u8) {
+        end -= 1u64
+    }
+    let start: u64 = end
+    while start > 0u64 && bytes[start - 1u64] != 47u8 && bytes[start - 1u64] != 92u8 {
+        start -= 1u64
+    }
+    entry_path[start..end].clone()
+}
+
+priv fn is_zip_regular_file_entry(entry: zip.Entry) -> bool {
+    if entry.path.ends_with("/") || entry.path.ends_with("\\") {
+        return false
+    }
+    let unix_mode: u32 = entry.external_attrs >> 16u32
+    let unix_type: u32 = unix_mode & 0xF000u32
+    // Reject Unix directories (0o040000 = 0x4000), symlinks (0o120000 = 0xA000),
+    // and any non-regular Unix file type (when mode is present, must be 0o100000 = 0x8000).
+    if unix_type == 0x4000u32 || unix_type == 0xA000u32 {
+        return false
+    }
+    if unix_type != 0u32 && unix_type != 0x8000u32 {
+        return false
+    }
+    // Reject MS-DOS directory attribute bit (0x10) when no Unix file type is set.
+    if unix_type == 0u32 && (entry.external_attrs & 0x10u32) != 0u32 {
+        return false
+    }
+    true
+}
+
+/// Extract the driver executable `exe_name` from an in-memory ZIP archive
+/// (matching basename whether nested or top-level). Rejects directory entries,
+/// Unix symlinks, non-regular entries, and empty payloads.
+pub fn extract_zip_binary(archive_bytes: [u8], exe_name: str) -> Vec<u8> fails { Error } {
+    let opts = zip.Options {
+        max_archive_bytes: ARCHIVE_MAX_TOTAL_BYTES,
+        max_entry_bytes: MAX_DRIVER_BINARY_BYTES,
+        max_inflated_bytes: ARCHIVE_MAX_TOTAL_BYTES,
+        max_inflate_bytes: MAX_DRIVER_BINARY_BYTES,
+    }
+    let archive: zip.Archive = try {
+        zip.Archive.from_bytes_with(archive_bytes, opts)?
+    } catch {
+        err => fail Error.Extract { msg: "invalid zip archive: ${std.text.show(err)}" },
+    }
+    let entries: [zip.Entry] = archive.entries()
+    let count: u64 = entries.len()
+    for i in 0u64..count {
+        if !is_zip_regular_file_entry(entries[i]) {
+            continue
+        }
+        let base: str = path_basename(entries[i].path)
+        if base == exe_name {
+            let expected: u64 = entries[i].uncompressed_size
+            if expected == 0u64 {
+                fail Error.Extract { msg: "extracted driver binary $exe_name is empty" }
+            }
+            let extracted: Vec<u8> = try {
+                archive.bytes_at(i, opts)?
+            } catch {
+                err => fail Error.Extract {
+                    msg: "failed to decode $exe_name from zip: ${std.text.show(err)}",
+                },
+            }
+            if extracted.is_empty() {
+                fail Error.Extract { msg: "extracted driver binary $exe_name is empty" }
+            }
+            if extracted.len() != expected {
+                fail Error.Extract {
+                    msg: "driver binary truncated: expected $expected bytes, got ${extracted.len()}",
+                }
+            }
+            return extracted
+        }
+    }
+    fail Error.Extract { msg: "$exe_name not found inside zip archive" }
+}
+
+/// Extract the driver executable `exe_name` from an in-memory `.tar.gz`
+/// archive, bounding entry sizes and initial reservations and verifying regular
+/// file kind and non-empty declared length.
+pub fn extract_tar_gz_binary(archive_bytes: [u8], exe_name: str) -> Vec<u8> fails { Error } {
+    let tar_bytes: Vec<u8> = try {
+        std.compress.gzip.decompress(archive_bytes, ARCHIVE_MAX_TOTAL_BYTES)?
+    } catch {
+        err => fail Error.Extract { msg: "invalid gzip stream: ${std.text.show(err)}" },
+    }
+    let tar_opts = tar.Options {
+        max_entry_bytes: MAX_DRIVER_BINARY_BYTES,
+        ..tar.Options.extract()
+    }
+    let reader: tar.Reader = tar.Reader.with_options(tar_opts)
+    reader.push(tar_bytes.view_of())
+    reader.finish()
+
+    let collecting: bool = false
+    let expected_size: u64 = 0u64
+    let out: Vec<u8> = Vec.new<u8>()
+    loop {
+        let step: tar.Step = try {
+            reader.next()?
+        } catch {
+            err => fail Error.Extract { msg: "invalid tar archive: ${std.text.show(err)}" },
+        }
+        match move step {
+            .Entry { header } => {
+                let is_dir_name: bool = header.path.ends_with("/") || header.path.ends_with("\\")
+                let base: str = path_basename(header.path)
+                if (header.kind is .Regular) && !is_dir_name && base == exe_name {
+                    if header.size > MAX_DRIVER_BINARY_BYTES {
+                        fail Error.Extract {
+                            msg: "driver binary $exe_name exceeds limit: ${header.size} > $MAX_DRIVER_BINARY_BYTES",
+                        }
+                    }
+                    if header.size == 0u64 {
+                        fail Error.Extract { msg: "extracted driver binary $exe_name is empty" }
+                    }
+                    collecting = true
+                    expected_size = header.size
+                    let initial_cap: u64 = std.num.min<u64>(header.size, TAR_INITIAL_CAPACITY_CAP)
+                    out = Vec.with_capacity<u8>(initial_cap)
+                } else {
+                    collecting = false
+                }
+            },
+            .Data { at, len } => {
+                if collecting {
+                    if len > MAX_DRIVER_BINARY_BYTES || out.len() > MAX_DRIVER_BINARY_BYTES - len {
+                        fail Error.Extract {
+                            msg: "driver binary $exe_name exceeds limit of $MAX_DRIVER_BINARY_BYTES bytes",
+                        }
+                    }
+                    if out.len() + len > expected_size {
+                        fail Error.Extract {
+                            msg: "driver binary $exe_name exceeded declared size $expected_size",
+                        }
+                    }
+                    let buf: [u8] = reader.buffer()
+                    out.push_bytes(buf[at..(at + len)])
+                }
+            },
+            .EntryEnd => {
+                if collecting {
+                    if out.is_empty() {
+                        fail Error.Extract { msg: "extracted driver binary $exe_name is empty" }
+                    }
+                    if out.len() != expected_size {
+                        fail Error.Extract {
+                            msg: "driver binary truncated: expected $expected_size bytes, got ${out.len()}",
+                        }
+                    }
+                    return out
+                }
+            },
+            .End | .NeedMore => break,
+        }
+    }
+    fail Error.Extract { msg: "$exe_name not found inside tar.gz archive" }
+}
+
+/// Cache directory path `<cache_dir>/<cache_dir_name>/<version>/<platform>`.
+/// Validates `version` as a safe single path segment before joining.
+pub fn cached_driver_dir(
+    cache_dir: str,
+    browser: BrowserKind,
+    version: str,
+    platform: HostPlatform,
+) -> str fails { Error } {
+    validate_version_segment(version)?
+    let plat: str = match browser {
+        .Chrome | .Firefox => platform.chrome_platform(),
+        .Edge => platform.edge_platform(),
+        .Safari => "system",
+    }
+    let d1: str = std.path.join(cache_dir, browser.cache_dir_name())
+    let d2: str = std.path.join(d1, version)
+    std.path.join(d2, plat)
+}
+
+/// Full cached driver executable path `<dir>/<exe_name>`.
+/// Validates `version` as a safe single path segment before joining.
+pub fn cached_driver_path(
+    cache_dir: str,
+    browser: BrowserKind,
+    version: str,
+    platform: HostPlatform,
+) -> str fails { Error } {
+    let dir: str = cached_driver_dir(cache_dir, browser, version, platform)?
+    std.path.join(dir, platform.exe_name(browser))
+}
+
+/// Returns `true` if `path` resolves to a non-empty regular file (rejecting
+/// directories and dangling symlinks) with executable permissions on POSIX.
+pub fn is_valid_cached_driver(
+    path: str,
+    platform: HostPlatform,
+) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if !(st.kind is .File) || st.len == 0u64 {
+        return false
+    }
+    if !platform.is_windows() && st.mode != 0u16 && (st.mode & POSIX_EXEC_MASK) == 0u16 {
+        return false
+    }
+    true
+}
+
+priv fn remove_os_cleanup(path: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_os(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Publish `bytes` atomically to `target_path` via a unique sibling temp file,
+/// explicitly setting mode `0o755` via `std.sys.set_file_mode` (bypassing
+/// `umask`) before closing and atomically renaming over `target_path`, and
+/// removing the temp file on any failure.
+pub fn publish_driver_atomic(
+    target_path: str,
+    bytes: [u8],
+) needs { std.sys.Fs } fails { Error } {
+    if bytes.is_empty() {
+        fail Error.Extract { msg: "refusing to publish empty driver binary to $target_path" }
+    }
+    let staged: std.sys.AtomicFile = try {
+        std.sys.AtomicFile.create(target_path, POSIX_DRIVER_MODE)?
+    } catch {
+        err => fail manager_io_err(err),
+    }
+    let (tmp_os, fd): (std.path.OsPath, std.os.Fd) = staged.into_parts()
+    let write_err: Option<Error> = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        .None
+    } catch {
+        err => .Some(manager_io_err(err)),
+    }
+    if move write_err is .Some(err) {
+        std.sys.Fs.close_quiet(move fd)
+        let _removed: bool = remove_os_cleanup(tmp_os)
+        fail err
+    }
+    if !(std.os.target() is .Wasm) {
+        let chmod_err: Option<Error> = try {
+            std.sys.set_file_mode(fd, POSIX_DRIVER_MODE)?
+            .None
+        } catch {
+            std.sys.IoError { kind, path } => {
+                // Virtual Fs layers (MemFs/SimFs) return ENOTSUP for native chmod.
+                if kind is .Other { code } && code == std.os.ENOTSUP {
+                    .None
+                } else {
+                    .Some(manager_io_err(std.sys.IoError { kind, path }))
+                }
+            },
+        }
+        if move chmod_err is .Some(err) {
+            std.sys.Fs.close_quiet(move fd)
+            let _removed: bool = remove_os_cleanup(tmp_os)
+            fail err
+        }
+    }
+    let close_err: Option<Error> = try {
+        std.sys.Fs.close(move fd)?
+        .None
+    } catch {
+        err => .Some(manager_io_err(err)),
+    }
+    if move close_err is .Some(err) {
+        let _removed: bool = remove_os_cleanup(tmp_os)
+        fail err
+    }
+    let target_os: std.path.OsPath = std.path.OsPath.from_str(target_path)
+    let rename_err: Option<Error> = try {
+        std.sys.Fs.rename_os(tmp_os, target_os)?
+        .None
+    } catch {
+        err => .Some(manager_io_err(err)),
+    }
+    if move rename_err is .Some(err) {
+        let _removed: bool = remove_os_cleanup(tmp_os)
+        fail err
+    }
+}
+
+/// Find the newest cached driver version whose executable is a valid regular
+/// executable file on disk (ignoring incomplete directories, directories at the
+/// binary path, non-executable files, invalid version segments, and dangling
+/// symlinks), optionally filtered by `major_filter`.
+pub fn newest_cached(
+    cache_dir: str,
+    browser: BrowserKind,
+    major_filter: Option<str>,
+    platform: HostPlatform,
+) -> Option<str> needs { std.sys.Fs } {
+    let browser_dir: str = std.path.join(cache_dir, browser.cache_dir_name())
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(browser_dir)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let best: Option<str> = .None
+    for entry in entries {
+        let ver: str = entry.name.clone()
+        if (try validate_version_segment(ver)) is .Err(_) {
+            continue
+        }
+        let major_ok: bool = match major_filter {
+            .None => true,
+            .Some(m) => major(ver) == m,
+        }
+        if !major_ok {
+            continue
+        }
+        let bin_path: str = match (try cached_driver_path(cache_dir, browser, ver, platform)) {
+            .Ok(p) => move p,
+            .Err(_) => continue,
+        }
+        if !is_valid_cached_driver(bin_path, platform) {
+            continue
+        }
+        match best {
+            .None => {
+                best = .Some(move ver)
+            },
+            .Some(cur) => {
+                if compare_semver(ver, cur) is .Greater {
+                    best = .Some(move ver)
+                }
+            },
+        }
+    }
+    best
+}

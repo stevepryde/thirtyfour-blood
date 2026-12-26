@@ -1,0 +1,1244 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+priv const MAX_PORT_ATTEMPTS: u32 = 3u32
+priv const READY_POLL_INTERVAL_MS: u64 = 100u64
+priv const READY_PROBE_CAP_MS: u64 = 2_000u64
+priv const MAX_PARTIAL_LINE_BYTES: u64 = 65_536u64
+priv const LOG_READ_CHUNK_BYTES: u64 = 16_384u64
+priv const MAX_LOG_DRAIN_BYTES_PER_PASS: u64 = 262_144u64
+priv const MAX_STARTUP_DIAG_BYTES: u64 = 16_384u64
+priv const TEMP_LOG_MODE: u32 = 384u32 // 0o600
+
+/// How driver-process stdout and stderr are handled.
+@derive(Copy, std.Eq)
+pub enum StdioMode {
+    /// Capture stdout/stderr via temporary log files into the driver's
+    /// `DriverLogSink` without pipe-buffer stalls.
+    Tracing,
+    /// Inherit the parent process's stdio.
+    Inherit,
+    /// Discard both streams.
+    Null,
+}
+
+/// Default stdio mode (`StdioMode.Tracing`).
+pub fn StdioMode.default() -> StdioMode {
+    .Tracing
+}
+
+/// Per-spawn process configuration.
+@derive(std.Eq)
+pub struct SpawnConfig {
+    pub host: str = "127.0.0.1",
+    pub ready_timeout_ms: u64 = 30_000u64,
+    pub shutdown_timeout_ms: u64 = 10_000u64,
+    pub stdio: StdioMode = .Tracing,
+    pub extra_args: Vec<str> = Vec.new<str>(),
+    pub log_dir: str = "",
+}
+
+/// Default spawn configuration (`127.0.0.1`, 30s ready, 10s shutdown, `Tracing`).
+pub fn SpawnConfig.default() -> SpawnConfig {
+    SpawnConfig {}
+}
+
+/// Bind an ephemeral TCP port on `host` (`"127.0.0.1"`, `"0.0.0.0"`, or an IPv4
+/// literal), read the kernel-assigned port, close the listener, and return it.
+pub fn pick_ephemeral_port(host: str) -> u16 needs { std.sys.Net } fails { Error } {
+    let addr_bits: u32 = if host == "127.0.0.1" || host == "localhost" || host.is_empty() {
+        http.LOOPBACK
+    } else if host == "0.0.0.0" {
+        http.ANY_ADDR
+    } else {
+        let ip: std.sys.Ipv4Addr = try {
+            std.sys.Ipv4Addr.parse(host)?
+        } catch {
+            std.Malformed { .. } => fail Error.Spawn {
+                msg: "invalid IPv4 bind host '$host'",
+            },
+        }
+        ip.bits()
+    }
+    let fd: std.os.Fd = try {
+        http.listen_on(addr_bits, 0u16)?
+    } catch {
+        err => fail Error.Spawn { msg: "bind ephemeral port on $host: ${std.text.show(err)}" },
+    }
+    let port_res: Result<u16, std.sys.IoError> = try {
+        .Ok(std.sys.Net.local_port(fd)?)
+    } catch {
+        err => .Err(err),
+    }
+    std.sys.Net.close_quiet(move fd)
+    match move port_res {
+        .Ok(p) => p,
+        .Err(err) => fail Error.Spawn { msg: "read ephemeral local port: ${std.text.show(err)}" },
+    }
+}
+
+/// Build the exact argument vector passed to a driver binary.
+///
+/// Order: `extra_args`, `--port={port}`, `--allowed-ips={host}` (for Chrome/Edge
+/// when `host != "127.0.0.1"`), `--websocket-port=0` (for Firefox).
+pub fn build_driver_args(
+    browser: BrowserKind,
+    host: str,
+    port: u16,
+    extra_args: Vec<str>,
+) -> Vec<str> {
+    let args = Vec.with_capacity<str>(extra_args.len() + 3u64)
+    for a in extra_args {
+        args.push(a.clone())
+    }
+    args.push("--port=$port")
+    if (browser is .Chrome || browser is .Edge) && host != "127.0.0.1" {
+        args.push("--allowed-ips=$host")
+    }
+    if browser is .Firefox {
+        args.push("--websocket-port=0")
+    }
+    args
+}
+
+priv fn is_port_in_use_text(text: str) -> bool {
+    let lower: str = std.text.lower(text)
+    lower.contains("address already in use")
+        || lower.contains("only one usage of each socket address")
+        || lower.contains("addrinuse")
+}
+
+priv fn is_port_in_use_err(err: Error) -> bool {
+    match err {
+        .Spawn { msg } => is_port_in_use_text(msg),
+        _ => false,
+    }
+}
+
+priv fn record_first_err(mut first_err: Option<Error>, move err: Error) {
+    if first_err is .None {
+        first_err = .Some(move err)
+    }
+}
+
+/// Probe `GET http://{host}:{port}/status` once with a strict `timeout_ms` cap
+/// (returning `false` immediately if `timeout_ms == 0`), returning `true` only
+/// when the driver responds HTTP 2xx AND JSON `body.value.ready == true`.
+pub fn probe_driver_status_within(
+    host: str,
+    port: u16,
+    timeout_ms: u64,
+) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    if timeout_ms == 0u64 {
+        return false
+    }
+    let url: str = "http://${host}:${port}/status"
+    let req: http.ClientRequest = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: std.num.min<u64>(1_000u64, timeout_ms),
+            headers_ms: timeout_ms,
+            total_ms: timeout_ms,
+            idle_ms: timeout_ms,
+        })
+    let resp_opt: Option<http.ClientResponse> = provide { http.DnsLookup, http.ClientFetch(local_driver_http_config()) } {
+        try {
+            .Some(http.Client.execute(req)?)
+        } catch {
+            http.ClientError.Request { .. } => .None,
+            http.ClientError.Response { .. } => .None,
+        }
+    }
+    let resp: http.ClientResponse = match move resp_opt {
+        .Some(r) => move r,
+        .None => return false,
+    }
+    if !resp.is_ok() {
+        return false
+    }
+    let text: str = try {
+        std.text.from_utf8_slice(resp.body.view_of())?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return false,
+    }
+    match parsed.get_view("value") {
+        .Some(v) => match v.get_view("ready") {
+            .Some(r) => match r.as_bool() {
+                .Some(ready) => ready,
+                .None => false,
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Probe `GET http://{host}:{port}/status` once (2s default cap), returning
+/// `true` only when the driver responds HTTP 2xx AND JSON `body.value.ready == true`.
+pub fn probe_driver_status(
+    host: str,
+    port: u16,
+) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    probe_driver_status_within(host, port, READY_PROBE_CAP_MS)
+}
+
+priv fn append_diag_line(mut diag: str, line: str) {
+    if diag.len() >= MAX_STARTUP_DIAG_BYTES {
+        return
+    }
+    if !diag.is_empty() {
+        diag.push("\n")
+    }
+    let avail: u64 = MAX_STARTUP_DIAG_BYTES - diag.len()
+    if line.len() <= avail {
+        diag.push(line)
+    } else {
+        let raw: [u8] = line
+        let b = std.text.Builder.with_capacity(avail)
+        b.push_utf8_lossy(raw[0u64..avail])
+        diag.push(b.finish())
+    }
+}
+
+priv fn emit_decoded_line(
+    slice: [u8],
+    driver_id: DriverId,
+    browser: BrowserKind,
+    version: str,
+    port: u16,
+    stream: DriverStream,
+    log_sink: DriverLogSink,
+    mut diag: str,
+    collect_diag: bool,
+    mut saw_port_in_use: bool,
+) {
+    let b = std.text.Builder.with_capacity(slice.len())
+    b.push_utf8_lossy(slice)
+    let line: str = b.finish()
+    if collect_diag {
+        if !saw_port_in_use && is_port_in_use_text(line) {
+            saw_port_in_use = true
+        }
+        append_diag_line(mut diag, line)
+    }
+    log_sink.push(DriverLogLine {
+        driver_id,
+        browser,
+        version: version.clone(),
+        port,
+        stream,
+        line: move line,
+    })
+}
+
+priv fn flush_lines_from_buf(
+    mut pending: std.bytes.Bytes,
+    flush_partial: bool,
+    driver_id: DriverId,
+    browser: BrowserKind,
+    version: str,
+    port: u16,
+    stream: DriverStream,
+    log_sink: DriverLogSink,
+    mut diag: str,
+    collect_diag: bool,
+    mut saw_port_in_use: bool,
+) {
+    let raw: [u8] = pending.view_of()
+    let n: u64 = raw.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if raw[i] == 10u8 {
+            let line_end: u64 = if i > start && raw[i - 1u64] == 13u8 { i - 1u64 } else { i }
+            emit_decoded_line(
+                raw[start..line_end],
+                driver_id,
+                browser,
+                version,
+                port,
+                stream,
+                log_sink,
+                mut diag,
+                collect_diag,
+                mut saw_port_in_use,
+            )
+            start = i + 1u64
+        } else if (i - start + 1u64) >= MAX_PARTIAL_LINE_BYTES {
+            // Bound partial-line memory: flush an oversized line chunk without waiting for '\n'.
+            let chunk_end: u64 = i + 1u64
+            emit_decoded_line(
+                raw[start..chunk_end],
+                driver_id,
+                browser,
+                version,
+                port,
+                stream,
+                log_sink,
+                mut diag,
+                collect_diag,
+                mut saw_port_in_use,
+            )
+            start = chunk_end
+        }
+        i += 1u64
+    }
+    if flush_partial && start < n {
+        let line_end: u64 = if raw[n - 1u64] == 13u8 { n - 1u64 } else { n }
+        emit_decoded_line(
+            raw[start..line_end],
+            driver_id,
+            browser,
+            version,
+            port,
+            stream,
+            log_sink,
+            mut diag,
+            collect_diag,
+            mut saw_port_in_use,
+        )
+        start = n
+    }
+    if start > 0u64 {
+        let rest: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n - start)
+        if start < n {
+            rest.push_bytes(raw[start..n])
+        }
+        pending = move rest
+    }
+}
+
+priv fn drain_log_file_stream(
+    path_opt: Option<str>,
+    mut offset: u64,
+    mut pending: std.bytes.Bytes,
+    flush_partial: bool,
+    max_bytes: u64,
+    driver_id: DriverId,
+    browser: BrowserKind,
+    version: str,
+    port: u16,
+    stream: DriverStream,
+    log_sink: DriverLogSink,
+    mut diag: str,
+    collect_diag: bool,
+    mut saw_port_in_use: bool,
+) needs { std.sys.Fs } fails { Error } {
+    let path: str = match path_opt {
+        .Some(p) => p.clone(),
+        .None => return,
+    }
+    let fd_res: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.open(path, .ReadNonBlockNoFollow)?)
+    } catch {
+        err => .Err(err),
+    }
+    let fd: std.os.Fd = match move fd_res {
+        .Ok(f) => move f,
+        .Err(std.sys.IoError { kind, path: ep }) => {
+            if kind is .NotFound {
+                return
+            }
+            fail manager_io_err(std.sys.IoError { kind, path: ep })
+        },
+    }
+    let read_err: Option<Error> = .None
+    let total_read: u64 = 0u64
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(LOG_READ_CHUNK_BYTES)
+    loop {
+        if max_bytes > 0u64 && total_read >= max_bytes {
+            break
+        }
+        let step_bytes: u64 = if max_bytes > 0u64 {
+            std.num.min<u64>(LOG_READ_CHUNK_BYTES, max_bytes - total_read)
+        } else {
+            LOG_READ_CHUNK_BYTES
+        }
+        chunk.clear()
+        let got: Result<u64, std.sys.IoError> = try {
+            .Ok(std.sys.Fs.read_at(fd, offset, step_bytes, mut chunk)?)
+        } catch {
+            err => .Err(err),
+        }
+        match move got {
+            .Ok(n) => {
+                if n == 0u64 {
+                    break
+                }
+                offset += n
+                total_read += n
+                pending.push_bytes(chunk.view_of())
+                flush_lines_from_buf(
+                    mut pending,
+                    false,
+                    driver_id,
+                    browser,
+                    version,
+                    port,
+                    stream,
+                    log_sink,
+                    mut diag,
+                    collect_diag,
+                    mut saw_port_in_use,
+                )
+            },
+            .Err(err) => {
+                read_err = .Some(manager_io_err(err))
+                break
+            },
+        }
+    }
+    let close_err: Option<Error> = try {
+        std.sys.Fs.close(move fd)?
+        .None
+    } catch {
+        err => .Some(manager_io_err(err)),
+    }
+    if flush_partial {
+        flush_lines_from_buf(
+            mut pending,
+            true,
+            driver_id,
+            browser,
+            version,
+            port,
+            stream,
+            log_sink,
+            mut diag,
+            collect_diag,
+            mut saw_port_in_use,
+        )
+    }
+    if move read_err is .Some(err) {
+        fail err
+    }
+    if move close_err is .Some(err) {
+        fail err
+    }
+}
+
+priv fn resolve_log_dir(configured: str) -> str {
+    if !configured.is_empty() {
+        configured.clone()
+    } else {
+        "/tmp"
+    }
+}
+
+priv fn create_temp_log_file(
+    dir: str,
+    driver_id: DriverId,
+    port: u16,
+    suffix: str,
+) -> str needs { std.sys.Fs } fails { Error } {
+    let (seed_pid, seed_nonce): (i32, u64) = std.sys.Fs.temp_seed("thirtyfour-driver")
+    for attempt in 0u64..8u64 {
+        let nonce: u64 = seed_nonce + attempt
+        let name: str = "thirtyfour-driver-${seed_pid}-${driver_id.id}-${port}-${nonce}-${suffix}.log"
+        let full: str = std.path.join(dir, name)
+        let os_p: std.path.OsPath = std.path.OsPath.from_str(full)
+        let res: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Fs.open_mode_os(os_p, .CreateNew, TEMP_LOG_MODE)?)
+        } catch {
+            err => .Err(err),
+        }
+        match move res {
+            .Ok(fd) => {
+                try {
+                    std.sys.Fs.close(move fd)?
+                } catch {
+                    err => {
+                        let ignored: Option<Error> = .None
+                        remove_temp_log_file(.Some(full), mut ignored)
+                        fail manager_io_err(err)
+                    },
+                }
+                return full
+            },
+            .Err(std.sys.IoError { kind, path }) => {
+                if kind is .Exists {
+                    continue
+                }
+                fail manager_io_err(std.sys.IoError { kind, path })
+            },
+        }
+    }
+    fail Error.Io { msg: "failed to allocate unique temp log file in $dir" }
+}
+
+priv fn remove_temp_log_file(
+    path_opt: Option<str>,
+    mut first_err: Option<Error>,
+) needs { std.sys.Fs } {
+    if path_opt is .Some(p) {
+        let res: Option<Error> = try {
+            std.sys.Fs.remove(p)?
+            .None
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .NotFound {
+                    .None
+                } else {
+                    .Some(manager_io_err(std.sys.IoError { kind, path }))
+                }
+            },
+        }
+        if move res is .Some(err) {
+            record_first_err(mut first_err, move err)
+        }
+    }
+}
+
+/// Poll `GET http://{host}:{port}/status` every 100ms strictly up to
+/// `timeout_ms` until `value.ready == true`.
+pub fn wait_until_ready(
+    host: str,
+    port: u16,
+    timeout_ms: u64,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+  fails { Error } {
+    let start_ns: u64 = std.sys.Clock.now()
+    let budget_ns: u64 = std.u64.saturating_mul(timeout_ms, 1_000_000u64)
+    let deadline_ns: u64 = std.u64.saturating_add(start_ns, budget_ns)
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline_ns {
+            fail Error.DriverNotReady { timeout_ms }
+        }
+        let rem_ns: u64 = deadline_ns - now
+        let rem_ms: u64 = rem_ns / 1_000_000u64
+        if rem_ms == 0u64 {
+            fail Error.DriverNotReady { timeout_ms }
+        }
+        let probe_ms: u64 = std.num.min<u64>(READY_PROBE_CAP_MS, rem_ms)
+        if probe_driver_status_within(host, port, probe_ms) {
+            if std.sys.Clock.now() > deadline_ns {
+                fail Error.DriverNotReady { timeout_ms }
+            }
+            return
+        }
+        let after: u64 = std.sys.Clock.now()
+        if after >= deadline_ns {
+            fail Error.DriverNotReady { timeout_ms }
+        }
+        let left_ns: u64 = deadline_ns - after
+        let step_ns: u64 = std.num.min<u64>(READY_POLL_INTERVAL_MS * 1_000_000u64, left_ns)
+        std.sys.Clock.sleep(std.time.nanos(step_ns))
+    }
+}
+
+/// A live spawned WebDriver subprocess owned explicitly and stopped via
+/// `ManagedDriverProcess.shutdown_with_budget(move proc, budget_ms)`.
+pub struct ManagedDriverProcess {
+    pub driver_id: DriverId,
+    pub browser: BrowserKind,
+    pub version: str,
+    pub host: str,
+    pub port: u16,
+    pub pid: u32,
+    pub shutdown_timeout_ms: u64,
+    pub stdio: StdioMode,
+    pub log_sink: DriverLogSink,
+    priv status_sink: StatusSink,
+    priv child: Option<std.sys.IoChild>,
+    priv out_log_path: Option<str>,
+    priv err_log_path: Option<str>,
+    priv out_offset: u64,
+    priv err_offset: u64,
+    priv out_buf: std.bytes.Bytes,
+    priv err_buf: std.bytes.Bytes,
+    priv shutdown_emitted: bool,
+}
+
+/// Base HTTP URL (`http://{host}:{port}`) for this driver process.
+pub fn ManagedDriverProcess.url(p: ManagedDriverProcess) -> str {
+    "http://${p.host}:${p.port}"
+}
+
+priv fn drain_log_file_stream_quiet(
+    path_opt: Option<str>,
+    mut offset: u64,
+    mut pending: std.bytes.Bytes,
+    flush_partial: bool,
+    max_bytes: u64,
+    driver_id: DriverId,
+    browser: BrowserKind,
+    version: str,
+    port: u16,
+    stream: DriverStream,
+    log_sink: DriverLogSink,
+    mut diag: str,
+    collect_diag: bool,
+    mut saw_port_in_use: bool,
+) needs { std.sys.Fs } {
+    try {
+        drain_log_file_stream(
+            path_opt,
+            mut offset,
+            mut pending,
+            flush_partial,
+            max_bytes,
+            driver_id,
+            browser,
+            version,
+            port,
+            stream,
+            log_sink,
+            mut diag,
+            collect_diag,
+            mut saw_port_in_use,
+        )?
+    } catch {
+        err => {
+            let _ = err
+        },
+    }
+}
+
+/// Drain any newly written stdout/stderr lines from the child's tracing log
+/// files into `log_sink` without blocking (bounded per pass).
+pub fn ManagedDriverProcess.drain_logs(mut p: ManagedDriverProcess) needs { std.sys.Fs } {
+    if !(p.stdio is .Tracing) {
+        return
+    }
+    let dummy_diag: str = ""
+    let dummy_collision: bool = false
+    drain_log_file_stream_quiet(
+        p.out_log_path,
+        mut p.out_offset,
+        mut p.out_buf,
+        false,
+        MAX_LOG_DRAIN_BYTES_PER_PASS,
+        p.driver_id,
+        p.browser,
+        p.version,
+        p.port,
+        .Stdout,
+        p.log_sink,
+        mut dummy_diag,
+        false,
+        mut dummy_collision,
+    )
+    drain_log_file_stream_quiet(
+        p.err_log_path,
+        mut p.err_offset,
+        mut p.err_buf,
+        false,
+        MAX_LOG_DRAIN_BYTES_PER_PASS,
+        p.driver_id,
+        p.browser,
+        p.version,
+        p.port,
+        .Stderr,
+        p.log_sink,
+        mut dummy_diag,
+        false,
+        mut dummy_collision,
+    )
+}
+
+priv fn is_port_currently_in_use(host: str, port: u16) -> bool needs { std.sys.Net } {
+    let addr_bits: u32 = if host == "127.0.0.1" || host == "localhost" || host.is_empty() {
+        http.LOOPBACK
+    } else if host == "0.0.0.0" {
+        http.ANY_ADDR
+    } else {
+        let parsed: Result<std.sys.Ipv4Addr, std.Malformed> = try {
+            .Ok(std.sys.Ipv4Addr.parse(host)?)
+        } catch {
+            err => .Err(err),
+        }
+        match parsed {
+            .Ok(ip) => ip.bits(),
+            .Err(_) => return false,
+        }
+    }
+    let bound: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(http.listen_on(addr_bits, port)?)
+    } catch {
+        err => .Err(err),
+    }
+    match move bound {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            false
+        },
+        .Err(err) => {
+            if err.kind is .Other { code } {
+                if code == 48i32 || code == 98i32 || code == 10048i32 {
+                    return true
+                }
+            }
+            is_port_in_use_text(std.text.show(err))
+        },
+    }
+}
+
+priv fn finalize_early_exit_error(
+    exit_status: std.sys.Exit,
+    diag: str,
+    saw_port_in_use: bool,
+) -> Error {
+    let trimmed: str = std.text.trim(diag)
+    if saw_port_in_use || is_port_in_use_text(trimmed) {
+        if trimmed.is_empty() {
+            Error.Spawn { msg: "driver exited early (address already in use)" }
+        } else {
+            Error.Spawn { msg: "driver exited early (address already in use): $trimmed" }
+        }
+    } else if trimmed.is_empty() {
+        Error.Spawn { msg: "driver exited early with ${std.text.show(exit_status)}" }
+    } else {
+        Error.Spawn { msg: "driver exited early with ${std.text.show(exit_status)}: $trimmed" }
+    }
+}
+
+priv fn spawn_driver_at_port(
+    binary: str,
+    browser: BrowserKind,
+    version: str,
+    driver_id: DriverId,
+    config: SpawnConfig,
+    port: u16,
+    status_sink: StatusSink,
+    log_sink: DriverLogSink,
+) -> ManagedDriverProcess
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let args: Vec<str> = build_driver_args(browser, config.host, port, config.extra_args)
+    let cmd: std.sys.Command = std.sys.command(binary)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+
+    let out_log_path: Option<str> = .None
+    let err_log_path: Option<str> = .None
+    let (stdout_mode, stderr_mode): (std.sys.Stream, std.sys.Stream) = match config.stdio {
+        .Tracing => {
+            let tdir: str = resolve_log_dir(config.log_dir)
+            let op: str = create_temp_log_file(tdir, driver_id, port, "out")?
+            let ep_res: Result<str, Error> = try {
+                .Ok(create_temp_log_file(tdir, driver_id, port, "err")?)
+            } catch {
+                err => .Err(err),
+            }
+            let ep: str = match move ep_res {
+                .Ok(p) => move p,
+                .Err(err) => {
+                    let ignored: Option<Error> = .None
+                    remove_temp_log_file(.Some(op), mut ignored)
+                    fail err
+                },
+            }
+            out_log_path = .Some(op.clone())
+            err_log_path = .Some(ep.clone())
+            (
+                std.sys.Stream.File { path: move op, append: false },
+                std.sys.Stream.File { path: move ep, append: false },
+            )
+        },
+        .Inherit => (.Inherit, .Inherit),
+        .Null => (.Null, .Null),
+    }
+
+    let spawn_opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: move stdout_mode,
+        stderr: move stderr_mode,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, spawn_opts)?)
+    } catch {
+        err => .Err(err),
+    }
+    let child: std.sys.IoChild = match move child_res {
+        .Ok(c) => move c,
+        .Err(err) => {
+            let ignored: Option<Error> = .None
+            remove_temp_log_file(out_log_path, mut ignored)
+            remove_temp_log_file(err_log_path, mut ignored)
+            fail Error.Spawn { msg: "spawn $binary: ${std.text.show(err)}" }
+        },
+    }
+    let pid: u32 = child.pid()
+    status_sink.emit(.DriverProcessSpawned {
+        browser,
+        version: version.clone(),
+        pid,
+        port,
+        binary: binary.clone(),
+    })
+
+    let out_offset: u64 = 0u64
+    let err_offset: u64 = 0u64
+    let out_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let err_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let diag: str = ""
+    let saw_port_in_use: bool = false
+    let ready_start_ns: u64 = std.sys.Clock.now()
+    let ready_budget_ns: u64 = std.u64.saturating_mul(config.ready_timeout_ms, 1_000_000u64)
+    let deadline_ns: u64 = std.u64.saturating_add(ready_start_ns, ready_budget_ns)
+    let ready: bool = false
+    let early_exit: Option<std.sys.Exit> = .None
+    let supervision_err: Option<Error> = .None
+
+    loop {
+        // 1. Check child liveness FIRST so early exits fail/retry immediately.
+        let wait_before: Result<Option<std.sys.Exit>, std.sys.IoError> = try {
+            .Ok(child.try_wait()?)
+        } catch {
+            err => .Err(err),
+        }
+        match move wait_before {
+            .Ok(.Some(exit_st)) => {
+                early_exit = .Some(exit_st)
+                break
+            },
+            .Ok(.None) => {},
+            .Err(err) => {
+                supervision_err = .Some(Error.Spawn {
+                    msg: "failed to check driver liveness: ${std.text.show(err)}",
+                })
+                break
+            },
+        }
+
+        if config.stdio is .Tracing {
+            drain_log_file_stream_quiet(
+                out_log_path,
+                mut out_offset,
+                mut out_buf,
+                false,
+                MAX_LOG_DRAIN_BYTES_PER_PASS,
+                driver_id,
+                browser,
+                version,
+                port,
+                .Stdout,
+                log_sink,
+                mut diag,
+                true,
+                mut saw_port_in_use,
+            )
+            drain_log_file_stream_quiet(
+                err_log_path,
+                mut err_offset,
+                mut err_buf,
+                false,
+                MAX_LOG_DRAIN_BYTES_PER_PASS,
+                driver_id,
+                browser,
+                version,
+                port,
+                .Stderr,
+                log_sink,
+                mut diag,
+                true,
+                mut saw_port_in_use,
+            )
+        }
+
+        // 2. Enforce deadline strictly before issuing a /status probe.
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline_ns {
+            break
+        }
+        let rem_ns: u64 = deadline_ns - now
+        let rem_ms: u64 = rem_ns / 1_000_000u64
+        if rem_ms == 0u64 {
+            break
+        }
+        let probe_ms: u64 = std.num.min<u64>(READY_PROBE_CAP_MS, rem_ms)
+
+        if probe_driver_status_within(config.host, port, probe_ms) {
+            if std.sys.Clock.now() > deadline_ns {
+                break
+            }
+            // 3. Re-verify child liveness BEFORE accepting ready == true so a
+            // competing process on the same port cannot spoof readiness.
+            let wait_after: Result<Option<std.sys.Exit>, std.sys.IoError> = try {
+                .Ok(child.try_wait()?)
+            } catch {
+                err => .Err(err),
+            }
+            match move wait_after {
+                .Ok(.Some(exit_st)) => {
+                    early_exit = .Some(exit_st)
+                    break
+                },
+                .Ok(.None) => {
+                    ready = true
+                    break
+                },
+                .Err(err) => {
+                    supervision_err = .Some(Error.Spawn {
+                        msg: "failed to verify driver liveness after readiness: ${std.text.show(err)}",
+                    })
+                    break
+                },
+            }
+        }
+
+        let after: u64 = std.sys.Clock.now()
+        if after >= deadline_ns {
+            break
+        }
+        let left_ns: u64 = deadline_ns - after
+        let step_ns: u64 = std.num.min<u64>(READY_POLL_INTERVAL_MS * 1_000_000u64, left_ns)
+        std.sys.Clock.sleep(std.time.nanos(step_ns))
+    }
+
+    if !ready {
+        if early_exit is .Some(exit_st) {
+            let reap_err: Option<str> = try {
+                let _reaped = child.close_exit()?
+                .None
+            } catch {
+                err => .Some(std.text.show(err)),
+            }
+            if move reap_err is .Some(reap_msg) {
+                append_diag_line(mut diag, "reap error: $reap_msg")
+            }
+            if config.stdio is .Tracing {
+                drain_log_file_stream_quiet(
+                    out_log_path,
+                    mut out_offset,
+                    mut out_buf,
+                    true,
+                    MAX_LOG_DRAIN_BYTES_PER_PASS,
+                    driver_id,
+                    browser,
+                    version,
+                    port,
+                    .Stdout,
+                    log_sink,
+                    mut diag,
+                    true,
+                    mut saw_port_in_use,
+                )
+                drain_log_file_stream_quiet(
+                    err_log_path,
+                    mut err_offset,
+                    mut err_buf,
+                    true,
+                    MAX_LOG_DRAIN_BYTES_PER_PASS,
+                    driver_id,
+                    browser,
+                    version,
+                    port,
+                    .Stderr,
+                    log_sink,
+                    mut diag,
+                    true,
+                    mut saw_port_in_use,
+                )
+            } else if !saw_port_in_use && is_port_currently_in_use(config.host, port) {
+                saw_port_in_use = true
+            }
+            let ignored: Option<Error> = .None
+            remove_temp_log_file(out_log_path, mut ignored)
+            remove_temp_log_file(err_log_path, mut ignored)
+            fail finalize_early_exit_error(exit_st, diag, saw_port_in_use)
+        }
+        child.abort()
+        if config.stdio is .Tracing {
+            drain_log_file_stream_quiet(
+                out_log_path,
+                mut out_offset,
+                mut out_buf,
+                true,
+                MAX_LOG_DRAIN_BYTES_PER_PASS,
+                driver_id,
+                browser,
+                version,
+                port,
+                .Stdout,
+                log_sink,
+                mut diag,
+                true,
+                mut saw_port_in_use,
+            )
+            drain_log_file_stream_quiet(
+                err_log_path,
+                mut err_offset,
+                mut err_buf,
+                true,
+                MAX_LOG_DRAIN_BYTES_PER_PASS,
+                driver_id,
+                browser,
+                version,
+                port,
+                .Stderr,
+                log_sink,
+                mut diag,
+                true,
+                mut saw_port_in_use,
+            )
+        }
+        if move supervision_err is .Some(serr) {
+            let ignored: Option<Error> = .None
+            remove_temp_log_file(out_log_path, mut ignored)
+            remove_temp_log_file(err_log_path, mut ignored)
+            fail serr
+        }
+        let ignored: Option<Error> = .None
+        remove_temp_log_file(out_log_path, mut ignored)
+        remove_temp_log_file(err_log_path, mut ignored)
+        fail Error.DriverNotReady { timeout_ms: config.ready_timeout_ms }
+    }
+
+    let elapsed_ms: u64 = std.u64.saturating_sub(std.sys.Clock.now(), ready_start_ns) / 1_000_000u64
+    let url: str = "http://${config.host}:${port}"
+    status_sink.emit(.DriverReady {
+        browser,
+        version: version.clone(),
+        url,
+        elapsed_ms,
+    })
+    ManagedDriverProcess {
+        driver_id,
+        browser,
+        version: version.clone(),
+        host: config.host.clone(),
+        port,
+        pid,
+        shutdown_timeout_ms: config.shutdown_timeout_ms,
+        stdio: config.stdio,
+        log_sink: log_sink.share(),
+        status_sink: status_sink.share(),
+        child: .Some(move child),
+        out_log_path: move out_log_path,
+        err_log_path: move err_log_path,
+        out_offset,
+        err_offset,
+        out_buf,
+        err_buf,
+        shutdown_emitted: false,
+    }
+}
+
+/// Spawn a driver process and wait until `/status` reports ready.
+///
+/// Retries port collisions up to 3 attempts, and retries Chrome/Edge once on
+/// `Error.DriverNotReady` after reaping the failed child (Firefox and
+/// Safari do NOT retry readiness).
+pub fn ManagedDriverProcess.spawn(
+    binary: str,
+    browser: BrowserKind,
+    version: str,
+    driver_id: DriverId,
+    config: SpawnConfig,
+    status_sink: StatusSink,
+    log_sink: DriverLogSink,
+) -> ManagedDriverProcess
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let port_attempts: u32 = 1u32
+    let retried_readiness: bool = false
+    loop {
+        let port: u16 = pick_ephemeral_port(config.host)?
+        let res: Result<ManagedDriverProcess, Error> = try {
+            .Ok(spawn_driver_at_port(
+                binary,
+                browser,
+                version,
+                driver_id,
+                config,
+                port,
+                status_sink,
+                log_sink,
+            )?)
+        } catch {
+            err => .Err(err),
+        }
+        match move res {
+            .Ok(proc) => return proc,
+            .Err(err) => {
+                if is_port_in_use_err(err) && port_attempts < MAX_PORT_ATTEMPTS {
+                    port_attempts += 1u32
+                    continue
+                }
+                if (err is .DriverNotReady { .. })
+                    && (browser is .Chrome || browser is .Edge)
+                    && !retried_readiness {
+                    retried_readiness = true
+                    continue
+                }
+                fail err
+            },
+        }
+    }
+}
+
+/// Gracefully shut down the driver process within `budget_ms`, falling back to
+/// force-kill and reap, unconditionally draining/removing temporary log files
+/// and emitting `Status.DriverShutdown` exactly once, and propagating the first
+/// cleanup error if any occurred (`ARCH-3`).
+///
+/// For Chrome/Edge with `budget_ms > 0`, sends `GET http://{host}:{port}/shutdown`
+/// and waits strictly up to the remaining budget for exit before force-killing.
+/// Firefox and Safari (or `budget_ms == 0`) force-kill and reap immediately.
+pub fn ManagedDriverProcess.shutdown_with_budget(
+    move proc: ManagedDriverProcess,
+    budget_ms: u64,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+  fails { Error } {
+    let ManagedDriverProcess {
+        driver_id,
+        browser,
+        version,
+        host,
+        port,
+        pid: _,
+        shutdown_timeout_ms,
+        stdio,
+        log_sink,
+        status_sink,
+        child,
+        out_log_path,
+        err_log_path,
+        out_offset,
+        err_offset,
+        out_buf,
+        err_buf,
+        shutdown_emitted,
+    } = move proc
+    let first_err: Option<Error> = .None
+    let eff_budget_ms: u64 = std.num.min<u64>(budget_ms, shutdown_timeout_ms)
+    if move child is .Some(c) {
+        let exited: bool = false
+        if (browser is .Chrome || browser is .Edge) && eff_budget_ms > 0u64 {
+            let start_ns: u64 = std.sys.Clock.now()
+            let budget_ns: u64 = std.u64.saturating_mul(eff_budget_ms, 1_000_000u64)
+            let deadline_ns: u64 = std.u64.saturating_add(start_ns, budget_ns)
+            let url: str = "http://${host}:${port}/shutdown"
+            let req: http.ClientRequest = http.ClientRequest.get(url)
+                .with_timeout(http.ClientTimeout {
+                    connect_ms: std.num.min<u64>(1_000u64, eff_budget_ms),
+                    headers_ms: eff_budget_ms,
+                    total_ms: eff_budget_ms,
+                    idle_ms: eff_budget_ms,
+                })
+            let _shutdown_ok: bool = provide { http.DnsLookup, http.ClientFetch(local_driver_http_config()) } {
+                try {
+                    let resp = http.Client.execute(req)?
+                    resp.is_ok()
+                } catch {
+                    http.ClientError.Request { .. } => false,
+                    http.ClientError.Response { .. } => false,
+                }
+            }
+            let now: u64 = std.sys.Clock.now()
+            if now < deadline_ns {
+                let rem_ns: u64 = deadline_ns - now
+                let wait_res: Option<std.sys.Exit> = try {
+                    c.wait_within(rem_ns)?
+                } catch {
+                    err => {
+                        record_first_err(mut first_err, manager_io_err(err))
+                        .None
+                    },
+                }
+                if wait_res is .Some(_) {
+                    exited = true
+                }
+            } else {
+                let check_res: Option<std.sys.Exit> = try {
+                    c.try_wait()?
+                } catch {
+                    err => {
+                        record_first_err(mut first_err, manager_io_err(err))
+                        .None
+                    },
+                }
+                if check_res is .Some(_) {
+                    exited = true
+                }
+            }
+        }
+        if exited {
+            let close_err: Option<Error> = try {
+                let _exit = c.close_exit()?
+                .None
+            } catch {
+                err => .Some(manager_io_err(err)),
+            }
+            if move close_err is .Some(err) {
+                record_first_err(mut first_err, move err)
+            }
+        } else {
+            c.abort()
+        }
+    }
+    if stdio is .Tracing {
+        let dummy_diag: str = ""
+        let dummy_collision: bool = false
+        let out_err: Option<Error> = try {
+            drain_log_file_stream(
+                out_log_path,
+                mut out_offset,
+                mut out_buf,
+                true,
+                MAX_LOG_DRAIN_BYTES_PER_PASS,
+                driver_id,
+                browser,
+                version,
+                port,
+                .Stdout,
+                log_sink,
+                mut dummy_diag,
+                false,
+                mut dummy_collision,
+            )?
+            .None
+        } catch {
+            err => .Some(err),
+        }
+        if move out_err is .Some(err) {
+            record_first_err(mut first_err, move err)
+        }
+        let err_drain_err: Option<Error> = try {
+            drain_log_file_stream(
+                err_log_path,
+                mut err_offset,
+                mut err_buf,
+                true,
+                MAX_LOG_DRAIN_BYTES_PER_PASS,
+                driver_id,
+                browser,
+                version,
+                port,
+                .Stderr,
+                log_sink,
+                mut dummy_diag,
+                false,
+                mut dummy_collision,
+            )?
+            .None
+        } catch {
+            err => .Some(err),
+        }
+        if move err_drain_err is .Some(err) {
+            record_first_err(mut first_err, move err)
+        }
+    }
+    remove_temp_log_file(out_log_path, mut first_err)
+    remove_temp_log_file(err_log_path, mut first_err)
+    if !shutdown_emitted {
+        status_sink.emit(.DriverShutdown { browser, version, port })
+    }
+    log_sink.release()
+    status_sink.release()
+    if move first_err is .Some(err) {
+        fail err
+    }
+}

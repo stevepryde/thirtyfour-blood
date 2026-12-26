@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+/// Identifier of a driver process spawned by a `WebDriverManager`.
+@derive(Copy, std.Eq, std.Hash)
+pub struct DriverId {
+    pub id: u64,
+}
+
+/// Construct a `DriverId` from its raw monotonic sequence number.
+pub fn DriverId.new(id: u64) -> DriverId {
+    DriverId { id }
+}
+
+impl std.Show for DriverId {
+    fn show(d: DriverId, mut s: str) {
+        s.push("driver#${d.id}")
+    }
+}
+
+/// Which standard stream a driver-log line came from.
+@derive(Copy, std.Eq)
+pub enum DriverStream {
+    Stdout,
+    Stderr,
+}
+
+impl std.Show for DriverStream {
+    fn show(st: DriverStream, mut s: str) {
+        match st {
+            .Stdout => s.push("stdout"),
+            .Stderr => s.push("stderr"),
+        }
+    }
+}
+
+/// One line of stdout/stderr captured from a managed driver process.
+@derive(std.Eq)
+pub struct DriverLogLine {
+    pub driver_id: DriverId,
+    pub browser: BrowserKind,
+    pub version: str,
+    pub port: u16,
+    pub stream: DriverStream,
+    pub line: str,
+}
+
+/// Progress event emitted while a `WebDriverManager` resolves, downloads,
+/// spawns, or shuts down a driver or session.
+@derive(std.Eq)
+pub enum Status {
+    BrowserKindResolved { browser: BrowserKind },
+    LocalBrowserDetected { browser: BrowserKind, version: str, binary: str },
+    DriverVersionResolving { browser: BrowserKind, requested: DriverVersion },
+    DriverVersionResolved { browser: BrowserKind, version: str, source: VersionSource },
+    DriverCacheHit { browser: BrowserKind, version: str, path: str },
+    DriverDownloadStarted { browser: BrowserKind, version: str, url: str },
+    DriverDownloadRetry { attempt: u32, error: str },
+    DriverDownloadComplete { browser: BrowserKind, version: str, bytes: u64, duration_ms: u64 },
+    DriverArchiveExtracted { browser: BrowserKind, path: str },
+    DriverProcessSpawned { browser: BrowserKind, version: str, pid: u32, port: u16, binary: str },
+    DriverReady { browser: BrowserKind, version: str, url: str, elapsed_ms: u64 },
+    DriverReused { browser: BrowserKind, version: str, url: str },
+    SessionStarting { browser: BrowserKind, url: str },
+    SessionStarted { browser: BrowserKind, session_id: str, url: str },
+    SessionEnded { browser: BrowserKind, session_id: str },
+    DriverShutdown { browser: BrowserKind, version: str, port: u16 },
+}
+
+priv fn status_driver_label(browser: BrowserKind) -> str {
+    browser.driver_binary_stem()
+}
+
+priv fn short_session_id(id: str) -> str {
+    let n: u64 = id.len()
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n && count < 8u64 {
+        let dec = std.text.decode_char(id, i)
+        i += dec.len
+        count += 1u64
+    }
+    id[0u64..i].clone()
+}
+
+priv fn format_tenths(whole: u64, rem_num: u64, den: u64, unit: str) -> str {
+    let scaled: u64 = (rem_num * 10u64 + (den / 2u64)) / den
+    let adj_whole: u64 = whole + (scaled / 10u64)
+    let tenth: u64 = scaled % 10u64
+    "${adj_whole}.${tenth} $unit"
+}
+
+priv fn human_bytes(bytes: u64) -> str {
+    let kib: u64 = 1024u64
+    let mib: u64 = kib * 1024u64
+    let gib: u64 = mib * 1024u64
+    if bytes >= gib {
+        format_tenths(bytes / gib, bytes % gib, gib, "GiB")
+    } else if bytes >= mib {
+        format_tenths(bytes / mib, bytes % mib, mib, "MiB")
+    } else if bytes >= kib {
+        format_tenths(bytes / kib, bytes % kib, kib, "KiB")
+    } else {
+        "$bytes B"
+    }
+}
+
+priv fn human_duration_ms(ms: u64) -> str {
+    if ms >= 1000u64 {
+        let secs: u64 = ms / 1000u64
+        let rem_ms: u64 = ms % 1000u64
+        let centis: u64 = (rem_ms + 5u64) / 10u64
+        let adj_secs: u64 = secs + (centis / 100u64)
+        let frac: u64 = centis % 100u64
+        if frac < 10u64 {
+            "${adj_secs}.0${frac}s"
+        } else {
+            "${adj_secs}.${frac}s"
+        }
+    } else {
+        "${ms}ms"
+    }
+}
+
+impl std.Show for Status {
+    fn show(st: Status, mut s: str) {
+        match st {
+            .BrowserKindResolved { browser } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl: resolved browser kind")
+            },
+            .LocalBrowserDetected { browser, version, binary } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl: detected local browser $version at $binary")
+            },
+            .DriverVersionResolving { browser, requested } => {
+                let lbl = status_driver_label(browser)
+                let desc = requested.describe()
+                s.push("$lbl: resolving driver version (requested: $desc)")
+            },
+            .DriverVersionResolved { browser, version, source } => {
+                let lbl = status_driver_label(browser)
+                let src_s = std.text.show(source)
+                s.push("$lbl $version: resolved (source: $src_s)")
+            },
+            .DriverCacheHit { browser, version, path } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl $version: cache hit at $path")
+            },
+            .DriverDownloadStarted { browser, version, url } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl $version: download started ($url)")
+            },
+            .DriverDownloadRetry { attempt, error } => {
+                s.push("driver download retry (attempt $attempt): $error")
+            },
+            .DriverDownloadComplete { browser, version, bytes, duration_ms } => {
+                let lbl = status_driver_label(browser)
+                let hb = human_bytes(bytes)
+                let hd = human_duration_ms(duration_ms)
+                s.push("$lbl $version: download complete ($hb in $hd)")
+            },
+            .DriverArchiveExtracted { browser, path } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl: archive extracted to $path")
+            },
+            .DriverProcessSpawned { browser, version, pid, port, binary } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl $version: process spawned pid=$pid port=$port binary=$binary")
+            },
+            .DriverReady { browser, version, url, elapsed_ms } => {
+                let lbl = status_driver_label(browser)
+                let hd = human_duration_ms(elapsed_ms)
+                s.push("$lbl $version: ready at $url in $hd")
+            },
+            .DriverReused { browser, version, url } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl $version: reused live driver at $url")
+            },
+            .SessionStarting { browser, url } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl: starting session at $url")
+            },
+            .SessionStarted { browser, session_id, url } => {
+                let lbl = status_driver_label(browser)
+                let sid = short_session_id(session_id)
+                s.push("$lbl: session $sid started at $url")
+            },
+            .SessionEnded { browser, session_id } => {
+                let lbl = status_driver_label(browser)
+                let sid = short_session_id(session_id)
+                s.push("$lbl: session $sid ended")
+            },
+            .DriverShutdown { browser, version, port } => {
+                let lbl = status_driver_label(browser)
+                s.push("$lbl $version: shutdown (port $port)")
+            },
+        }
+    }
+}
+
+priv struct StatusSinkState {
+    pub events: Vec<Status>,
+    pub max_events: u64,
+    pub children: Vec<StatusSink>,
+}
+
+/// Thread-safe shared status-event sink supporting bounded retention and
+/// multi-subscriber fan-out across threads.
+///
+/// Explicitly release every shared handle with `StatusSink.release(move sink)`.
+pub struct StatusSink {
+    priv inner: std.sync.Shared<std.sync.Mutex<StatusSinkState>>,
+}
+
+/// Create a new `StatusSink` (`max_events == 0` retains all events; `> 0` keeps
+/// the newest `max_events` events in FIFO ring order).
+pub fn StatusSink.new(max_events: u64 = 0u64) -> StatusSink {
+    StatusSink {
+        inner: std.sync.Shared.new_mutex<StatusSinkState>(StatusSinkState {
+            events: Vec.new<Status>(),
+            max_events,
+            children: Vec.new<StatusSink>(),
+        }),
+    }
+}
+
+/// Mint another owned reference to the same underlying `StatusSink`.
+pub fn StatusSink.share(s: StatusSink) -> StatusSink {
+    StatusSink {
+        inner: std.sync.Shared.share<std.sync.Mutex<StatusSinkState>>(s.inner),
+    }
+}
+
+/// Attach a downstream `StatusSink` that receives every future emitted event.
+pub fn StatusSink.attach(s: StatusSink, move child: StatusSink) {
+    std.sync.Shared.with_mutex<StatusSinkState, ()>(s.inner, |mut st: StatusSinkState| {
+        st.children.push(move child)
+    })
+}
+
+/// Record a status event in this sink and fan it out to attached child sinks.
+pub fn StatusSink.emit(s: StatusSink, move status: Status) {
+    let forwarded: Vec<StatusSink> = std.sync.Shared.with_mutex<StatusSinkState, Vec<StatusSink>>(
+        s.inner,
+        |mut st: StatusSinkState| -> Vec<StatusSink> {
+            if st.max_events > 0u64 && st.events.len() >= st.max_events {
+                let drop_count: u64 = (st.events.len() - st.max_events) + 1u64
+                let kept = Vec.with_capacity<Status>(st.max_events)
+                for i in drop_count..st.events.len() {
+                    kept.push(st.events[i].clone())
+                }
+                st.events = move kept
+            }
+            st.events.push(status.clone())
+            let targets = Vec.with_capacity<StatusSink>(st.children.len())
+            for child in st.children {
+                targets.push(child.share())
+            }
+            targets
+        },
+    )
+    for child in move forwarded {
+        child.emit(status.clone())
+        child.release()
+    }
+}
+
+/// Return a point-in-time snapshot of all retained `Status` events in order.
+pub fn StatusSink.snapshot(s: StatusSink) -> Vec<Status> {
+    std.sync.Shared.with_mutex<StatusSinkState, Vec<Status>>(
+        s.inner,
+        |mut st: StatusSinkState| -> Vec<Status> { st.events.clone() },
+    )
+}
+
+/// Number of currently retained status events.
+pub fn StatusSink.len(s: StatusSink) -> u64 {
+    std.sync.Shared.with_mutex<StatusSinkState, u64>(
+        s.inner,
+        |mut st: StatusSinkState| -> u64 { st.events.len() },
+    )
+}
+
+/// Clear all retained events from this sink.
+pub fn StatusSink.clear(s: StatusSink) {
+    std.sync.Shared.with_mutex<StatusSinkState, ()>(s.inner, |mut st: StatusSinkState| {
+        st.events.clear()
+    })
+}
+
+/// Release this `StatusSink` handle (cleaning up attached child handles when
+/// the last reference drops).
+pub fn StatusSink.release(move s: StatusSink) {
+    let StatusSink { inner } = move s
+    std.sync.Shared.release_mutex_with<StatusSinkState>(move inner, |move st: StatusSinkState| {
+        let StatusSinkState { events: _, max_events: _, children } = move st
+        for child in move children {
+            child.release()
+        }
+    })
+}
+
+priv struct DriverLogSinkState {
+    pub lines: Vec<DriverLogLine>,
+    pub max_lines: u64,
+    pub children: Vec<DriverLogSink>,
+}
+
+/// Thread-safe bounded ring buffer and fan-out hub for managed driver
+/// stdout/stderr lines.
+///
+/// Explicitly release every shared handle with `DriverLogSink.release(move sink)`.
+pub struct DriverLogSink {
+    priv inner: std.sync.Shared<std.sync.Mutex<DriverLogSinkState>>,
+}
+
+/// Create a new `DriverLogSink` (`max_lines == 0` is unbounded; defaults to
+/// 2048 lines).
+pub fn DriverLogSink.new(max_lines: u64 = 2048u64) -> DriverLogSink {
+    DriverLogSink {
+        inner: std.sync.Shared.new_mutex<DriverLogSinkState>(DriverLogSinkState {
+            lines: Vec.new<DriverLogLine>(),
+            max_lines,
+            children: Vec.new<DriverLogSink>(),
+        }),
+    }
+}
+
+/// Mint another owned reference to the same underlying `DriverLogSink`.
+pub fn DriverLogSink.share(s: DriverLogSink) -> DriverLogSink {
+    DriverLogSink {
+        inner: std.sync.Shared.share<std.sync.Mutex<DriverLogSinkState>>(s.inner),
+    }
+}
+
+/// Attach a downstream `DriverLogSink` that receives every future pushed line.
+pub fn DriverLogSink.attach(s: DriverLogSink, move child: DriverLogSink) {
+    std.sync.Shared.with_mutex<DriverLogSinkState, ()>(s.inner, |mut st: DriverLogSinkState| {
+        st.children.push(move child)
+    })
+}
+
+/// Push one driver log line into the ring buffer and fan out to attached sinks.
+pub fn DriverLogSink.push(s: DriverLogSink, move line: DriverLogLine) {
+    let forwarded: Vec<DriverLogSink> = std.sync.Shared.with_mutex<DriverLogSinkState, Vec<DriverLogSink>>(
+        s.inner,
+        |mut st: DriverLogSinkState| -> Vec<DriverLogSink> {
+            if st.max_lines > 0u64 && st.lines.len() >= st.max_lines {
+                let drop_count: u64 = (st.lines.len() - st.max_lines) + 1u64
+                let kept = Vec.with_capacity<DriverLogLine>(st.max_lines)
+                for i in drop_count..st.lines.len() {
+                    kept.push(st.lines[i].clone())
+                }
+                st.lines = move kept
+            }
+            st.lines.push(line.clone())
+            let targets = Vec.with_capacity<DriverLogSink>(st.children.len())
+            for child in st.children {
+                targets.push(child.share())
+            }
+            targets
+        },
+    )
+    for child in move forwarded {
+        child.push(line.clone())
+        child.release()
+    }
+}
+
+/// Return a point-in-time snapshot of all retained driver log lines in order.
+pub fn DriverLogSink.snapshot(s: DriverLogSink) -> Vec<DriverLogLine> {
+    std.sync.Shared.with_mutex<DriverLogSinkState, Vec<DriverLogLine>>(
+        s.inner,
+        |mut st: DriverLogSinkState| -> Vec<DriverLogLine> { st.lines.clone() },
+    )
+}
+
+/// Number of currently retained log lines.
+pub fn DriverLogSink.len(s: DriverLogSink) -> u64 {
+    std.sync.Shared.with_mutex<DriverLogSinkState, u64>(
+        s.inner,
+        |mut st: DriverLogSinkState| -> u64 { st.lines.len() },
+    )
+}
+
+/// Clear all retained log lines from this sink.
+pub fn DriverLogSink.clear(s: DriverLogSink) {
+    std.sync.Shared.with_mutex<DriverLogSinkState, ()>(s.inner, |mut st: DriverLogSinkState| {
+        st.lines.clear()
+    })
+}
+
+/// Release this `DriverLogSink` handle (cleaning up attached child handles when
+/// the last reference drops).
+pub fn DriverLogSink.release(move s: DriverLogSink) {
+    let DriverLogSink { inner } = move s
+    std.sync.Shared.release_mutex_with<DriverLogSinkState>(move inner, |move st: DriverLogSinkState| {
+        let DriverLogSinkState { lines: _, max_lines: _, children } = move st
+        for child in move children {
+            child.release()
+        }
+    })
+}

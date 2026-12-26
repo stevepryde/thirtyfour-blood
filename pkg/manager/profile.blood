@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+priv const CLEANUP_POLL_INTERVAL_MS: u64 = 20u64
+
+/// Localhost cleartext HTTP transport policy for WebDriver control endpoints
+/// (`/status`, `/shutdown`, `/session/{id}/url`) per `ARCH-5` / `D-10`.
+pub fn local_driver_http_config() -> http.ClientFetchConfig {
+    http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+}
+
+priv fn trim_leading_dashes(s: str) -> str {
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i < n && s.byte(i) == 45u8 {
+        i += 1u64
+    }
+    s[i..n].clone()
+}
+
+/// Returns `true` if `requested_caps` uses a driver-generated temporary
+/// Chromium/Edge profile (i.e. Chrome/Edge only, not `detach: true`, no
+/// `debuggerAddress`, and no explicit `--user-data-dir` arg).
+pub fn chromium_profile_options(
+    browser: BrowserKind,
+    requested_caps: thirtyfour.protocol.Capabilities,
+) -> bool {
+    let key: str = match browser {
+        .Chrome => "goog:chromeOptions",
+        .Edge => "ms:edgeOptions",
+        .Firefox | .Safari => return false,
+    }
+    let options: view std.json.Value = match requested_caps.get(key) {
+        .Some(v) => v,
+        .None => return true,
+    }
+    if options.get_view("detach") is .Some(d) {
+        if d.as_bool() is .Some(true) {
+            return false
+        }
+    }
+    if options.get_view("debuggerAddress") is .Some(_) {
+        return false
+    }
+    if options.get_view("args") is .Some(args) {
+        if args.is_array() {
+            for i in 0u64..args.len() {
+                if args.at_view(i) is .Some(item) {
+                    if item.as_str() is .Some(raw_arg) {
+                        let trimmed: str = trim_leading_dashes(raw_arg)
+                        if trimmed == "user-data-dir" || trimmed.starts_with("user-data-dir=") {
+                            return false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// On Chromium/Edge >= 136 with driver-owned profiles, default `quitGracefully`
+/// to `true` when the caller has not explicitly set it.
+pub fn prefer_graceful_browser_quit(
+    browser: BrowserKind,
+    version: str,
+    mut caps: thirtyfour.protocol.Capabilities,
+) {
+    if !chromium_profile_options(browser, caps) {
+        return
+    }
+    let major_num: u64 = try {
+        std.num.parse_u64(major(version))?
+    } catch {
+        std.Malformed { .. } => return,
+        std.Overflow { .. } => return,
+    }
+    if major_num < 136u64 {
+        return
+    }
+    let key: str = match browser {
+        .Chrome => "goog:chromeOptions",
+        .Edge => "ms:edgeOptions",
+        .Firefox | .Safari => return,
+    }
+    if caps.browser_option(key, "quitGracefully") is .None {
+        caps.set_browser_option(key, "quitGracefully", thirtyfour.protocol.val_bool(true))
+    }
+}
+
+/// Extract a driver-generated temporary `userDataDir` path from returned
+/// capabilities if its basename matches `scoped_dir*` or `*.scoped_dir.*`.
+pub fn generated_profile(
+    browser: BrowserKind,
+    returned_caps: thirtyfour.protocol.Capabilities,
+) -> Option<str> {
+    let vendor: str = match browser {
+        .Chrome => "chrome",
+        .Edge => "msedge",
+        .Firefox | .Safari => return .None,
+    }
+    let dir_str: str = match returned_caps.browser_option(vendor, "userDataDir") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => move s,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    if dir_str.is_empty() {
+        return .None
+    }
+    let name: str = path_basename(dir_str)
+    if name.starts_with("scoped_dir") || name.contains(".scoped_dir.") {
+        .Some(move dir_str)
+    } else {
+        .None
+    }
+}
+
+/// Determine the driver-generated temporary profile directory to wait on after
+/// session teardown, combining `chromium_profile_options` (requested caps) and
+/// `generated_profile` (returned caps).
+pub fn cleanup_profile_for_session(
+    browser: BrowserKind,
+    requested_caps: thirtyfour.protocol.Capabilities,
+    returned_caps: thirtyfour.protocol.Capabilities,
+) -> Option<str> {
+    if !chromium_profile_options(browser, requested_caps) {
+        return .None
+    }
+    generated_profile(browser, returned_caps)
+}
+
+priv fn path_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn probe_session_cleanup_barrier(
+    driver_url: str,
+    session_id: str,
+    timeout_ms: u64,
+) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    if timeout_ms == 0u64 {
+        return false
+    }
+    let base: str = if driver_url.ends_with("/") {
+        driver_url[0u64..(driver_url.len() - 1u64)].clone()
+    } else {
+        driver_url.clone()
+    }
+    let url: str = "${base}/session/${session_id}/url"
+    let req: http.ClientRequest = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: std.num.min<u64>(1_000u64, timeout_ms),
+            headers_ms: timeout_ms,
+            total_ms: timeout_ms,
+            idle_ms: timeout_ms,
+        })
+    let resp_opt: Option<http.ClientResponse> = provide { http.DnsLookup, http.ClientFetch(local_driver_http_config()) } {
+        try {
+            .Some(http.Client.execute(req)?)
+        } catch {
+            http.ClientError.Request { .. } => .None,
+            http.ClientError.Response { .. } => .None,
+        }
+    }
+    let resp: http.ClientResponse = match move resp_opt {
+        .Some(r) => move r,
+        .None => return false,
+    }
+    if resp.status != 404u16 {
+        return false
+    }
+    let text: str = try {
+        std.text.from_utf8_slice(resp.body.view_of())?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return false,
+    }
+    match parsed.get_view("value") {
+        .Some(v) => match v.get_view("error") {
+            .Some(ev) => match ev.as_str() {
+                .Some(err_str) => err_str == "invalid session id",
+                .None => false,
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Wait for a managed Chromium/Edge driver to finish deleting its generated
+/// temporary profile directory, using both the session-thread invalid-session
+/// barrier (`GET {driver_url}/session/{session_id}/url` -> 404 +
+/// `"invalid session id"`) and 20ms filesystem polling strictly up to
+/// `deadline_ns`.
+///
+/// Never deletes files itself; preserves residual directories if the deadline
+/// expires.
+pub fn wait_for_chromium_cleanup(
+    profile_dir: str,
+    driver_url: str,
+    session_id: str,
+    deadline_ns: u64,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    if !path_exists_quiet(profile_dir) {
+        return
+    }
+    let now: u64 = std.sys.Clock.now()
+    if now >= deadline_ns {
+        return
+    }
+    let rem_ns: u64 = deadline_ns - now
+    let rem_ms: u64 = rem_ns / 1_000_000u64
+    if rem_ms == 0u64 {
+        return
+    }
+    let barrier_timeout_ms: u64 = std.num.min<u64>(500u64, rem_ms)
+    if probe_session_cleanup_barrier(driver_url, session_id, barrier_timeout_ms) {
+        return
+    }
+    loop {
+        if !path_exists_quiet(profile_dir) {
+            return
+        }
+        let cur: u64 = std.sys.Clock.now()
+        if cur >= deadline_ns {
+            return
+        }
+        let left_ns: u64 = deadline_ns - cur
+        let step_ns: u64 = std.num.min<u64>(CLEANUP_POLL_INTERVAL_MS * 1_000_000u64, left_ns)
+        std.sys.Clock.sleep(std.time.nanos(step_ns))
+    }
+}

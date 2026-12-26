@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+/// Errors returned by the WebDriver manager (`thirtyfour.manager.Error`).
+///
+/// Converted to `thirtyfour.protocol.WebDriverError.SessionCreateError` when
+/// surfaced through WebDriver session launch.
+@derive(std.Eq)
+pub enum Error {
+    /// Failed to download a driver binary.
+    Download { msg: str },
+    /// Failed to extract a downloaded archive.
+    Extract { msg: str },
+    /// Could not detect the locally-installed browser version.
+    LocalBrowserNotFound { browser: str, hint: str },
+    /// Browser is not supported by the manager.
+    UnsupportedBrowser { name: str },
+    /// `browserName` is missing from capabilities.
+    MissingBrowserName,
+    /// `browserVersion` was missing from capabilities with `DriverVersion.FromCapabilities`.
+    MissingCapabilityVersion,
+    /// A manager builder was launched without capabilities preloaded.
+    NoCapabilities,
+    /// Driver process did not reach a ready state in time.
+    DriverNotReady { timeout_ms: u64 },
+    /// Failed to spawn the driver process.
+    Spawn { msg: str },
+    /// Failed to acquire the cache lock.
+    Lock { msg: str },
+    /// Offline mode was requested and the driver was not present in cache.
+    Offline,
+    /// Filesystem or OS I/O error.
+    Io { msg: str },
+    /// HTTP transport or status error.
+    Http { msg: str },
+    /// Failed to parse upstream metadata or version strings.
+    Parse { msg: str },
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut s: str) {
+        match e {
+            .Download { msg } => s.push("download failed: $msg"),
+            .Extract { msg } => s.push("extract failed: $msg"),
+            .LocalBrowserNotFound { browser, hint } => {
+                s.push("could not detect installed $browser: $hint")
+            },
+            .UnsupportedBrowser { name } => {
+                s.push("unsupported browser: $name (manager supports chrome, chromium, firefox, edge, safari)")
+            },
+            .MissingBrowserName => s.push("browserName missing from capabilities"),
+            .MissingCapabilityVersion => {
+                s.push("browserVersion missing from capabilities; required by DriverVersion.FromCapabilities")
+            },
+            .NoCapabilities => {
+                s.push("WebDriverManagerBuilder launched without capabilities; use .build() instead")
+            },
+            .DriverNotReady { timeout_ms } => {
+                s.push("driver did not become ready within ${timeout_ms}ms")
+            },
+            .Spawn { msg } => s.push("failed to spawn driver: $msg"),
+            .Lock { msg } => s.push("cache lock failed: $msg"),
+            .Offline => s.push("offline mode and driver not present in cache"),
+            .Io { msg } => s.push("io: $msg"),
+            .Http { msg } => s.push("http: $msg"),
+            .Parse { msg } => s.push("parse error: $msg"),
+        }
+    }
+}
+
+/// Convert a manager error into `thirtyfour.protocol.WebDriverError.SessionCreateError`.
+pub fn Error.to_webdriver_error(e: Error) -> thirtyfour.protocol.WebDriverError {
+    thirtyfour.protocol.WebDriverError.SessionCreateError { msg: std.text.show(e) }
+}
+
+/// Convert a `std.sys.IoError` into `Error.Io`.
+pub fn manager_io_err(e: std.sys.IoError) -> Error {
+    Error.Io { msg: std.text.show(e) }
+}
+
+/// Convert an `http.ClientError` into `Error.Http`.
+pub fn manager_http_err(e: http.ClientError) -> Error {
+    Error.Http { msg: e.describe() }
+}

@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+/// How the manager picks which driver version to download.
+///
+/// Defaults to `DriverVersion.MatchLocalBrowser`.
+@derive(std.Eq)
+pub enum DriverVersion {
+    /// Probe the locally-installed browser binary for its version, then pick a
+    /// matching driver.
+    MatchLocalBrowser,
+    /// Read `browserVersion` from the supplied capabilities.
+    FromCapabilities,
+    /// Latest stable available from upstream metadata.
+    Latest,
+    /// Pin an exact driver version (or major-only for Chrome/Edge, or a literal
+    /// geckodriver tag for Firefox).
+    Exact { version: str },
+}
+
+/// Default driver version strategy (`MatchLocalBrowser`).
+pub fn DriverVersion.default() -> DriverVersion {
+    .MatchLocalBrowser
+}
+
+/// Returns `true` if the variant requires capabilities to resolve.
+pub fn DriverVersion.needs_capabilities(v: DriverVersion) -> bool {
+    v is .FromCapabilities
+}
+
+/// Human-readable description of a `DriverVersion` strategy.
+pub fn DriverVersion.describe(v: DriverVersion) -> str {
+    match v {
+        .MatchLocalBrowser => "match-local-browser",
+        .FromCapabilities => "from-capabilities",
+        .Latest => "latest",
+        .Exact { version } => "exact $version",
+    }
+}
+
+impl std.Show for DriverVersion {
+    fn show(v: DriverVersion, mut s: str) {
+        s.push(v.describe())
+    }
+}
+
+/// Where a resolved driver version came from.
+@derive(Copy, std.Eq)
+pub enum VersionSource {
+    /// Resolved by probing the locally-installed browser binary.
+    LocalBrowser,
+    /// Resolved as the latest stable from upstream metadata.
+    Latest,
+    /// User pinned the version explicitly.
+    Exact,
+    /// Read from the `browserVersion` capability.
+    Capabilities,
+}
+
+/// Derive `VersionSource` from a requested `DriverVersion`.
+pub fn VersionSource.from_spec(spec: DriverVersion) -> VersionSource {
+    match spec {
+        .MatchLocalBrowser => .LocalBrowser,
+        .Latest => .Latest,
+        .Exact { .. } => .Exact,
+        .FromCapabilities => .Capabilities,
+    }
+}
+
+impl std.Show for VersionSource {
+    fn show(src: VersionSource, mut s: str) {
+        match src {
+            .LocalBrowser => s.push("local-browser"),
+            .Latest => s.push("latest"),
+            .Exact => s.push("exact"),
+            .Capabilities => s.push("capabilities"),
+        }
+    }
+}
+
+/// Extract a dotted version string like `"126.0.6478.126"` or `"128.0.2"` from
+/// arbitrary `--version` output.
+pub fn parse_version(s: str) -> Option<str> {
+    let bytes: [u8] = s
+    let n: u64 = bytes.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = bytes[i]
+        if b < 48u8 || b > 57u8 {
+            i += 1u64
+            continue
+        }
+        let start: u64 = i
+        let has_dot: bool = false
+        while i < n {
+            let c: u8 = bytes[i]
+            if (c >= 48u8 && c <= 57u8) || c == 46u8 {
+                if c == 46u8 {
+                    has_dot = true
+                }
+                i += 1u64
+            } else {
+                break
+            }
+        }
+        if has_dot {
+            let end: u64 = i
+            while end > start && bytes[end - 1u64] == 46u8 {
+                end -= 1u64
+            }
+            if end > start {
+                let candidate: str = s[start..end].clone()
+                if candidate.contains(".") {
+                    return .Some(move candidate)
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Major version segment (the portion before the first `.`).
+pub fn major(version: str) -> str {
+    let bytes: [u8] = version
+    let n: u64 = bytes.len()
+    let i: u64 = 0u64
+    while i < n {
+        if bytes[i] == 46u8 {
+            return version[0u64..i].clone()
+        }
+        i += 1u64
+    }
+    version.clone()
+}
+
+/// Validate that a version string is a safe single path/URL segment.
+///
+/// Rejects empty strings, `"."`, `".."`, leading `.` or `-`, path separators
+/// (`/` or `\`), NUL, whitespace, control characters, and any byte outside
+/// ASCII `[A-Za-z0-9._-]`.
+pub fn validate_version_segment(v: str) fails { Error } {
+    if v.is_empty() || v == "." || v == ".." {
+        fail Error.Parse { msg: "invalid version segment '$v': must be a non-empty safe path segment" }
+    }
+    let bytes: [u8] = v
+    let first: u8 = bytes[0u64]
+    if first == 46u8 || first == 45u8 {
+        fail Error.Parse { msg: "invalid version segment '$v': cannot start with '.' or '-'" }
+    }
+    let n: u64 = bytes.len()
+    for i in 0u64..n {
+        let b: u8 = bytes[i]
+        let is_digit: bool = b >= 48u8 && b <= 57u8
+        let is_upper: bool = b >= 65u8 && b <= 90u8
+        let is_lower: bool = b >= 97u8 && b <= 122u8
+        let is_punct: bool = b == 46u8 || b == 95u8 || b == 45u8
+        if !(is_digit || is_upper || is_lower || is_punct) {
+            fail Error.Parse {
+                msg: "invalid version segment '$v': contains disallowed character at byte $i",
+            }
+        }
+    }
+}
+
+priv fn parse_semver_parts(s: str) -> Vec<u32> {
+    let parts = std.text.split(s, ".")
+    let out = Vec.with_capacity<u32>(parts.len())
+    for p in parts {
+        let num: u32 = try {
+            std.num.parse_u32(p)?
+        } catch {
+            std.Malformed { .. } => 0u32,
+            std.Overflow { .. } => 0u32,
+        }
+        out.push(num)
+    }
+    out
+}
+
+/// Compare two dot-separated numeric version strings component-by-component
+/// using `u32` segments (matching Rust's `sort_semver`).
+pub fn compare_semver(a: str, b: str) -> std.Ordering {
+    let pa: Vec<u32> = parse_semver_parts(a)
+    let pb: Vec<u32> = parse_semver_parts(b)
+    let n: u64 = std.num.min<u64>(pa.len(), pb.len())
+    for i in 0u64..n {
+        let av: u32 = pa[i]
+        let bv: u32 = pb[i]
+        if av < bv {
+            return .Less
+        }
+        if av > bv {
+            return .Greater
+        }
+    }
+    if pa.len() < pb.len() {
+        .Less
+    } else if pa.len() > pb.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// One entry in the embedded geckodriver-to-Firefox compatibility table.
+@derive(std.Eq)
+pub struct GeckodriverRelease {
+    pub version: str,
+    pub min_firefox: u64,
+    pub max_firefox: Option<u64>,
+}
+
+/// Embedded geckodriver compatibility table, sorted descending by geckodriver
+/// version (highest first), modelled after SeleniumHQ's `geckodriver-support.json`.
+pub const GECKODRIVER_RELEASES: [GeckodriverRelease; 8] = [
+    GeckodriverRelease { version: "0.36.0", min_firefox: 128u64, max_firefox: .None },
+    GeckodriverRelease { version: "0.35.0", min_firefox: 115u64, max_firefox: .None },
+    GeckodriverRelease { version: "0.34.0", min_firefox: 115u64, max_firefox: .None },
+    GeckodriverRelease { version: "0.33.0", min_firefox: 102u64, max_firefox: .Some(120u64) },
+    GeckodriverRelease { version: "0.32.2", min_firefox: 102u64, max_firefox: .Some(120u64) },
+    GeckodriverRelease { version: "0.31.0", min_firefox: 91u64, max_firefox: .Some(120u64) },
+    GeckodriverRelease { version: "0.30.0", min_firefox: 78u64, max_firefox: .Some(90u64) },
+    GeckodriverRelease { version: "0.29.1", min_firefox: 60u64, max_firefox: .Some(90u64) },
+]
+
+/// Pick the highest compatible geckodriver release for a Firefox major version.
+pub fn resolve_geckodriver_for_firefox(major_ver: u64) -> str fails { Error } {
+    for rel in GECKODRIVER_RELEASES {
+        let within_max: bool = match rel.max_firefox {
+            .None => true,
+            .Some(max_v) => major_ver <= max_v,
+        }
+        if major_ver >= rel.min_firefox && within_max {
+            return rel.version.clone()
+        }
+    }
+    fail Error.Parse {
+        msg: "no geckodriver release in compatibility table covers Firefox $major_ver",
+    }
+}
+
+/// Pick the highest compatible geckodriver release for a Firefox version string
+/// such as `"128.0.1"`.
+pub fn resolve_geckodriver_for_firefox_str(firefox_version: str) -> str fails { Error } {
+    let m_str: str = major(firefox_version)
+    let m_num: u64 = try {
+        std.num.parse_u64(m_str)?
+    } catch {
+        std.Malformed { .. } => {
+            fail Error.Parse {
+                msg: "no geckodriver release in compatibility table covers Firefox $firefox_version",
+            }
+        },
+        std.Overflow { .. } => {
+            fail Error.Parse {
+                msg: "no geckodriver release in compatibility table covers Firefox $firefox_version",
+            }
+        },
+    }
+    resolve_geckodriver_for_firefox(m_num)?
+}

@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+priv fn caps_with_browser(name: str) -> thirtyfour.protocol.Capabilities {
+    let c = thirtyfour.protocol.Capabilities.new()
+    c.set("browserName", thirtyfour.protocol.val_str(name))
+    c
+}
+
+priv fn make_zip_bytes(entry_path: str, payload: [u8], method: zip.Method) -> Vec<u8> fails { zip.Error } {
+    let arch = zip.Archive.new()
+    arch.put(entry_path, payload, method)?
+    arch.to_bytes()
+}
+
+priv fn make_tar_bytes(entry_path: str, payload: [u8]) -> Vec<u8> fails { tar.Error } {
+    let out: Vec<u8> = Vec.new<u8>()
+    let w = tar.Writer.new()
+    let h = tar.Header.file(entry_path, payload.len())
+    w.write_entry(h, payload, mut out)?
+    w.finish(mut out)?
+    out
+}
+
+test "Error display and conversion to WebDriverError.SessionCreateError" {
+    let e1 = Error.Offline
+    assert std.text.show(e1) == "offline mode and driver not present in cache"
+    let wd = e1.to_webdriver_error()
+    assert wd is .SessionCreateError { .. }
+    let e2 = Error.DriverNotReady { timeout_ms: 5000u64 }
+    assert std.text.show(e2) == "driver did not become ready within 5000ms"
+    let e3 = Error.LocalBrowserNotFound { browser: "Chrome", hint: "install it" }
+    assert std.text.show(e3) == "could not detect installed Chrome: install it"
+}
+
+test "BrowserKind.from_capabilities handles all supported browsers, casing, missing, and unsupported" {
+    assert (try BrowserKind.from_capabilities(caps_with_browser("chrome"))) == .Ok(.Chrome)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("Chrome"))) == .Ok(.Chrome)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("chromium"))) == .Ok(.Chrome)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("CHROMIUM"))) == .Ok(.Chrome)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("firefox"))) == .Ok(.Firefox)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("FireFox"))) == .Ok(.Firefox)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("MicrosoftEdge"))) == .Ok(.Edge)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("microsoftedge"))) == .Ok(.Edge)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("msedge"))) == .Ok(.Edge)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("edge"))) == .Ok(.Edge)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("safari"))) == .Ok(.Safari)
+    assert (try BrowserKind.from_capabilities(caps_with_browser("Safari"))) == .Ok(.Safari)
+
+    let missing = try BrowserKind.from_capabilities(thirtyfour.protocol.Capabilities.new())
+    assert missing == .Err(.MissingBrowserName)
+
+    let bad = try BrowserKind.from_capabilities(caps_with_browser("ie"))
+    assert bad == .Err(.UnsupportedBrowser { name: "ie" })
+
+    assert BrowserKind.Safari.is_system_managed()
+    assert !BrowserKind.Chrome.is_system_managed()
+    assert !BrowserKind.Firefox.is_system_managed()
+    assert !BrowserKind.Edge.is_system_managed()
+}
+
+test "BrowserKind.binary_from_caps and HostPlatform identifiers" {
+    let ch = thirtyfour.protocol.Capabilities.new()
+    ch.set_browser_option("goog:chromeOptions", "binary", thirtyfour.protocol.val_str("/opt/chrome"))
+    assert BrowserKind.Chrome.binary_from_caps(ch) == .Some("/opt/chrome")
+
+    let ff = thirtyfour.protocol.Capabilities.new()
+    ff.set_browser_option("moz:firefoxOptions", "binary", thirtyfour.protocol.val_str("/opt/firefox"))
+    assert BrowserKind.Firefox.binary_from_caps(ff) == .Some("/opt/firefox")
+
+    let ed = thirtyfour.protocol.Capabilities.new()
+    ed.set_browser_option("ms:edgeOptions", "binary", thirtyfour.protocol.val_str("/opt/msedge"))
+    assert BrowserKind.Edge.binary_from_caps(ed) == .Some("/opt/msedge")
+    assert BrowserKind.Safari.binary_from_caps(ed) == .None
+
+    let mac_arm = HostPlatform { os: .Macos, arch: .Aarch64 }
+    assert mac_arm.chrome_platform() == "mac-arm64"
+    assert mac_arm.edge_platform() == "mac64_m1"
+    assert mac_arm.geckodriver_asset_name("0.36.0") == "geckodriver-v0.36.0-macos-aarch64.tar.gz"
+    assert mac_arm.geckodriver_asset_name("v0.36.0") == "geckodriver-v0.36.0-macos-aarch64.tar.gz"
+    assert mac_arm.exe_name(.Chrome) == "chromedriver"
+
+    let win64 = HostPlatform { os: .Windows, arch: .X86_64 }
+    assert win64.chrome_platform() == "win64"
+    assert win64.edge_platform() == "win64"
+    assert win64.geckodriver_asset_name("0.36.0") == "geckodriver-v0.36.0-win64.zip"
+    assert win64.exe_name(.Chrome) == "chromedriver.exe"
+    assert win64.exe_name(.Firefox) == "geckodriver.exe"
+
+    let linux64 = HostPlatform { os: .Linux, arch: .X86_64 }
+    assert linux64.chrome_platform() == "linux64"
+    assert linux64.edge_platform() == "linux64"
+    assert linux64.geckodriver_asset_name("0.36.0") == "geckodriver-v0.36.0-linux64.tar.gz"
+}
+
+test "parse_version, major, validate_version_segment, and compare_semver edge cases" {
+    assert parse_version("Google Chrome 126.0.6478.126 \n") == .Some("126.0.6478.126")
+    assert parse_version("Mozilla Firefox 128.0.2") == .Some("128.0.2")
+    assert parse_version("Microsoft Edge 130.0.2849.46") == .Some("130.0.2849.46")
+    assert parse_version("Chromium 120.0.6099.109.") == .Some("120.0.6099.109")
+    assert parse_version("no version here 42") == .None
+    assert parse_version("...") == .None
+    assert parse_version("") == .None
+
+    assert major("126.0.6478.126") == "126"
+    assert major("128") == "128"
+
+    // Strict version-segment validation blocks path traversal and unsafe characters
+    assert (try validate_version_segment("126")) is .Ok(())
+    assert (try validate_version_segment("126.0.6478.126")) is .Ok(())
+    assert (try validate_version_segment("v0.36.0")) is .Ok(())
+    assert (try validate_version_segment("126.0_rc-1")) is .Ok(())
+    assert (try validate_version_segment("system")) is .Ok(())
+
+    assert (try validate_version_segment("")) is .Err(.Parse { .. })
+    assert (try validate_version_segment(".")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("..")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("../evil")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("/etc/passwd")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("126/foo")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("126\\foo")) is .Err(.Parse { .. })
+    assert (try validate_version_segment(".hidden")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("-flag")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("126 0")) is .Err(.Parse { .. })
+    assert (try validate_version_segment("126\n")) is .Err(.Parse { .. })
+    let nul_str: str = std.text.from_utf8_slice([49u8, 50u8, 0u8, 54u8])?
+    assert (try validate_version_segment(nul_str)) is .Err(.Parse { .. })
+
+    let linux64 = HostPlatform { os: .Linux, arch: .X86_64 }
+    assert (try cached_driver_dir("/cache", .Chrome, "../evil", linux64)) is .Err(.Parse { .. })
+    assert (try cached_driver_path("/cache", .Chrome, "/etc/passwd", linux64)) is .Err(.Parse { .. })
+    assert (try cached_driver_path("/cache", .Chrome, "", linux64)) is .Err(.Parse { .. })
+    assert (try cached_driver_path("/cache", .Chrome, "126/foo", linux64)) is .Err(.Parse { .. })
+
+    // u32 semver comparison including overflow, malformed, and leading zeros
+    assert compare_semver("126.0.10.0", "126.0.2.0") == .Greater
+    assert compare_semver("126.0.6478.10", "126.0.6478.126") == .Less
+    assert compare_semver("127.0.0.0", "126.99.99.99") == .Greater
+    assert compare_semver("0.36.0", "0.36.0") == .Equal
+    assert compare_semver("01.02.03", "1.2.3") == .Equal
+    assert compare_semver("1.2", "1.2.0") == .Less
+    // 4294967296 exceeds u32::MAX -> parses as 0
+    assert compare_semver("4294967296.0.0", "1.0.0") == .Less
+    assert compare_semver("4294967295.0.0", "1.0.0") == .Greater
+    // Malformed component parses as 0
+    assert compare_semver("abc.5", "0.5") == .Equal
+    assert compare_semver("abc.5", "1.0") == .Less
+
+    assert DriverVersion.FromCapabilities.needs_capabilities()
+    assert !DriverVersion.MatchLocalBrowser.needs_capabilities()
+    assert !DriverVersion.Latest.needs_capabilities()
+    assert !DriverVersion.Exact { version: "126" }.needs_capabilities()
+}
+
+test "GECKODRIVER_RELEASES compatibility table boundary cases" {
+    assert (try resolve_geckodriver_for_firefox(150u64)) == .Ok("0.36.0")
+    assert (try resolve_geckodriver_for_firefox(128u64)) == .Ok("0.36.0")
+    assert (try resolve_geckodriver_for_firefox(127u64)) == .Ok("0.35.0")
+    assert (try resolve_geckodriver_for_firefox(115u64)) == .Ok("0.35.0")
+    assert (try resolve_geckodriver_for_firefox(114u64)) == .Ok("0.33.0")
+    assert (try resolve_geckodriver_for_firefox(102u64)) == .Ok("0.33.0")
+    assert (try resolve_geckodriver_for_firefox(101u64)) == .Ok("0.31.0")
+    assert (try resolve_geckodriver_for_firefox(91u64)) == .Ok("0.31.0")
+    assert (try resolve_geckodriver_for_firefox(90u64)) == .Ok("0.30.0")
+    assert (try resolve_geckodriver_for_firefox(78u64)) == .Ok("0.30.0")
+    assert (try resolve_geckodriver_for_firefox(77u64)) == .Ok("0.29.1")
+    assert (try resolve_geckodriver_for_firefox(60u64)) == .Ok("0.29.1")
+    assert (try resolve_geckodriver_for_firefox(59u64)) is .Err(.Parse { .. })
+    assert (try resolve_geckodriver_for_firefox(0u64)) is .Err(.Parse { .. })
+    assert (try resolve_geckodriver_for_firefox_str("128.0.1")) == .Ok("0.36.0")
+    assert (try resolve_geckodriver_for_firefox_str("nonsense")) is .Err(.Parse { .. })
+}
+
+test "decode_edge_text handles UTF-16 LE BOM and UTF-8" {
+    let utf16_bom: [u8; 8] = [0xFFu8, 0xFEu8, 0x31u8, 0x00u8, 0x32u8, 0x00u8, 0x36u8, 0x00u8]
+    assert decode_edge_text(utf16_bom) == "126"
+
+    let utf8_bytes: Vec<u8> = std.bytes.of_str("126.0.6478.126\r\n")
+    assert std.text.trim(decode_edge_text(utf8_bytes.view_of())) == "126.0.6478.126"
+}
+
+test "extract_zip_binary rejects directories, Unix symlinks, empty entries, and corrupt archives" {
+    let script: Vec<u8> = std.bytes.of_str("#!/bin/sh\necho chromedriver\n")
+    let nested_zip: Vec<u8> = make_zip_bytes("chromedriver-mac-arm64/chromedriver", script.view_of(), .Deflated)?
+    let got_nested = try extract_zip_binary(nested_zip.view_of(), "chromedriver")
+    assert got_nested == .Ok(script.clone())
+
+    let flat_zip: Vec<u8> = make_zip_bytes("msedgedriver", script.view_of(), .Stored)?
+    let got_flat = try extract_zip_binary(flat_zip.view_of(), "msedgedriver")
+    assert got_flat == .Ok(script.clone())
+
+    let missing = try extract_zip_binary(flat_zip.view_of(), "chromedriver")
+    assert missing is .Err(.Extract { .. })
+
+    // Directory entry with trailing slash matching basename is rejected.
+    let dir_only_zip: Vec<u8> = make_zip_bytes("chromedriver/", [], .Stored)?
+    assert (try extract_zip_binary(dir_only_zip.view_of(), "chromedriver")) is .Err(.Extract { .. })
+
+    // Directory entry with trailing slash followed by real regular file succeeds.
+    let dir_then_file = zip.Archive.new()
+    dir_then_file.put("chromedriver/", [], .Stored)?
+    dir_then_file.put("chromedriver/chromedriver", script.view_of(), .Deflated)?
+    let dir_then_file_bytes: Vec<u8> = dir_then_file.to_bytes()
+    assert (try extract_zip_binary(dir_then_file_bytes.view_of(), "chromedriver")) == .Ok(script.clone())
+
+    // Entry with Unix directory mode (0o040755 << 16) is rejected even without trailing slash.
+    let unix_dir_arch = zip.Archive.new()
+    let dir_entry = zip.Entry {
+        path: "chromedriver",
+        method: .Stored,
+        crc32: std.hash.crc32(script.view_of()),
+        uncompressed_size: script.len(),
+        raw_compressed: script.clone(),
+        version_made_by: 0x031Eu16,
+        external_attrs: (0x41EDu32 << 16u32),
+    }
+    unix_dir_arch.put_entry(move dir_entry)?
+    let unix_dir_bytes: Vec<u8> = unix_dir_arch.to_bytes()
+    assert (try extract_zip_binary(unix_dir_bytes.view_of(), "chromedriver")) is .Err(.Extract { .. })
+
+    // Entry with Unix symlink mode (0o120777 << 16) is rejected.
+    let sym_target: Vec<u8> = std.bytes.of_str("/bin/sh")
+    let unix_sym_arch = zip.Archive.new()
+    let sym_entry = zip.Entry {
+        path: "chromedriver",
+        method: .Stored,
+        crc32: std.hash.crc32(sym_target.view_of()),
+        uncompressed_size: sym_target.len(),
+        raw_compressed: sym_target.clone(),
+        version_made_by: 0x031Eu16,
+        external_attrs: (0xA1FFu32 << 16u32),
+    }
+    unix_sym_arch.put_entry(move sym_entry)?
+    let unix_sym_bytes: Vec<u8> = unix_sym_arch.to_bytes()
+    assert (try extract_zip_binary(unix_sym_bytes.view_of(), "chromedriver")) is .Err(.Extract { .. })
+
+    // Empty regular file payload is rejected.
+    let empty_zip: Vec<u8> = make_zip_bytes("chromedriver", [], .Stored)?
+    assert (try extract_zip_binary(empty_zip.view_of(), "chromedriver")) is .Err(.Extract { .. })
+
+    // Corrupt a payload byte inside the stored zip so CRC-32 verification fails.
+    let corrupt: Vec<u8> = flat_zip.clone()
+    let last_idx: u64 = corrupt.len() - 1u64
+    let mid_idx: u64 = 45u64
+    if mid_idx < last_idx {
+        corrupt[mid_idx] = corrupt[mid_idx] ^ 0xFFu8
+    }
+    let bad_crc = try extract_zip_binary(corrupt.view_of(), "msedgedriver")
+    assert bad_crc is .Err(.Extract { .. })
+
+    let garbage: Vec<u8> = std.bytes.of_str("not a zip")
+    assert (try extract_zip_binary(garbage.view_of(), "chromedriver")) is .Err(.Extract { .. })
+}
+
+test "extract_tar_gz_binary bounds entry sizes and rejects directories, symlinks, empty, and huge headers" {
+    let payload: Vec<u8> = std.bytes.of_str("#!/bin/sh\necho geckodriver\n")
+    let tar_data: Vec<u8> = make_tar_bytes("geckodriver", payload.view_of())?
+    let gz_data: Vec<u8> = std.compress.gzip.compress(tar_data.view_of())
+
+    let got = try extract_tar_gz_binary(gz_data.view_of(), "geckodriver")
+    assert got == .Ok(payload.clone())
+
+    let missing = try extract_tar_gz_binary(gz_data.view_of(), "chromedriver")
+    assert missing is .Err(.Extract { .. })
+
+    // Truncate tar stream mid-payload after the 512-byte header.
+    let truncated_tar: Vec<u8> = tar_data.slice(0u64, 520u64)
+    let truncated_gz: Vec<u8> = std.compress.gzip.compress(truncated_tar.view_of())
+    assert (try extract_tar_gz_binary(truncated_gz.view_of(), "geckodriver")) is .Err(.Extract { .. })
+
+    // Crafted TAR header declaring a huge size (> MAX_DRIVER_BINARY_BYTES) must fail
+    // without attempting an unbounded allocation.
+    let huge_tar: Vec<u8> = Vec.new<u8>()
+    let w_huge = tar.Writer.with_options(tar.Options.raw())
+    let huge_hdr = tar.Header.file("geckodriver", 1_073_741_824u64)
+    w_huge.begin_entry(huge_hdr, mut huge_tar)?
+    let huge_gz: Vec<u8> = std.compress.gzip.compress(huge_tar.view_of())
+    assert (try extract_tar_gz_binary(huge_gz.view_of(), "geckodriver")) is .Err(.Extract { .. })
+
+    // Crafted TAR header declaring 100 MiB (under MAX_DRIVER_BINARY_BYTES) with no
+    // payload must cap initial Vec reservation and fail cleanly on truncation.
+    let large_trunc_tar: Vec<u8> = Vec.new<u8>()
+    let w_large = tar.Writer.with_options(tar.Options.raw())
+    let large_hdr = tar.Header.file("geckodriver", 104_857_600u64)
+    w_large.begin_entry(large_hdr, mut large_trunc_tar)?
+    let large_trunc_gz: Vec<u8> = std.compress.gzip.compress(large_trunc_tar.view_of())
+    assert (try extract_tar_gz_binary(large_trunc_gz.view_of(), "geckodriver")) is .Err(.Extract { .. })
+
+    // Directory, symlink, and empty regular file entries must be rejected.
+    let dir_tar: Vec<u8> = Vec.new<u8>()
+    let w_dir = tar.Writer.with_options(tar.Options.raw())
+    w_dir.write_entry(tar.Header.dir("geckodriver"), [], mut dir_tar)?
+    w_dir.finish(mut dir_tar)?
+    let dir_gz: Vec<u8> = std.compress.gzip.compress(dir_tar.view_of())
+    assert (try extract_tar_gz_binary(dir_gz.view_of(), "geckodriver")) is .Err(.Extract { .. })
+
+    let sym_tar: Vec<u8> = Vec.new<u8>()
+    let w_sym = tar.Writer.with_options(tar.Options.raw())
+    w_sym.write_entry(tar.Header.symlink("geckodriver", "other-bin"), [], mut sym_tar)?
+    w_sym.finish(mut sym_tar)?
+    let sym_gz: Vec<u8> = std.compress.gzip.compress(sym_tar.view_of())
+    assert (try extract_tar_gz_binary(sym_gz.view_of(), "geckodriver")) is .Err(.Extract { .. })
+
+    let empty_tar: Vec<u8> = make_tar_bytes("geckodriver", [])?
+    let empty_gz: Vec<u8> = std.compress.gzip.compress(empty_tar.view_of())
+    assert (try extract_tar_gz_binary(empty_gz.view_of(), "geckodriver")) is .Err(.Extract { .. })
+}
+
+test "build_driver_args preserves exact order and browser-specific flags" {
+    let extra: Vec<str> = ["--verbose", "--log-level=INFO"]
+
+    let ch_loop = build_driver_args(.Chrome, "127.0.0.1", 4444u16, extra)
+    assert ch_loop == ["--verbose", "--log-level=INFO", "--port=4444"]
+
+    let ch_lan = build_driver_args(.Chrome, "0.0.0.0", 4444u16, extra)
+    assert ch_lan == ["--verbose", "--log-level=INFO", "--port=4444", "--allowed-ips=0.0.0.0"]
+
+    let ed_lan = build_driver_args(.Edge, "10.0.0.5", 9515u16, Vec.new<str>())
+    assert ed_lan == ["--port=9515", "--allowed-ips=10.0.0.5"]
+
+    let ff = build_driver_args(.Firefox, "127.0.0.1", 4445u16, ["--log", "trace"])
+    assert ff == ["--log", "trace", "--port=4445", "--websocket-port=0"]
+
+    let sf = build_driver_args(.Safari, "0.0.0.0", 4446u16, Vec.new<str>())
+    assert sf == ["--port=4446"]
+}
+
+test "chromium_profile_options, prefer_graceful_browser_quit, and generated_profile" {
+    let empty_caps = thirtyfour.protocol.Capabilities.new()
+    assert chromium_profile_options(.Chrome, empty_caps)
+    assert chromium_profile_options(.Edge, empty_caps)
+    assert !chromium_profile_options(.Firefox, empty_caps)
+    assert !chromium_profile_options(.Safari, empty_caps)
+
+    let detached = thirtyfour.protocol.Capabilities.new()
+    detached.set_browser_option("goog:chromeOptions", "detach", thirtyfour.protocol.val_bool(true))
+    assert !chromium_profile_options(.Chrome, detached)
+
+    let attached = thirtyfour.protocol.Capabilities.new()
+    attached.set_browser_option("goog:chromeOptions", "debuggerAddress", thirtyfour.protocol.val_str("127.0.0.1:9222"))
+    assert !chromium_profile_options(.Chrome, attached)
+
+    // Any present debuggerAddress key (including JSON null) excludes driver-owned profile cleanup.
+    let null_debugger = thirtyfour.protocol.Capabilities.new()
+    null_debugger.set_browser_option("goog:chromeOptions", "debuggerAddress", std.json.Value.Null)
+    assert !chromium_profile_options(.Chrome, null_debugger)
+
+    let eq_dir = thirtyfour.protocol.Capabilities.new()
+    eq_dir.add_browser_str_list_item("goog:chromeOptions", "args", "--user-data-dir=/tmp/owned")
+    assert !chromium_profile_options(.Chrome, eq_dir)
+
+    let split_dir = thirtyfour.protocol.Capabilities.new()
+    split_dir.add_browser_str_list_item("ms:edgeOptions", "args", "--user-data-dir")
+    split_dir.add_browser_str_list_item("ms:edgeOptions", "args", "/tmp/owned")
+    assert !chromium_profile_options(.Edge, split_dir)
+
+    let headless = thirtyfour.protocol.Capabilities.new()
+    headless.add_browser_str_list_item("goog:chromeOptions", "args", "--headless=new")
+    assert chromium_profile_options(.Chrome, headless)
+
+    // prefer_graceful_browser_quit only applies >= 136 and preserves explicit false
+    let old_caps = thirtyfour.protocol.Capabilities.new()
+    prefer_graceful_browser_quit(.Chrome, "135.0.0.1", mut old_caps)
+    assert old_caps.browser_option("goog:chromeOptions", "quitGracefully") is .None
+
+    let new_caps = thirtyfour.protocol.Capabilities.new()
+    prefer_graceful_browser_quit(.Chrome, "136.0.0.1", mut new_caps)
+    assert new_caps.browser_option("goog:chromeOptions", "quitGracefully") is .Some(_)
+
+    let explicit_false = thirtyfour.protocol.Capabilities.new()
+    explicit_false.set_browser_option("goog:chromeOptions", "quitGracefully", thirtyfour.protocol.val_bool(false))
+    prefer_graceful_browser_quit(.Chrome, "138.0.0.1", mut explicit_false)
+    let qg_val: Option<bool> = match explicit_false.browser_option("goog:chromeOptions", "quitGracefully") {
+        .Some(v) => v.as_bool(),
+        .None => .None,
+    }
+    assert qg_val == .Some(false)
+
+    // generated_profile checks scoped_dir* and *.scoped_dir.* basenames only
+    let ret1 = thirtyfour.protocol.Capabilities.new()
+    ret1.set_browser_option("chrome", "userDataDir", thirtyfour.protocol.val_str("/tmp/scoped_dir123_456"))
+    assert generated_profile(.Chrome, ret1) == .Some("/tmp/scoped_dir123_456")
+    assert generated_profile(.Edge, ret1) == .None
+
+    let ret2 = thirtyfour.protocol.Capabilities.new()
+    ret2.set_browser_option("msedge", "userDataDir", thirtyfour.protocol.val_str("/var/folders/.org.chromium.Chromium.scoped_dir.ABC"))
+    assert generated_profile(.Edge, ret2) == .Some("/var/folders/.org.chromium.Chromium.scoped_dir.ABC")
+
+    let ret_user = thirtyfour.protocol.Capabilities.new()
+    ret_user.set_browser_option("chrome", "userDataDir", thirtyfour.protocol.val_str("/Users/alice/my-profile"))
+    assert generated_profile(.Chrome, ret_user) == .None
+
+    // cleanup_profile_for_session combines requested + returned capabilities
+    assert cleanup_profile_for_session(.Chrome, headless, ret1) == .Some("/tmp/scoped_dir123_456")
+    assert cleanup_profile_for_session(.Chrome, detached, ret1) == .None
+    assert cleanup_profile_for_session(.Chrome, null_debugger, ret1) == .None
+    assert cleanup_profile_for_session(.Chrome, eq_dir, ret1) == .None
+    assert cleanup_profile_for_session(.Chrome, headless, ret_user) == .None
+    assert cleanup_profile_for_session(.Firefox, empty_caps, ret1) == .None
+    assert cleanup_profile_for_session(.Edge, empty_caps, ret2) == .Some("/var/folders/.org.chromium.Chromium.scoped_dir.ABC")
+}
+
+test "Status display formatting, StatusSink fan-out, and DriverLogSink bounded ring" {
+    let s1 = Status.DriverDownloadComplete {
+        browser: .Chrome,
+        version: "126.0.6478.126",
+        bytes: 5u64 * 1024u64 * 1024u64,
+        duration_ms: 1500u64,
+    }
+    assert std.text.show(s1) == "chromedriver 126.0.6478.126: download complete (5.0 MiB in 1.50s)"
+
+    let s2 = Status.SessionStarted {
+        browser: .Chrome,
+        session_id: "abc123def456",
+        url: "http://127.0.0.1:51234",
+    }
+    assert std.text.show(s2) == "chromedriver: session abc123de started at http://127.0.0.1:51234"
+
+    let parent_st = StatusSink.new(2u64)
+    let child_st = StatusSink.new(0u64)
+    parent_st.attach(child_st.share())
+    parent_st.emit(.BrowserKindResolved { browser: .Chrome })
+    parent_st.emit(.BrowserKindResolved { browser: .Firefox })
+    parent_st.emit(.BrowserKindResolved { browser: .Edge })
+    assert parent_st.len() == 2u64
+    assert child_st.len() == 3u64
+    let p_snap = parent_st.snapshot()
+    assert p_snap[0u64] == .BrowserKindResolved { browser: .Firefox }
+    assert p_snap[1u64] == .BrowserKindResolved { browser: .Edge }
+    parent_st.release()
+    child_st.release()
+
+    let log_hub = DriverLogSink.new(2u64)
+    let log_sub = DriverLogSink.new(10u64)
+    log_hub.attach(log_sub.share())
+    for i in 0u64..3u64 {
+        log_hub.push(DriverLogLine {
+            driver_id: DriverId.new(1u64),
+            browser: .Chrome,
+            version: "126.0.0.0",
+            port: 9515u16,
+            stream: .Stderr,
+            line: "line-$i",
+        })
+    }
+    assert log_hub.len() == 2u64
+    assert log_sub.len() == 3u64
+    assert log_hub.snapshot()[0u64].line == "line-1"
+    assert log_hub.snapshot()[1u64].line == "line-2"
+    log_hub.release()
+    log_sub.release()
+}
+
+test "WebDriverManager builder wiring, monotonic DriverId minting, and DriverKey map deduplication" {
+    provide { std.sys.Host } {
+        let ext_status = StatusSink.new()
+        defer ext_status.release()
+        let ext_logs = DriverLogSink.new()
+        defer ext_logs.release()
+        let mgr = WebDriverManager.builder()
+            .exact("126")
+            .cache_dir("/tmp/tf-custom-cache")
+            .host("0.0.0.0")
+            .offline()
+            .download_timeout_ms(12_345u64)
+            .retry_base_delay_ms(250u64)
+            .chrome_metadata_mirror("https://mirror.example.test/")
+            .stdio(.Null)
+            .driver_binary(.Chrome, "/usr/local/bin/chromedriver")
+            .driver_arg(.Chrome, "--verbose")
+            .driver_arg(.Chrome, "--silent")
+            .status_sink(ext_status.share())
+            .log_sink(ext_logs.share())
+            .build()
+
+        // Verify download_config derives live settings from builder options
+        let dl_cfg: DownloadConfig = mgr.download_config()
+        assert dl_cfg.cache_dir == "/tmp/tf-custom-cache"
+        assert dl_cfg.offline
+        assert dl_cfg.download_timeout_ms == 12_345u64
+        assert dl_cfg.retry_base_delay_ms == 250u64
+        assert dl_cfg.mirrors.chrome_metadata == "https://mirror.example.test/"
+
+        // Verify mint_driver_id produces strictly monotonic unique IDs
+        let id0: DriverId = mgr.mint_driver_id()
+        let id1: DriverId = mgr.mint_driver_id()
+        let id2: DriverId = mgr.mint_driver_id()
+        assert id0.id < id1.id && id1.id < id2.id
+
+        // Verify attached status/log sinks observe manager emissions and clear resets them
+        mgr.status_sink.emit(.BrowserKindResolved { browser: .Chrome })
+        assert ext_status.len() == 1u64
+        ext_status.clear()
+        assert ext_status.len() == 0u64
+
+        // Verify ensure_driver honors manual driver_binary override without network
+        let ensured = try mgr.ensure_driver(.Chrome, caps_with_browser("chrome"))
+        mgr.shutdown_all()?
+        assert ensured == .Ok(("manual:/usr/local/bin/chromedriver", "/usr/local/bin/chromedriver"))
+    }
+
+    // Verify DriverKey hashes and deduplicates consistently in a Map
+    let pool_map = Map.new<DriverKey, u64>()
+    let k1 = DriverKey { browser: .Chrome, version: "126", host: "127.0.0.1" }
+    let k2 = DriverKey { browser: .Chrome, version: "126", host: "127.0.0.1" }
+    let k3 = DriverKey { browser: .Firefox, version: "126", host: "127.0.0.1" }
+    pool_map.insert(k1, 10u64)
+    pool_map.insert(k2, 20u64)
+    pool_map.insert(k3, 30u64)
+    assert pool_map.len() == 2u64
+    assert pool_map.get_view(DriverKey { browser: .Chrome, version: "126", host: "127.0.0.1" }) is .Some(20u64)
+    assert pool_map.get_view(DriverKey { browser: .Firefox, version: "126", host: "127.0.0.1" }) is .Some(30u64)
+}
+
+test "download transport policy enforces strict HTTPS and rejects http:// URLs inside Chrome index" {
+    assert !mirror_allows_insecure("https://googlechromelabs.github.io/")
+    assert mirror_allows_insecure("http://127.0.0.1:18080/")
+    assert mirror_allows_insecure("HTTP://127.0.0.1:18080/")
+
+    let strict_cfg = fetch_config_for_policy(false)
+    assert !strict_cfg.allow_http
+    assert !strict_cfg.allow_private_ips
+
+    let insecure_cfg = fetch_config_for_policy(true)
+    assert insecure_cfg.allow_http
+    assert insecure_cfg.allow_private_ips
+
+    assert (try validate_url_against_policy("https://storage.googleapis.com/driver.zip", false)) is .Ok(_)
+    assert (try validate_url_against_policy("http://127.0.0.1:8080/driver.zip", false)) is .Err(.Http { .. })
+    assert (try validate_url_against_policy("HTTP://evil.example/driver.zip", false)) is .Err(.Http { .. })
+    assert (try validate_url_against_policy("http://127.0.0.1:8080/driver.zip", true)) is .Ok(_)
+
+    // An untrusted http:// download URL inside a Chrome-for-Testing JSON index
+    // MUST be rejected when the initiating mirror policy is strict HTTPS.
+    let plat = HostPlatform { os: .Linux, arch: .X86_64 }
+    let malicious_json: str = r#"{"versions":[{"version":"126.0.6478.126","downloads":{"chromedriver":[{"platform":"linux64","url":"http://127.0.0.1:18080/evil.zip"}]}}]}"#
+    let parsed: std.json.Value = std.json.Value.parse(malicious_json)?
+    assert (try extract_chrome_download_url(parsed, "126.0.6478.126", plat, false)) is .Err(.Http { .. })
+    assert (try extract_chrome_download_url(parsed, "126.0.6478.126", plat, true)) == .Ok("http://127.0.0.1:18080/evil.zip")
+}

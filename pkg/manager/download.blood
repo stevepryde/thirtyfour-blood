@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+priv fn fetch_chrome_index_json(
+    config: DownloadConfig,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.chrome_metadata)
+    let url: str = join_url(
+        config.mirrors.chrome_metadata,
+        "chrome-for-testing/known-good-versions-with-downloads.json",
+    )
+    let raw: Vec<u8> = fetch_text_ok(url, config.download_timeout_ms, allow_insecure)?
+    let text: str = try {
+        std.text.from_utf8_slice(raw.view_of())?
+    } catch {
+        std.Malformed { at } => fail Error.Parse { msg: "invalid UTF-8 in CfT index at byte $at" },
+    }
+    try {
+        std.json.Value.parse(text)?
+    } catch {
+        err => fail Error.Parse { msg: "failed to parse CfT JSON: ${std.text.show(err)}" },
+    }
+}
+
+priv fn fetch_chrome_latest(
+    config: DownloadConfig,
+) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.chrome_metadata)
+    let url: str = join_url(config.mirrors.chrome_metadata, "chrome-for-testing/LATEST_RELEASE_STABLE")
+    let raw: Vec<u8> = fetch_text_ok(url, config.download_timeout_ms, allow_insecure)?
+    let text: str = try {
+        std.text.from_utf8_slice(raw.view_of())?
+    } catch {
+        std.Malformed { at } => fail Error.Parse { msg: "invalid UTF-8 in LATEST_RELEASE_STABLE at $at" },
+    }
+    let ver: str = std.text.trim(text)
+    validate_version_segment(ver)?
+    ver
+}
+
+priv fn resolve_chrome_exact(
+    config: DownloadConfig,
+    version: str,
+    platform: HostPlatform,
+) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    validate_version_segment(version)?
+    if version.contains(".") {
+        let bin: str = cached_driver_path(config.cache_dir, .Chrome, version, platform)?
+        if is_valid_cached_driver(bin, platform) {
+            return version.clone()
+        }
+    }
+    if config.offline {
+        return match newest_cached(config.cache_dir, .Chrome, .Some(major(version)), platform) {
+            .Some(v) => move v,
+            .None => fail Error.Offline,
+        }
+    }
+    let root: std.json.Value = fetch_chrome_index_json(config)?
+    let versions: view std.json.Value = match root.get_view("versions") {
+        .Some(v) => v,
+        .None => fail Error.Parse { msg: "CfT index missing 'versions' array" },
+    }
+    if !versions.is_array() {
+        fail Error.Parse { msg: "CfT index 'versions' is not an array" }
+    }
+    let target_major: str = major(version)
+    let want_exact: bool = version.contains(".")
+    let best_major: Option<str> = .None
+    for i in 0u64..versions.len() {
+        if versions.at_view(i) is .Some(entry) {
+            if entry.get_view("version") is .Some(vv) {
+                if vv.as_str() is .Some(ev) {
+                    if (try validate_version_segment(ev)) is .Err(_) {
+                        continue
+                    }
+                    if want_exact && ev == version {
+                        return ev
+                    }
+                    if major(ev) == target_major {
+                        match best_major {
+                            .None => { best_major = .Some(move ev) },
+                            .Some(cur) => {
+                                if compare_semver(ev, cur) is .Greater {
+                                    best_major = .Some(move ev)
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match move best_major {
+        .Some(v) => {
+            validate_version_segment(v)?
+            move v
+        },
+        .None => fail Error.Parse { msg: "no chromedriver release for major $target_major" },
+    }
+}
+
+priv fn is_dotted_numeric(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let parts = std.text.split(s, ".")
+    if parts.is_empty() {
+        return false
+    }
+    for p in parts {
+        if p.is_empty() {
+            return false
+        }
+        let ok: bool = try {
+            let _ = std.num.parse_u32(p)?
+            true
+        } catch {
+            std.Malformed { .. } => false,
+            std.Overflow { .. } => false,
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn fetch_firefox_latest(
+    config: DownloadConfig,
+) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.geckodriver_metadata)
+    let url: str = join_url(config.mirrors.geckodriver_metadata, "latest")
+    let rr: RedirectResult = http_send_following_redirects(
+        .Head,
+        url,
+        config.download_timeout_ms,
+        allow_insecure,
+    )?
+    if !rr.resp.is_ok() {
+        fail Error.Http { msg: "HTTP ${rr.resp.status} for $url" }
+    }
+    let final_url: str = rr.final_url
+    let path_only: str = match (try final_url.find("?")) {
+        .Ok(idx) => final_url[0u64..idx].clone(),
+        .Err(_) => final_url.clone(),
+    }
+    let seg: str = path_basename(path_only)
+    if seg.starts_with("v") {
+        let ver: str = seg[1u64..seg.len()].clone()
+        if is_dotted_numeric(ver) {
+            validate_version_segment(ver)?
+            return ver
+        }
+    }
+    fail Error.Parse { msg: "unexpected geckodriver latest-release URL: $final_url" }
+}
+
+priv fn fetch_edge_latest(
+    config: DownloadConfig,
+) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.edge_downloads)
+    let url: str = join_url(config.mirrors.edge_downloads, "LATEST_STABLE")
+    let raw: Vec<u8> = fetch_text_ok(url, config.download_timeout_ms, allow_insecure)?
+    let ver: str = std.text.trim(decode_edge_text(raw.view_of()))
+    validate_version_segment(ver)?
+    ver
+}
+
+priv fn resolve_edge_exact(
+    config: DownloadConfig,
+    version: str,
+    platform: HostPlatform,
+) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    validate_version_segment(version)?
+    if version.contains(".") {
+        return version.clone()
+    }
+    if config.offline {
+        return match newest_cached(config.cache_dir, .Edge, .Some(major(version)), platform) {
+            .Some(v) => move v,
+            .None => fail Error.Offline,
+        }
+    }
+    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.edge_downloads)
+    let url: str = join_url(config.mirrors.edge_downloads, "LATEST_RELEASE_${version}")
+    let rr: RedirectResult = http_send_following_redirects(
+        .Get,
+        url,
+        config.download_timeout_ms,
+        allow_insecure,
+    )?
+    if !rr.resp.is_ok() {
+        return fetch_edge_latest(config)?
+    }
+    let ver: str = std.text.trim(decode_edge_text(rr.resp.body.view_of()))
+    validate_version_segment(ver)?
+    ver
+}
+
+priv fn strip_leading_v(s: str) -> str {
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i < n && s.byte(i) == 118u8 {
+        i += 1u64
+    }
+    s[i..n].clone()
+}
+
+/// Resolve a `DriverVersion` strategy to a concrete version string for `browser`.
+/// Validates every user, capability, and upstream version string as a safe path
+/// segment before returning.
+pub fn resolve_driver_version(
+    config: DownloadConfig,
+    browser: BrowserKind,
+    spec: DriverVersion,
+    local_version: Option<str>,
+    caps_version: Option<str>,
+    status_sink: StatusSink,
+    platform: HostPlatform,
+) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    if browser is .Safari {
+        return "system"
+    }
+    status_sink.emit(.DriverVersionResolving { browser, requested: spec.clone() })
+    let resolved: str = match spec {
+        .Exact { version } => {
+            validate_version_segment(version)?
+            match browser {
+                .Chrome => resolve_chrome_exact(config, version, platform)?,
+                .Firefox => {
+                    let stripped: str = strip_leading_v(version)
+                    validate_version_segment(stripped)?
+                    stripped
+                },
+                .Edge => resolve_edge_exact(config, version, platform)?,
+                .Safari => "system",
+            }
+        },
+        .Latest => {
+            if config.offline {
+                match newest_cached(config.cache_dir, browser, .None, platform) {
+                    .Some(v) => move v,
+                    .None => fail Error.Offline,
+                }
+            } else {
+                match browser {
+                    .Chrome => fetch_chrome_latest(config)?,
+                    .Firefox => fetch_firefox_latest(config)?,
+                    .Edge => fetch_edge_latest(config)?,
+                    .Safari => "system",
+                }
+            }
+        },
+        .MatchLocalBrowser => {
+            let lv: str = match local_version {
+                .Some(v) => v.clone(),
+                .None => fail Error.LocalBrowserNotFound {
+                    browser: browser.display_name(),
+                    hint: "local version probe returned no value",
+                },
+            }
+            validate_version_segment(lv)?
+            match browser {
+                .Chrome => resolve_chrome_exact(config, lv, platform)?,
+                .Edge => resolve_edge_exact(config, lv, platform)?,
+                .Firefox => resolve_geckodriver_for_firefox_str(lv)?,
+                .Safari => "system",
+            }
+        },
+        .FromCapabilities => {
+            let cv: str = match caps_version {
+                .Some(v) => v.clone(),
+                .None => fail Error.MissingCapabilityVersion,
+            }
+            validate_version_segment(cv)?
+            match browser {
+                .Chrome => resolve_chrome_exact(config, cv, platform)?,
+                .Edge => resolve_edge_exact(config, cv, platform)?,
+                .Firefox => resolve_geckodriver_for_firefox_str(cv)?,
+                .Safari => "system",
+            }
+        },
+    }
+    validate_version_segment(resolved)?
+    status_sink.emit(.DriverVersionResolved {
+        browser,
+        version: resolved.clone(),
+        source: VersionSource.from_spec(spec),
+    })
+    resolved
+}
+
+/// Extract the ChromeDriver download URL for `(version, platform)` from a
+/// parsed Chrome-for-Testing JSON index, enforcing the initiating mirror's
+/// `allow_insecure_mirror` transport policy on the extracted URL.
+pub fn extract_chrome_download_url(
+    root: view std.json.Value,
+    version: str,
+    platform: HostPlatform,
+    allow_insecure_mirror: bool,
+) -> str fails { Error } {
+    validate_version_segment(version)?
+    let versions: view std.json.Value = match root.get_view("versions") {
+        .Some(v) => v,
+        .None => fail Error.Parse { msg: "CfT index missing 'versions'" },
+    }
+    let want_plat: str = platform.chrome_platform()
+    for i in 0u64..versions.len() {
+        if versions.at_view(i) is .Some(entry) {
+            if entry.get_view("version") is .Some(vv) {
+                if vv.as_str() is .Some(ev) {
+                    if ev == version {
+                        let dls = match entry.get_view("downloads") {
+                            .Some(d) => match d.get_view("chromedriver") {
+                                .Some(cd) => cd,
+                                .None => fail Error.Parse {
+                                    msg: "chromedriver $version has no downloads entry",
+                                },
+                            },
+                            .None => fail Error.Parse {
+                                msg: "chromedriver $version missing downloads object",
+                            },
+                        }
+                        for j in 0u64..dls.len() {
+                            if dls.at_view(j) is .Some(dl) {
+                                let p_ok: bool = match dl.get_view("platform") {
+                                    .Some(pv) => match pv.as_str() {
+                                        .Some(ps) => ps == want_plat,
+                                        .None => false,
+                                    },
+                                    .None => false,
+                                }
+                                if p_ok {
+                                    if dl.get_view("url") is .Some(uv) {
+                                        if uv.as_str() is .Some(us) {
+                                            let _ = validate_url_against_policy(us, allow_insecure_mirror)?
+                                            return us
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        fail Error.Parse {
+                            msg: "chromedriver $version has no download for platform $want_plat",
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fail Error.Parse { msg: "chromedriver version $version not in CfT index" }
+}
+
+priv fn find_chrome_download_url(
+    config: DownloadConfig,
+    version: str,
+    platform: HostPlatform,
+) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    validate_version_segment(version)?
+    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.chrome_metadata)
+    let root: std.json.Value = fetch_chrome_index_json(config)?
+    extract_chrome_download_url(root, version, platform, allow_insecure)?
+}
+
+priv fn safari_driver_binary_path(
+    platform: HostPlatform,
+) -> str needs { std.sys.Fs } fails { Error } {
+    if !(platform.os is .Macos) {
+        fail Error.UnsupportedBrowser { name: "safari (only available on macOS)" }
+    }
+    let path: str = "/usr/bin/safaridriver"
+    if is_valid_cached_driver(path, platform) {
+        return path
+    }
+    fail Error.LocalBrowserNotFound {
+        browser: "Safari",
+        hint: "/usr/bin/safaridriver not found; install Safari and run `safaridriver --enable`",
+    }
+}
+
+/// Ensure the driver executable for `(browser, version)` is present in the
+/// cache (downloading, extracting, and atomically publishing it under a lock if
+/// absent), returning the executable path.
+pub fn ensure_driver_binary(
+    config: DownloadConfig,
+    browser: BrowserKind,
+    version: str,
+    status_sink: StatusSink,
+    platform: HostPlatform,
+) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    if browser is .Safari {
+        return safari_driver_binary_path(platform)?
+    }
+    validate_version_segment(version)?
+    let dir: str = cached_driver_dir(config.cache_dir, browser, version, platform)?
+    let exe: str = platform.exe_name(browser)
+    let bin_path: str = std.path.join(dir, exe)
+    if is_valid_cached_driver(bin_path, platform) {
+        status_sink.emit(.DriverCacheHit {
+            browser,
+            version: version.clone(),
+            path: bin_path.clone(),
+        })
+        return bin_path
+    }
+    if config.offline {
+        fail Error.Offline
+    }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all(config.cache_dir)?
+    } catch {
+        err => fail manager_io_err(err),
+    }
+    let lock_path: str = std.path.join(config.cache_dir, "${browser.cache_dir_name()}-${version}.lock")
+    try {
+        std.sys.Fs.with_lock<()>(lock_path, std.os.FlockMode.Exclusive, || {
+            if is_valid_cached_driver(bin_path, platform) {
+                status_sink.emit(.DriverCacheHit {
+                    browser,
+                    version: version.clone(),
+                    path: bin_path.clone(),
+                })
+                return
+            }
+            let extracted: Vec<u8> = match browser {
+                .Chrome => {
+                    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.chrome_metadata)
+                    let dl_url: str = find_chrome_download_url(config, version, platform)?
+                    let archive: Vec<u8> = fetch_bytes_with_retry(
+                        dl_url,
+                        config.download_timeout_ms,
+                        config.retry_base_delay_ms,
+                        allow_insecure,
+                        .Chrome,
+                        version,
+                        status_sink,
+                    )?
+                    extract_zip_binary(archive.view_of(), exe)?
+                },
+                .Firefox => {
+                    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.geckodriver_downloads)
+                    let clean_v: str = strip_leading_v(version)
+                    validate_version_segment(clean_v)?
+                    let asset: str = platform.geckodriver_asset_name(clean_v)
+                    let dl_url: str = join_url(config.mirrors.geckodriver_downloads, "v${clean_v}/${asset}")
+                    let archive: Vec<u8> = fetch_bytes_with_retry(
+                        dl_url,
+                        config.download_timeout_ms,
+                        config.retry_base_delay_ms,
+                        allow_insecure,
+                        .Firefox,
+                        version,
+                        status_sink,
+                    )?
+                    if platform.is_windows() {
+                        extract_zip_binary(archive.view_of(), exe)?
+                    } else {
+                        extract_tar_gz_binary(archive.view_of(), exe)?
+                    }
+                },
+                .Edge => {
+                    let allow_insecure: bool = mirror_allows_insecure(config.mirrors.edge_downloads)
+                    let ep: str = platform.edge_platform()
+                    let dl_url: str = join_url(config.mirrors.edge_downloads, "${version}/edgedriver_${ep}.zip")
+                    let archive: Vec<u8> = fetch_bytes_with_retry(
+                        dl_url,
+                        config.download_timeout_ms,
+                        config.retry_base_delay_ms,
+                        allow_insecure,
+                        .Edge,
+                        version,
+                        status_sink,
+                    )?
+                    extract_zip_binary(archive.view_of(), exe)?
+                },
+                .Safari => fail Error.Spawn {
+                    msg: "Safari is system-managed and should not enter download path",
+                },
+            }
+            publish_driver_atomic(bin_path, extracted.view_of())?
+            status_sink.emit(.DriverArchiveExtracted { browser, path: bin_path.clone() })
+        })?
+    } catch {
+        std.sys.IoError { kind, path } => fail Error.Lock {
+            msg: std.text.show(std.sys.IoError { kind, path }),
+        },
+        err => fail err,
+    }
+    bin_path
+}

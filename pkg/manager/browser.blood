@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+/// Browsers supported by `WebDriverManager`.
+@derive(Copy, std.Eq, std.Hash)
+pub enum BrowserKind {
+    Chrome,
+    Firefox,
+    Edge,
+    Safari,
+}
+
+/// Driver binary filename stem (without `.exe`).
+pub fn BrowserKind.driver_binary_stem(b: BrowserKind) -> str {
+    match b {
+        .Chrome => "chromedriver",
+        .Firefox => "geckodriver",
+        .Edge => "msedgedriver",
+        .Safari => "safaridriver",
+    }
+}
+
+/// Human-readable display name used in diagnostics and error hints.
+pub fn BrowserKind.display_name(b: BrowserKind) -> str {
+    match b {
+        .Chrome => "Chrome",
+        .Firefox => "Firefox",
+        .Edge => "Microsoft Edge",
+        .Safari => "Safari",
+    }
+}
+
+/// Cache subdirectory name under `<cache_dir>`.
+pub fn BrowserKind.cache_dir_name(b: BrowserKind) -> str {
+    match b {
+        .Chrome => "chromedriver",
+        .Firefox => "geckodriver",
+        .Edge => "msedgedriver",
+        .Safari => "safaridriver",
+    }
+}
+
+/// `true` if the driver is OS-managed (no download or cache).
+pub fn BrowserKind.is_system_managed(b: BrowserKind) -> bool {
+    b is .Safari
+}
+
+/// Derive `BrowserKind` from a W3C `Capabilities` object's `browserName`.
+pub fn BrowserKind.from_capabilities(
+    caps: thirtyfour.protocol.Capabilities,
+) -> BrowserKind fails { Error } {
+    let name: str = match caps.get("browserName") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => move s,
+            .None => fail Error.MissingBrowserName,
+        },
+        .None => fail Error.MissingBrowserName,
+    }
+    let lowered: str = std.text.lower(name)
+    match lowered {
+        "chrome" | "chromium" => .Chrome,
+        "firefox" => .Firefox,
+        "microsoftedge" | "msedge" | "edge" => .Edge,
+        "safari" => .Safari,
+        _ => fail Error.UnsupportedBrowser { name: move lowered },
+    }
+}
+
+/// Return a custom browser binary path declared in capabilities, if any.
+pub fn BrowserKind.binary_from_caps(
+    b: BrowserKind,
+    caps: thirtyfour.protocol.Capabilities,
+) -> Option<str> {
+    let vendor_key: str = match b {
+        .Chrome => "goog:chromeOptions",
+        .Firefox => "moz:firefoxOptions",
+        .Edge => "ms:edgeOptions",
+        .Safari => return .None,
+    }
+    match caps.browser_option(vendor_key, "binary") {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+impl std.Show for BrowserKind {
+    fn show(b: BrowserKind, mut s: str) {
+        s.push(b.display_name())
+    }
+}
+
+/// Host operating system family.
+@derive(Copy, std.Eq)
+pub enum HostOs {
+    Macos,
+    Linux,
+    Windows,
+    Other,
+}
+
+/// Host CPU architecture family.
+@derive(Copy, std.Eq)
+pub enum HostArch {
+    X86_64,
+    Aarch64,
+    X86,
+    Other,
+}
+
+/// Detected or overridden host platform used for driver archive selection and
+/// cache layout.
+@derive(Copy, std.Eq)
+pub struct HostPlatform {
+    pub os: HostOs,
+    pub arch: HostArch,
+}
+
+/// Detect the current host OS and CPU architecture.
+pub fn HostPlatform.detect() -> HostPlatform needs { std.sys.Env } {
+    let os: HostOs = match std.os.target() {
+        std.os.Os.MacOs => .Macos,
+        std.os.Os.Linux => .Linux,
+        std.os.Os.Windows => .Windows,
+        std.os.Os.Wasm => .Other,
+    }
+    let arch: HostArch = match std.os.uname_arch() {
+        .Some(std.os.CpuArch.Aarch64) => .Aarch64,
+        .Some(std.os.CpuArch.X86_64) => .X86_64,
+        .None => .X86_64,
+    }
+    HostPlatform { os, arch }
+}
+
+/// Chrome-for-Testing platform identifier for `p`.
+pub fn HostPlatform.chrome_platform(p: HostPlatform) -> str {
+    match p.os {
+        .Macos => match p.arch {
+            .Aarch64 => "mac-arm64",
+            _ => "mac-x64",
+        },
+        .Windows => match p.arch {
+            .X86 => "win32",
+            _ => "win64",
+        },
+        .Linux | .Other => match p.arch {
+            .Aarch64 => "linux-arm64",
+            _ => "linux64",
+        },
+    }
+}
+
+/// msedgedriver platform identifier for `p`.
+pub fn HostPlatform.edge_platform(p: HostPlatform) -> str {
+    match p.os {
+        .Macos => match p.arch {
+            .Aarch64 => "mac64_m1",
+            _ => "mac64",
+        },
+        .Windows => match p.arch {
+            .Aarch64 => "arm64",
+            .X86 => "win32",
+            _ => "win64",
+        },
+        .Linux | .Other => "linux64",
+    }
+}
+
+/// Geckodriver GitHub release archive filename for `p` and `ver` (with or
+/// without leading `'v'`).
+pub fn HostPlatform.geckodriver_asset_name(p: HostPlatform, ver: str) -> str {
+    let clean: str = if ver.starts_with("v") {
+        ver[1u64..ver.len()].clone()
+    } else {
+        ver.clone()
+    }
+    let suffix: str = match p.os {
+        .Windows => match p.arch {
+            .Aarch64 => "win-aarch64.zip",
+            .X86 => "win32.zip",
+            _ => "win64.zip",
+        },
+        .Macos => match p.arch {
+            .Aarch64 => "macos-aarch64.tar.gz",
+            _ => "macos.tar.gz",
+        },
+        .Linux | .Other => match p.arch {
+            .Aarch64 => "linux-aarch64.tar.gz",
+            _ => "linux64.tar.gz",
+        },
+    }
+    "geckodriver-v${clean}-${suffix}"
+}
+
+/// Driver executable filename (with `.exe` suffix on Windows).
+pub fn HostPlatform.exe_name(p: HostPlatform, browser: BrowserKind) -> str {
+    let stem: str = browser.driver_binary_stem()
+    if p.os is .Windows {
+        "${stem}.exe"
+    } else {
+        stem
+    }
+}
+
+/// `true` if `p` is Windows.
+pub fn HostPlatform.is_windows(p: HostPlatform) -> bool {
+    p.os is .Windows
+}
+
+/// Well-known local browser binary install paths and PATH commands for `p`.
+pub fn candidate_browser_paths(p: HostPlatform, browser: BrowserKind) -> Vec<str> {
+    let out = Vec.new<str>()
+    match p.os {
+        .Macos => match browser {
+            .Chrome => {
+                out.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+                out.push("/Applications/Chromium.app/Contents/MacOS/Chromium")
+                out.push("google-chrome")
+                out.push("chromium")
+            },
+            .Firefox => {
+                out.push("/Applications/Firefox.app/Contents/MacOS/firefox")
+                out.push("firefox")
+            },
+            .Edge => {
+                out.push("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
+            },
+            .Safari => (),
+        },
+        .Linux => match browser {
+            .Chrome => {
+                out.push("google-chrome")
+                out.push("google-chrome-stable")
+                out.push("chromium")
+                out.push("chromium-browser")
+            },
+            .Firefox => {
+                out.push("firefox")
+                out.push("firefox-esr")
+            },
+            .Edge => {
+                out.push("microsoft-edge")
+                out.push("microsoft-edge-stable")
+            },
+            .Safari => (),
+        },
+        .Windows => match browser {
+            .Chrome => {
+                out.push("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")
+                out.push("C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe")
+                out.push("chrome.exe")
+            },
+            .Firefox => {
+                out.push("C:\\Program Files\\Mozilla Firefox\\firefox.exe")
+                out.push("C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe")
+                out.push("firefox.exe")
+            },
+            .Edge => {
+                out.push("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe")
+                out.push("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe")
+                out.push("msedge.exe")
+            },
+            .Safari => (),
+        },
+        .Other => (),
+    }
+    out
+}
+
+priv fn is_absolute_path(path: str) -> bool {
+    if path.starts_with("/") {
+        return true
+    }
+    if path.len() >= 3u64 && path.byte(1u64) == 58u8 && (path.byte(2u64) == 92u8 || path.byte(2u64) == 47u8) {
+        return true
+    }
+    false
+}
+
+priv fn escape_powershell_single_quote(s: str) -> str {
+    std.text.replace(s, "'", "''")
+}
+
+priv fn probe_windows_pe_version(
+    path: str,
+) -> Option<str> needs { std.sys.Process } {
+    let abs: str = if is_absolute_path(path) {
+        path.clone()
+    } else {
+        let where_cmd = std.sys.command("where")
+        std.sys.arg(mut where_cmd, path)
+        std.sys.timeout(mut where_cmd, 5_000_000_000u64)
+        let out: Option<std.sys.Output> = try {
+            .Some(std.sys.Process.run(where_cmd)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+            std.sys.Nonzero { .. } => .None,
+        }
+        match move out {
+            .Some(o) => {
+                let lines = std.text.lines(o.stdout)
+                if lines.is_empty() { return .None }
+                std.text.trim(lines[0u64])
+            },
+            .None => return .None,
+        }
+    }
+    let escaped: str = escape_powershell_single_quote(abs)
+    let script: str = "(Get-Item -LiteralPath '$escaped').VersionInfo.ProductVersion"
+    let ps = std.sys.command("powershell")
+    std.sys.arg(mut ps, "-NoProfile")
+    std.sys.arg(mut ps, "-NonInteractive")
+    std.sys.arg(mut ps, "-Command")
+    std.sys.arg(mut ps, script)
+    std.sys.timeout(mut ps, 5_000_000_000u64)
+    let res: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run(ps)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+    }
+    match move res {
+        .Some(o) => parse_version(o.stdout),
+        .None => .None,
+    }
+}
+
+priv fn run_browser_version(
+    path: str,
+    platform: HostPlatform,
+) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if is_absolute_path(path) {
+        let present: bool = try {
+            std.sys.Fs.exists(path)?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !present {
+            return .None
+        }
+    }
+    if platform.is_windows() {
+        return probe_windows_pe_version(path)
+    }
+    let cmd = std.sys.command(path)
+    std.sys.arg(mut cmd, "--version")
+    std.sys.timeout(mut cmd, 5_000_000_000u64)
+    let res: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+    }
+    match move res {
+        .Some(o) => parse_version(o.stdout),
+        .None => .None,
+    }
+}
+
+/// Probe the locally-installed browser for its version string using a
+/// pre-detected `HostPlatform` (shareable across concurrent tasks without
+/// reading `std.sys.Env`).
+///
+/// If `caps_binary` is provided, only that binary is probed; otherwise
+/// well-known install locations for `platform` are probed in order.
+/// Emits `Status.LocalBrowserDetected` on success.
+pub fn detect_local_version_for(
+    browser: BrowserKind,
+    caps_binary: Option<str>,
+    platform: HostPlatform,
+    status_sink: StatusSink,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if browser.is_system_managed() {
+        return "system"
+    }
+    if caps_binary is .Some(path) {
+        if run_browser_version(path, platform) is .Some(ver) {
+            status_sink.emit(.LocalBrowserDetected {
+                browser,
+                version: ver.clone(),
+                binary: path.clone(),
+            })
+            return ver
+        }
+        fail Error.LocalBrowserNotFound {
+            browser: browser.display_name(),
+            hint: "the binary path in capabilities did not respond to --version; try DriverVersion.Latest or DriverVersion.Exact(...)",
+        }
+    }
+    let candidates: Vec<str> = candidate_browser_paths(platform, browser)
+    for candidate in candidates {
+        if run_browser_version(candidate, platform) is .Some(ver) {
+            status_sink.emit(.LocalBrowserDetected {
+                browser,
+                version: ver.clone(),
+                binary: candidate.clone(),
+            })
+            return ver
+        }
+    }
+    fail Error.LocalBrowserNotFound {
+        browser: browser.display_name(),
+        hint: "no installed copy was found; try DriverVersion.Latest or DriverVersion.Exact(...)",
+    }
+}
+
+/// Probe the locally-installed browser for its version string.
+///
+/// If `caps_binary` is provided, only that binary is probed; otherwise
+/// well-known install locations for the host OS are probed in order.
+/// Emits `Status.LocalBrowserDetected` on success.
+pub fn detect_local_version(
+    browser: BrowserKind,
+    caps_binary: Option<str>,
+    status_sink: StatusSink,
+) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
+    if browser.is_system_managed() {
+        return "system"
+    }
+    let platform: HostPlatform = HostPlatform.detect()
+    detect_local_version_for(browser, caps_binary, platform, status_sink)?
+}

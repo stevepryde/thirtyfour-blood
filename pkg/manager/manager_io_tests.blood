@@ -1,0 +1,873 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+priv struct MockServerState {
+    pub fail_4xx_hits: u64,
+    pub fail_5xx_hits: u64,
+    pub zip_hits: u64,
+    pub status_ready: bool,
+    pub zip_bytes: Vec<u8>,
+    pub port: u16,
+    pub chrome_platform: str,
+}
+
+priv layer MockMirrorApp(
+    state: std.sync.Shared<std.sync.Mutex<MockServerState>>,
+): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/chrome-for-testing/LATEST_RELEASE_STABLE", 1u32)?
+        b.add(http.Method.Get, "/chrome-for-testing/known-good-versions-with-downloads.json", 2u32)?
+        b.add(http.Method.Get, "/downloads/chromedriver.zip", 3u32)?
+        b.add(http.Method.Get, "/downloads/missing-404.zip", 4u32)?
+        b.add(http.Method.Get, "/downloads/flaky-503.zip", 5u32)?
+        b.add(http.Method.Head, "/releases/latest", 6u32)?
+        b.add(http.Method.Head, "/releases/tag/v0.37.1", 7u32)?
+        b.add(http.Method.Head, "/bad-releases/latest", 8u32)?
+        b.add(http.Method.Get, "/edge/LATEST_STABLE", 9u32)?
+        b.add(http.Method.Get, "/edge/LATEST_RELEASE_130", 10u32)?
+        b.add(http.Method.Get, "/status", 11u32)?
+        b.add(http.Method.Get, "/session/ended/url", 12u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let rid: u32 = req.route_id()
+        if rid == 1u32 {
+            http.Response.text(200u16, "126.0.6478.126\n")
+        } else if rid == 2u32 {
+            let (port, plat): (u16, str) = std.sync.Shared.with_mutex<MockServerState, (u16, str)>(
+                state,
+                |mut st: MockServerState| -> (u16, str) { (st.port, st.chrome_platform.clone()) },
+            )
+            let dl_url: str = "http://127.0.0.1:${port}/downloads/chromedriver.zip"
+            let body: str = "{\"versions\":[{\"version\":\"126.0.6478.10\",\"downloads\":{\"chromedriver\":[]}},{\"version\":\"126.0.6478.126\",\"downloads\":{\"chromedriver\":[{\"platform\":\"${plat}\",\"url\":\"${dl_url}\"}]}},{\"version\":\"127.0.6533.50\",\"downloads\":{\"chromedriver\":[]}}]}"
+            http.Response.text(200u16, move body).with_content_type("application/json")
+        } else if rid == 3u32 {
+            let payload: Vec<u8> = std.sync.Shared.with_mutex<MockServerState, Vec<u8>>(
+                state,
+                |mut st: MockServerState| -> Vec<u8> {
+                    st.zip_hits += 1u64
+                    st.zip_bytes.clone()
+                },
+            )
+            http.Response.bytes(200u16, move payload)
+        } else if rid == 4u32 {
+            std.sync.Shared.with_mutex<MockServerState, ()>(state, |mut st: MockServerState| {
+                st.fail_4xx_hits += 1u64
+            })
+            http.Response.text(404u16, "not found")
+        } else if rid == 5u32 {
+            let (hits, payload): (u64, Vec<u8>) = std.sync.Shared.with_mutex<MockServerState, (u64, Vec<u8>)>(
+                state,
+                |mut st: MockServerState| -> (u64, Vec<u8>) {
+                    st.fail_5xx_hits += 1u64
+                    (st.fail_5xx_hits, st.zip_bytes.clone())
+                },
+            )
+            if hits < 3u64 {
+                http.Response.text(503u16, "try again")
+            } else {
+                http.Response.bytes(200u16, move payload)
+            }
+        } else if rid == 6u32 {
+            http.Response.empty(302u16).with_header("Location", "/releases/tag/v0.37.1")
+        } else if rid == 7u32 {
+            http.Response.empty(200u16)
+        } else if rid == 8u32 {
+            http.Response.empty(200u16)
+        } else if rid == 9u32 {
+            // UTF-16 LE BOM + "130.0.2849.46"
+            let raw: Vec<u8> = [
+                0xFFu8, 0xFEu8,
+                0x31u8, 0x00u8, 0x33u8, 0x00u8, 0x30u8, 0x00u8, 0x2Eu8, 0x00u8,
+                0x30u8, 0x00u8, 0x2Eu8, 0x00u8,
+                0x32u8, 0x00u8, 0x38u8, 0x00u8, 0x34u8, 0x00u8, 0x39u8, 0x00u8, 0x2Eu8, 0x00u8,
+                0x34u8, 0x00u8, 0x36u8, 0x00u8,
+            ]
+            http.Response.bytes(200u16, move raw)
+        } else if rid == 10u32 {
+            http.Response.text(404u16, "missing major")
+        } else if rid == 11u32 {
+            let ready: bool = std.sync.Shared.with_mutex<MockServerState, bool>(
+                state,
+                |mut st: MockServerState| -> bool { st.status_ready },
+            )
+            if ready {
+                http.Response.text(200u16, r#"{"value":{"ready":true,"message":"ok"}}"#)
+                    .with_content_type("application/json")
+            } else {
+                http.Response.text(200u16, r#"{"value":{"ready":false,"message":"starting"}}"#)
+                    .with_content_type("application/json")
+            }
+        } else {
+            http.Response.text(404u16, r#"{"value":{"error":"invalid session id","message":"gone"}}"#)
+                .with_content_type("application/json")
+        }
+    }
+}
+
+priv fn make_test_zip(entry_path: str, content: [u8]) -> Vec<u8> fails { zip.Error } {
+    let arch = zip.Archive.new()
+    arch.put(entry_path, content, .Deflated)?
+    arch.to_bytes()
+}
+
+test "newest_cached, offline resolution, cache validation, and publish_driver_atomic 0755 in TempDir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-mgr-cache")?
+        defer tmp.close_quiet()
+        let cache_dir: str = tmp.path()
+        let plat: HostPlatform = HostPlatform.detect()
+        let sink: StatusSink = StatusSink.new()
+        defer sink.release()
+
+        // Seed two complete cached versions and one incomplete dir (no binary).
+        let versions: [str; 3] = ["126.0.6478.10", "126.0.6478.126", "127.0.6533.50"]
+        let payload: Vec<u8> = std.bytes.of_str("#!/bin/sh\necho ok\n")
+        for v in versions {
+            let dir: str = cached_driver_dir(cache_dir, .Chrome, v, plat)?
+            std.sys.Fs.make_dir_all(dir)?
+            let bin: str = cached_driver_path(cache_dir, .Chrome, v, plat)?
+            publish_driver_atomic(bin, payload.view_of())?
+            // Verify explicit 0o755 mode on POSIX and zero leftover temp files.
+            let files = std.sys.Fs.list(dir)?
+            assert files.len() == 1u64
+            if !plat.is_windows() {
+                let st: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(bin))?
+                assert (st.mode & 511u16) == 493u16
+            }
+            assert is_valid_cached_driver(bin, plat)
+        }
+        // Incomplete directory for higher version 128.0.0.1 must be ignored.
+        let incomplete_dir: str = cached_driver_dir(cache_dir, .Chrome, "128.0.0.1", plat)?
+        std.sys.Fs.make_dir_all(incomplete_dir)?
+
+        // Directory at the binary path for 129.0.0.1 must be rejected.
+        let dir_as_bin: str = cached_driver_path(cache_dir, .Chrome, "129.0.0.1", plat)?
+        std.sys.Fs.make_dir_all(dir_as_bin)?
+        assert !is_valid_cached_driver(dir_as_bin, plat)
+
+        // Non-executable regular file (0o644) for 130.0.0.1 must be rejected on POSIX.
+        let nonexec_dir: str = cached_driver_dir(cache_dir, .Chrome, "130.0.0.1", plat)?
+        std.sys.Fs.make_dir_all(nonexec_dir)?
+        let nonexec_bin: str = cached_driver_path(cache_dir, .Chrome, "130.0.0.1", plat)?
+        let fd_ne: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(nonexec_bin), .CreateNew, 420u32)?
+        let wr_ne = try std.sys.Fs.write_all(fd_ne, payload.view_of())
+        std.sys.Fs.close(move fd_ne)?
+        assert wr_ne is .Ok(())
+        if !plat.is_windows() {
+            assert !is_valid_cached_driver(nonexec_bin, plat)
+        }
+
+        // Dangling symlink for 131.0.0.1 must be rejected.
+        let sym_dir: str = cached_driver_dir(cache_dir, .Chrome, "131.0.0.1", plat)?
+        std.sys.Fs.make_dir_all(sym_dir)?
+        let sym_bin: str = cached_driver_path(cache_dir, .Chrome, "131.0.0.1", plat)?
+        if !plat.is_windows() {
+            std.sys.Fs.symlink("/nonexistent-thirtyfour-target", sym_bin)?
+            assert !is_valid_cached_driver(sym_bin, plat)
+        }
+
+        assert newest_cached(cache_dir, .Chrome, .None, plat) == .Some("127.0.6533.50")
+        assert newest_cached(cache_dir, .Chrome, .Some("126"), plat) == .Some("126.0.6478.126")
+        assert newest_cached(cache_dir, .Chrome, .Some("128"), plat) == .None
+        assert newest_cached(cache_dir, .Chrome, .Some("129"), plat) == .None
+        if !plat.is_windows() {
+            assert newest_cached(cache_dir, .Chrome, .Some("130"), plat) == .None
+            assert newest_cached(cache_dir, .Chrome, .Some("131"), plat) == .None
+        }
+        assert newest_cached(cache_dir, .Firefox, .None, plat) == .None
+
+        let offline_cfg = DownloadConfig {
+            cache_dir: cache_dir.clone(),
+            mirrors: MirrorConfig {
+                chrome_metadata: "http://127.0.0.1:1/",
+                geckodriver_metadata: "http://127.0.0.1:1/",
+                geckodriver_downloads: "http://127.0.0.1:1/",
+                edge_downloads: "http://127.0.0.1:1/",
+            },
+            download_timeout_ms: 2_000u64,
+            offline: true,
+            retry_base_delay_ms: 1u64,
+        }
+
+        // Path-escape version segments must be rejected before cache or URL use.
+        let bad_versions: [str; 4] = ["", "../evil", "/etc/passwd", "126/foo"]
+        for bv in bad_versions {
+            assert (try resolve_driver_version(offline_cfg, .Chrome, .Exact { version: bv.clone() }, .None, .None, sink, plat)) is .Err(.Parse { .. })
+            assert (try resolve_driver_version(offline_cfg, .Chrome, .FromCapabilities, .None, .Some(bv.clone()), sink, plat)) is .Err(.Parse { .. })
+            assert (try ensure_driver_binary(offline_cfg, .Chrome, bv, sink, plat)) is .Err(.Parse { .. })
+        }
+
+        // Exact cached version hits cache without network.
+        assert (try resolve_driver_version(offline_cfg, .Chrome, .MatchLocalBrowser, .Some("126.0.6478.10"), .None, sink, plat)) == .Ok("126.0.6478.10")
+        // Uncached patch in same major falls back to newest cached in that major.
+        assert (try resolve_driver_version(offline_cfg, .Chrome, .MatchLocalBrowser, .Some("126.0.6478.99"), .None, sink, plat)) == .Ok("126.0.6478.126")
+        // Major with only incomplete dir fails Offline.
+        assert (try resolve_driver_version(offline_cfg, .Chrome, .Exact { version: "128" }, .None, .None, sink, plat)) == .Err(.Offline)
+        // Offline Latest picks highest complete cached version.
+        assert (try resolve_driver_version(offline_cfg, .Chrome, .Latest, .None, .None, sink, plat)) == .Ok("127.0.6533.50")
+        // Offline ensure_driver_binary succeeds on cached binary, fails Offline on missing.
+        let expected_hit: str = cached_driver_path(cache_dir, .Chrome, "126.0.6478.126", plat)?
+        let hit_path = try ensure_driver_binary(offline_cfg, .Chrome, "126.0.6478.126", sink, plat)
+        assert hit_path == .Ok(expected_hit)
+        assert (try ensure_driver_binary(offline_cfg, .Chrome, "128.0.0.1", sink, plat)) == .Err(.Offline)
+    }
+}
+
+test "local mock HTTP mirror verifies CfT resolution, ZIP download+cache hit, 4xx no-retry, 5xx retry, Firefox/Edge resolution, /status probe, and cleanup barrier" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-mgr-http")?
+        defer tmp.close_quiet()
+        let plat: HostPlatform = HostPlatform.detect()
+        let exe: str = plat.exe_name(.Chrome)
+        let driver_bytes: Vec<u8> = std.bytes.of_str("#!/bin/sh\necho mock-chromedriver\n")
+        let zip_payload: Vec<u8> = make_test_zip("chromedriver-test/${exe}", driver_bytes.view_of())?
+
+        let (srv, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(
+            http.ServerConfig { drain_ms: 200u64 },
+        )?
+        defer handle.release()
+        let port: u16 = srv.port()
+        let h_cli: http.ServerHandle = handle.share()
+        defer h_cli.release()
+
+        let state = std.sync.Shared.new_mutex<MockServerState>(MockServerState {
+            fail_4xx_hits: 0u64,
+            fail_5xx_hits: 0u64,
+            zip_hits: 0u64,
+            status_ready: false,
+            zip_bytes: zip_payload,
+            port,
+            chrome_platform: plat.chrome_platform(),
+        })
+        defer std.sync.Shared.release_mutex<MockServerState>(move state)
+
+        let base_url: str = "http://127.0.0.1:${port}/"
+        let cache_dir: str = tmp.path()
+
+        let cli_ok: bool = scope {
+            let t_cli = fork {
+                let h_local: http.ServerHandle = h_cli.share()
+                defer h_local.release()
+                defer h_local.shutdown()
+                let cli_state = std.sync.Shared.share<std.sync.Mutex<MockServerState>>(state)
+                defer std.sync.Shared.release_mutex<MockServerState>(move cli_state)
+                let sink: StatusSink = StatusSink.new()
+                defer sink.release()
+                let dl_cfg = DownloadConfig {
+                    cache_dir: cache_dir.clone(),
+                    mirrors: MirrorConfig {
+                        chrome_metadata: base_url.clone(),
+                        geckodriver_metadata: "${base_url}releases/",
+                        geckodriver_downloads: "${base_url}downloads/",
+                        edge_downloads: "${base_url}edge/",
+                    },
+                    download_timeout_ms: 5_000u64,
+                    offline: false,
+                    retry_base_delay_ms: 10u64,
+                }
+
+                // 1. Chrome Latest + major resolution via CfT mirror
+                let latest_ch = try resolve_driver_version(dl_cfg, .Chrome, .Latest, .None, .None, sink, plat)
+                assert latest_ch == .Ok("126.0.6478.126")
+
+                let major_ch = try resolve_driver_version(dl_cfg, .Chrome, .Exact { version: "126" }, .None, .None, sink, plat)
+                assert major_ch == .Ok("126.0.6478.126")
+
+                // 2. Download + ZIP extraction + atomic publish, then cache hit on 2nd call
+                let bin1 = try ensure_driver_binary(dl_cfg, .Chrome, "126.0.6478.126", sink, plat)
+                let expected_bin: str = match (try cached_driver_path(cache_dir, .Chrome, "126.0.6478.126", plat)) {
+                    .Ok(p) => move p,
+                    .Err(_) => "",
+                }
+                assert bin1 == .Ok(expected_bin.clone())
+                let on_disk = try std.sys.Fs.read(expected_bin)
+                assert on_disk == .Ok(driver_bytes.clone())
+
+                let bin2 = try ensure_driver_binary(dl_cfg, .Chrome, "126.0.6478.126", sink, plat)
+                assert bin2 == .Ok(expected_bin)
+                let zip_hits: u64 = std.sync.Shared.with_mutex<MockServerState, u64>(
+                    cli_state,
+                    |mut st: MockServerState| -> u64 { st.zip_hits },
+                )
+                assert zip_hits == 1u64
+
+                // 2b. Strict HTTPS policy (allow_insecure_mirror=false) MUST reject an
+                // http:// download URL without ever hitting the mock HTTP server.
+                let strict_reject = try fetch_bytes_with_retry(
+                    "${base_url}downloads/chromedriver.zip",
+                    5_000u64,
+                    10u64,
+                    false,
+                    .Chrome,
+                    "126",
+                    sink,
+                )
+                assert strict_reject is .Err(.Http { .. })
+                let zip_hits_after_strict: u64 = std.sync.Shared.with_mutex<MockServerState, u64>(
+                    cli_state,
+                    |mut st: MockServerState| -> u64 { st.zip_hits },
+                )
+                assert zip_hits_after_strict == 1u64
+
+                // 3. 4xx fails immediately without retry
+                let r404 = try fetch_bytes_with_retry(
+                    "${base_url}downloads/missing-404.zip",
+                    5_000u64,
+                    10u64,
+                    true,
+                    .Chrome,
+                    "126",
+                    sink,
+                )
+                assert r404 is .Err(.Http { .. })
+                let hits_4xx: u64 = std.sync.Shared.with_mutex<MockServerState, u64>(
+                    cli_state,
+                    |mut st: MockServerState| -> u64 { st.fail_4xx_hits },
+                )
+                assert hits_4xx == 1u64
+
+                // 4. 5xx retries transiently and succeeds on attempt 3
+                let r503 = try fetch_bytes_with_retry(
+                    "${base_url}downloads/flaky-503.zip",
+                    5_000u64,
+                    10u64,
+                    true,
+                    .Chrome,
+                    "126",
+                    sink,
+                )
+                assert r503 is .Ok(_)
+                let hits_5xx: u64 = std.sync.Shared.with_mutex<MockServerState, u64>(
+                    cli_state,
+                    |mut st: MockServerState| -> u64 { st.fail_5xx_hits },
+                )
+                assert hits_5xx == 3u64
+
+                // 5. Firefox Latest follows redirect to /releases/tag/v0.37.1, and rejects non-tag URL
+                let ff_latest = try resolve_driver_version(dl_cfg, .Firefox, .Latest, .None, .None, sink, plat)
+                assert ff_latest == .Ok("0.37.1")
+
+                let bad_ff_cfg = DownloadConfig {
+                    mirrors: MirrorConfig {
+                        geckodriver_metadata: "${base_url}bad-releases/",
+                        ..dl_cfg.mirrors.clone()
+                    },
+                    ..dl_cfg.clone()
+                }
+                assert (try resolve_driver_version(bad_ff_cfg, .Firefox, .Latest, .None, .None, sink, plat)) is .Err(.Parse { .. })
+
+                // 6. Edge LATEST_STABLE (UTF-16 LE BOM) and LATEST_RELEASE_130 fallback
+                assert (try resolve_driver_version(dl_cfg, .Edge, .Latest, .None, .None, sink, plat)) == .Ok("130.0.2849.46")
+                assert (try resolve_driver_version(dl_cfg, .Edge, .Exact { version: "130" }, .None, .None, sink, plat)) == .Ok("130.0.2849.46")
+
+                // 7. /status readiness probe: false when ready=false, true once ready=true
+                assert !probe_driver_status("127.0.0.1", port)
+                std.sync.Shared.with_mutex<MockServerState, ()>(cli_state, |mut st: MockServerState| {
+                    st.status_ready = true
+                })
+                assert probe_driver_status("127.0.0.1", port)
+                assert (try wait_until_ready("127.0.0.1", port, 1_000u64)) is .Ok(())
+
+                // 8. Chromium profile cleanup barrier returns on 404 invalid session id and preserves profile
+                let prof: str = std.path.join(cache_dir, "scoped_dir123")
+                let _mk = try std.sys.Fs.make_dir_all(prof)
+                let dl_ns: u64 = std.sys.Clock.now() + 2_000_000_000u64
+                wait_for_chromium_cleanup(prof, "http://127.0.0.1:${port}", "ended", dl_ns)
+                assert (try std.sys.Fs.exists(prof)) == .Ok(true)
+
+                // Verify StatusSink saw retry + cache hit events
+                let events = sink.snapshot()
+                let saw_cache_hit: bool = false
+                let saw_retry: bool = false
+                for ev in events {
+                    if ev is .DriverCacheHit { .. } { saw_cache_hit = true }
+                    if ev is .DriverDownloadRetry { .. } { saw_retry = true }
+                }
+                saw_cache_hit && saw_retry
+            }
+            let srv_state = std.sync.Shared.share<std.sync.Mutex<MockServerState>>(state)
+            defer std.sync.Shared.release_mutex<MockServerState>(move srv_state)
+            let srv_err: Option<str> = provide {
+                MockMirrorApp(srv_state),
+                http.Exchange.FromApp,
+                http.Ticker.None,
+                http.SseHub.None,
+                http.WorkerLane.None,
+                http.PipeLane.None,
+            } {
+                try {
+                    srv.run()?
+                    .None
+                } catch {
+                    std.sys.IoError { kind, path } => .Some(std.text.show(std.sys.IoError { kind, path })),
+                    rc => .Some(std.text.show(rc)),
+                }
+            }
+            let ok: bool = std.tasks.Task.join_ok<bool>(move t_cli)
+            assert srv_err is .None
+            ok
+        }
+        assert cli_ok
+    }
+}
+
+test "pick_ephemeral_port returns a usable non-zero loopback port" {
+    provide { std.sys.Host } {
+        let port = pick_ephemeral_port("127.0.0.1")?
+        assert port > 0u16
+    }
+}
+
+test "ManagedDriverProcess.spawn retries readiness once for Chrome only and captures Tracing logs" {
+    provide { std.sys.Host } {
+        let status_ch = StatusSink.new()
+        defer status_ch.release()
+        let logs_ch = DriverLogSink.new()
+        defer logs_ch.release()
+        let cfg = SpawnConfig {
+            host: "127.0.0.1",
+            ready_timeout_ms: 80u64,
+            shutdown_timeout_ms: 200u64,
+            stdio: .Tracing,
+            extra_args: ["-c", "echo boot-line; echo warn-line >&2; sleep 5"],
+        }
+        let ch_res = try ManagedDriverProcess.spawn(
+            "/bin/sh",
+            .Chrome,
+            "fixture",
+            DriverId.new(1u64),
+            cfg,
+            status_ch,
+            logs_ch,
+        )
+        let ch_not_ready: bool = match move ch_res {
+            .Ok(proc) => {
+                let _ = try proc.shutdown_with_budget(0u64)
+                false
+            },
+            .Err(err) => err is .DriverNotReady { .. },
+        }
+        assert ch_not_ready
+        let ch_spawns: u64 = 0u64
+        for ev in status_ch.snapshot() {
+            if ev is .DriverProcessSpawned { .. } {
+                ch_spawns += 1u64
+            }
+        }
+        assert ch_spawns == 2u64
+        let saw_out: bool = false
+        let saw_err: bool = false
+        for ln in logs_ch.snapshot() {
+            if ln.stream is .Stdout && ln.line == "boot-line" { saw_out = true }
+            if ln.stream is .Stderr && ln.line == "warn-line" { saw_err = true }
+        }
+        assert saw_out
+        assert saw_err
+
+        let status_ff = StatusSink.new()
+        defer status_ff.release()
+        let logs_ff = DriverLogSink.new()
+        defer logs_ff.release()
+        let ff_res = try ManagedDriverProcess.spawn(
+            "/bin/sh",
+            .Firefox,
+            "fixture",
+            DriverId.new(2u64),
+            cfg,
+            status_ff,
+            logs_ff,
+        )
+        let ff_not_ready: bool = match move ff_res {
+            .Ok(proc) => {
+                let _ = try proc.shutdown_with_budget(0u64)
+                false
+            },
+            .Err(err) => err is .DriverNotReady { .. },
+        }
+        assert ff_not_ready
+        let ff_spawns: u64 = 0u64
+        for ev in status_ff.snapshot() {
+            if ev is .DriverProcessSpawned { .. } {
+                ff_spawns += 1u64
+            }
+        }
+        assert ff_spawns == 1u64
+    }
+}
+
+test "WebDriverManager.ensure_driver supports manual driver_binary override and DriverLease release path" {
+    provide { std.sys.Host } {
+        let mgr = WebDriverManager.builder()
+            .driver_binary(.Chrome, "/usr/local/bin/custom-chromedriver")
+            .ready_timeout_ms(50u64)
+            .build()
+        let caps = thirtyfour.protocol.Capabilities.new()
+        caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+        let ensured = try mgr.ensure_driver(.Chrome, caps)
+        mgr.shutdown_all()?
+        assert ensured == .Ok(("manual:/usr/local/bin/custom-chromedriver", "/usr/local/bin/custom-chromedriver"))
+
+        // Also verify acquire_driver fails cleanly on a nonexistent manual binary.
+        let bad_mgr = WebDriverManager.builder()
+            .driver_binary(.Chrome, "/nonexistent-thirtyfour-driver")
+            .ready_timeout_ms(50u64)
+            .build()
+        let acq = try bad_mgr.acquire_driver(caps)
+        let saw_spawn_err: bool = match move acq {
+            .Ok(lease) => {
+                let _ = try lease.release(.None, .None)
+                false
+            },
+            .Err(err) => err is .Spawn { .. },
+        }
+        bad_mgr.shutdown_all()?
+        assert saw_spawn_err
+    }
+}
+
+priv fn fake_driver_script_body(shutdown_marker: str) -> str {
+    let s: str = "#!/usr/bin/env python3\n"
+    s.push("import http.server, socketserver, sys, threading\n")
+    s.push("shutdown_marker = '${shutdown_marker}'\n")
+    s.push("port = 0\n")
+    s.push("for a in sys.argv[1:]:\n")
+    s.push("    if a.startswith('--port='):\n")
+    s.push("        port = int(a.split('=', 1)[1])\n")
+    s.push("# Emit >160 KiB across stdout and stderr before serving to verify no pipe stall.\n")
+    s.push("chunk = 'x' * 512\n")
+    s.push("for i in range(180):\n")
+    s.push("    sys.stdout.write(f'out-burst-{i}:{chunk}\\n')\n")
+    s.push("    sys.stderr.write(f'err-burst-{i}:{chunk}\\n')\n")
+    s.push("sys.stdout.write('driver-boot-ok\\n')\n")
+    s.push("sys.stderr.write('driver-stderr-ok\\n')\n")
+    s.push("sys.stdout.flush()\n")
+    s.push("sys.stderr.flush()\n")
+    s.push("class ReuseServer(socketserver.TCPServer):\n")
+    s.push("    allow_reuse_address = True\n")
+    s.push("class Handler(http.server.BaseHTTPRequestHandler):\n")
+    s.push("    def log_message(self, fmt, *args):\n")
+    s.push("        pass\n")
+    s.push("    def do_GET(self):\n")
+    s.push("        if self.path == '/status':\n")
+    s.push("            body = b'{\"value\":{\"ready\":true,\"message\":\"ok\"}}'\n")
+    s.push("            self.send_response(200)\n")
+    s.push("            self.send_header('Content-Type', 'application/json')\n")
+    s.push("            self.send_header('Content-Length', str(len(body)))\n")
+    s.push("            self.end_headers()\n")
+    s.push("            self.wfile.write(body)\n")
+    s.push("        elif self.path == '/shutdown':\n")
+    s.push("            with open(shutdown_marker, 'w') as mf:\n")
+    s.push("                mf.write('graceful')\n")
+    s.push("            body = b'{\"value\":null}'\n")
+    s.push("            self.send_response(200)\n")
+    s.push("            self.send_header('Content-Type', 'application/json')\n")
+    s.push("            self.send_header('Content-Length', str(len(body)))\n")
+    s.push("            self.end_headers()\n")
+    s.push("            self.wfile.write(body)\n")
+    s.push("            threading.Thread(target=self.server.shutdown, daemon=True).start()\n")
+    s.push("        else:\n")
+    s.push("            self.send_response(404)\n")
+    s.push("            self.end_headers()\n")
+    s.push("srv = ReuseServer(('127.0.0.1', port), Handler)\n")
+    s.push("try:\n")
+    s.push("    srv.serve_forever(poll_interval=0.02)\n")
+    s.push("finally:\n")
+    s.push("    srv.server_close()\n")
+    s
+}
+
+priv fn flaky_port_driver_script_body(counter_path: str) -> str {
+    let s: str = "#!/usr/bin/env python3\n"
+    s.push("import http.server, os, socketserver, sys, threading\n")
+    s.push("counter_file = '${counter_path}'\n")
+    s.push("n = 0\n")
+    s.push("if os.path.exists(counter_file):\n")
+    s.push("    with open(counter_file, 'r') as f:\n")
+    s.push("        n = int(f.read().strip() or '0')\n")
+    s.push("n += 1\n")
+    s.push("with open(counter_file, 'w') as f:\n")
+    s.push("    f.write(str(n))\n")
+    s.push("if n < 3:\n")
+    s.push("    sys.stderr.write('bind failed: Address already in use\\n')\n")
+    s.push("    sys.stderr.flush()\n")
+    s.push("    sys.exit(1)\n")
+    s.push("port = 0\n")
+    s.push("for a in sys.argv[1:]:\n")
+    s.push("    if a.startswith('--port='):\n")
+    s.push("        port = int(a.split('=', 1)[1])\n")
+    s.push("class ReuseServer(socketserver.TCPServer):\n")
+    s.push("    allow_reuse_address = True\n")
+    s.push("class Handler(http.server.BaseHTTPRequestHandler):\n")
+    s.push("    def log_message(self, fmt, *args):\n")
+    s.push("        pass\n")
+    s.push("    def do_GET(self):\n")
+    s.push("        if self.path == '/status':\n")
+    s.push("            body = b'{\"value\":{\"ready\":true,\"message\":\"ok\"}}'\n")
+    s.push("            self.send_response(200)\n")
+    s.push("            self.send_header('Content-Type', 'application/json')\n")
+    s.push("            self.send_header('Content-Length', str(len(body)))\n")
+    s.push("            self.end_headers()\n")
+    s.push("            self.wfile.write(body)\n")
+    s.push("        elif self.path == '/shutdown':\n")
+    s.push("            body = b'{\"value\":null}'\n")
+    s.push("            self.send_response(200)\n")
+    s.push("            self.send_header('Content-Type', 'application/json')\n")
+    s.push("            self.send_header('Content-Length', str(len(body)))\n")
+    s.push("            self.end_headers()\n")
+    s.push("            self.wfile.write(body)\n")
+    s.push("            threading.Thread(target=self.server.shutdown, daemon=True).start()\n")
+    s.push("        else:\n")
+    s.push("            self.send_response(404)\n")
+    s.push("            self.end_headers()\n")
+    s.push("srv = ReuseServer(('127.0.0.1', port), Handler)\n")
+    s.push("try:\n")
+    s.push("    srv.serve_forever(poll_interval=0.02)\n")
+    s.push("finally:\n")
+    s.push("    srv.server_close()\n")
+    s
+}
+
+test "fake-driver subprocess lifecycle verifies ready, >128KiB tracing logs, concurrent reuse, lease refcount, and exact-once graceful shutdown" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-mgr-fake-drv")?
+        defer tmp.close_quiet()
+        let shutdown_marker: str = std.path.join(tmp.path(), "graceful-shutdown.marker")
+        let script_path: str = std.path.join(tmp.path(), "fake-chromedriver")
+        let script_bytes: Vec<u8> = std.bytes.of_str(fake_driver_script_body(shutdown_marker))
+        publish_driver_atomic(script_path, script_bytes.view_of())?
+
+        let status_sink = StatusSink.new()
+        defer status_sink.release()
+        let log_sink = DriverLogSink.new(4096u64)
+        defer log_sink.release()
+
+        let mgr = WebDriverManager.builder()
+            .driver_binary(.Chrome, script_path)
+            .stdio(.Tracing)
+            .ready_timeout_ms(5_000u64)
+            .shutdown_timeout_ms(3_000u64)
+            .status_sink(status_sink.share())
+            .log_sink(log_sink.share())
+            .build()
+
+        let caps = thirtyfour.protocol.Capabilities.new()
+        caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+
+        // Acquire two leases concurrently to exercise atomic check-and-insert / race handling.
+        let (res1, res2): (Result<DriverLease, Error>, Result<DriverLease, Error>) = scope {
+            let t1 = fork { try mgr.acquire_driver(caps) }
+            let t2 = fork { try mgr.acquire_driver(caps) }
+            let r1: Result<DriverLease, Error> = std.tasks.Task.join_ok<Result<DriverLease, Error>>(move t1)
+            let r2: Result<DriverLease, Error> = std.tasks.Task.join_ok<Result<DriverLease, Error>>(move t2)
+            (move r1, move r2)
+        }
+        let lease1: DriverLease = match move res1 {
+            .Ok(l) => move l,
+            .Err(e) => {
+                if move res2 is .Ok(l2) {
+                    let _ = try l2.release(.None, .None)
+                }
+                let _ = try mgr.shutdown_all()
+                fail e
+            },
+        }
+        let lease2: DriverLease = match move res2 {
+            .Ok(l) => move l,
+            .Err(e) => {
+                let _ = try lease1.release(.None, .None)
+                let _ = try mgr.shutdown_all()
+                fail e
+            },
+        }
+
+        // Both concurrent leases MUST reference the exact same winning DriverId and port.
+        let same_driver: bool = (lease1.driver_id == lease2.driver_id) && (lease1.port == lease2.port)
+        let live_port: u16 = lease1.port
+
+        // Verify DriverReady and DriverReused were emitted.
+        let saw_ready: bool = false
+        let saw_reused: bool = false
+        for ev in status_sink.snapshot() {
+            if ev is .DriverReady { .. } {
+                saw_ready = true
+            }
+            if ev is .DriverReused { .. } {
+                saw_reused = true
+            }
+        }
+
+        // Verify >128 KiB stdout/stderr burst did not stall and marker lines were captured.
+        lease1.drain_logs()
+        let saw_boot_out: bool = false
+        let saw_boot_err: bool = false
+        for ln in lease1.log_sink.snapshot() {
+            if ln.stream is .Stdout && ln.line == "driver-boot-ok" { saw_boot_out = true }
+            if ln.stream is .Stderr && ln.line == "driver-stderr-ok" { saw_boot_err = true }
+        }
+
+        // Releasing the first lease MUST keep the winning driver alive and serving /status.
+        let rel1_res = try lease1.release(.Some("sess-1"), .None)
+        let alive_after_first: bool = probe_driver_status("127.0.0.1", live_port)
+        let graceful_before: bool = std.sys.Fs.exists(shutdown_marker) ?? false
+
+        let shutdown_for_live_before: u64 = 0u64
+        for ev in status_sink.snapshot() {
+            if ev is .DriverShutdown { port: p, .. } {
+                if p == live_port {
+                    shutdown_for_live_before += 1u64
+                }
+            }
+        }
+
+        // Releasing the second (final) lease MUST trigger graceful /shutdown (not immediate
+        // force-kill), make the child disappear, and emit Status.DriverShutdown once.
+        let rel2_res = try lease2.release(.Some("sess-2"), .None)
+        let dead_after_second: bool = !probe_driver_status("127.0.0.1", live_port)
+        let graceful_after: bool = std.sys.Fs.exists(shutdown_marker) ?? false
+
+        let shutdown_for_live_after: u64 = 0u64
+        for ev in status_sink.snapshot() {
+            if ev is .DriverShutdown { port: p, .. } {
+                if p == live_port {
+                    shutdown_for_live_after += 1u64
+                }
+            }
+        }
+
+        mgr.shutdown_all()?
+
+        assert same_driver
+        assert saw_ready
+        assert saw_reused
+        assert saw_boot_out
+        assert saw_boot_err
+        assert rel1_res is .Ok(())
+        assert alive_after_first
+        assert !graceful_before
+        assert shutdown_for_live_before == 0u64
+        assert rel2_res is .Ok(())
+        assert dead_after_second
+        assert graceful_after
+        assert shutdown_for_live_after == 1u64
+    }
+}
+
+test "port-collision early exit triggers retry up to 3 attempts and non-collision early exit fails immediately" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-mgr-port-retry")?
+        defer tmp.close_quiet()
+
+        // 1. Driver that fails with "Address already in use" on attempts 1 and 2, succeeds on attempt 3.
+        let counter_path: str = std.path.join(tmp.path(), "attempts.txt")
+        let flaky_path: str = std.path.join(tmp.path(), "flaky-driver")
+        let flaky_bytes: Vec<u8> = std.bytes.of_str(flaky_port_driver_script_body(counter_path))
+        publish_driver_atomic(flaky_path, flaky_bytes.view_of())?
+
+        let logs_dir: str = std.path.join(tmp.path(), "driver-logs")
+        std.sys.Fs.make_dir_all(logs_dir)?
+        let st_retry = StatusSink.new()
+        defer st_retry.release()
+        let lg_retry = DriverLogSink.new()
+        defer lg_retry.release()
+        let cfg_retry = SpawnConfig {
+            host: "127.0.0.1",
+            ready_timeout_ms: 5_000u64,
+            shutdown_timeout_ms: 2_000u64,
+            stdio: .Tracing,
+            extra_args: Vec.new<str>(),
+            log_dir: logs_dir.clone(),
+        }
+        let proc: ManagedDriverProcess = ManagedDriverProcess.spawn(
+            flaky_path,
+            .Chrome,
+            "retry-test",
+            DriverId.new(42u64),
+            cfg_retry,
+            st_retry,
+            lg_retry,
+        )?
+        let live_port: u16 = proc.port
+        assert probe_driver_status("127.0.0.1", live_port)
+        let spawn_count: u64 = 0u64
+        for ev in st_retry.snapshot() {
+            if ev is .DriverProcessSpawned { .. } {
+                spawn_count += 1u64
+            }
+        }
+        assert spawn_count == 3u64
+        proc.shutdown_with_budget(2_000u64)?
+        assert !probe_driver_status("127.0.0.1", live_port)
+        // Verify all temporary stdout/stderr tracing log files (from both failed attempts
+        // and the winning process) were unconditionally removed.
+        let leftover_logs = std.sys.Fs.list(logs_dir)?
+        assert leftover_logs.is_empty()
+
+        // 2. Non-collision early exit must fail immediately with Error.Spawn (NOT wait 10s for DriverNotReady).
+        let crash_path: str = std.path.join(tmp.path(), "crash-driver")
+        let crash_bytes: Vec<u8> = std.bytes.of_str("#!/bin/sh\necho fatal startup crash >&2\nexit 2\n")
+        publish_driver_atomic(crash_path, crash_bytes.view_of())?
+
+        let st_crash = StatusSink.new()
+        defer st_crash.release()
+        let lg_crash = DriverLogSink.new()
+        defer lg_crash.release()
+        let cfg_crash = SpawnConfig {
+            host: "127.0.0.1",
+            ready_timeout_ms: 10_000u64,
+            shutdown_timeout_ms: 500u64,
+            stdio: .Tracing,
+            extra_args: Vec.new<str>(),
+        }
+        let t0: u64 = std.sys.Clock.now()
+        let crash_res = try ManagedDriverProcess.spawn(
+            crash_path,
+            .Chrome,
+            "crash-test",
+            DriverId.new(43u64),
+            cfg_crash,
+            st_crash,
+            lg_crash,
+        )
+        let elapsed_ms: u64 = std.u64.saturating_sub(std.sys.Clock.now(), t0) / 1_000_000u64
+        let saw_early_spawn: bool = match move crash_res {
+            .Ok(p) => {
+                let _ = try p.shutdown_with_budget(0u64)
+                false
+            },
+            .Err(Error.Spawn { msg }) => msg.contains("driver exited early"),
+            .Err(_) => false,
+        }
+        assert saw_early_spawn
+        assert elapsed_ms < 3_000u64
+    }
+}
+
+test "detect_local_version handles Safari, missing custom binary, and real local Chrome when installed" {
+    provide { std.sys.Host } {
+        let sink: StatusSink = StatusSink.new()
+        defer sink.release()
+        assert (try detect_local_version(.Safari, .None, sink)) == .Ok("system")
+        assert (try detect_local_version(.Chrome, .Some("/nonexistent-thirtyfour-chrome-bin"), sink)) is .Err(.LocalBrowserNotFound { .. })
+
+        let chrome_path: str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        let has_chrome: bool = try {
+            std.sys.Fs.exists(chrome_path)?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if has_chrome {
+            let ver: str = detect_local_version(.Chrome, .None, sink)?
+            assert ver.contains(".")
+            let m: str = major(ver)
+            let m_num: u64 = std.num.parse_u64(m)?
+            assert m_num >= 100u64
+            let snap = sink.snapshot()
+            assert snap.len() == 1u64
+            assert snap[0u64] is .LocalBrowserDetected { .. }
+        }
+    }
+}

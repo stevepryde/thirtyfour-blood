@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+pub const DEFAULT_DOWNLOAD_TIMEOUT_MS: u64 = 60_000u64
+pub const DEFAULT_READY_TIMEOUT_MS: u64 = 30_000u64
+pub const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 10_000u64
+
+/// Key identifying a reusable live managed driver process.
+@derive(std.Eq, std.Hash)
+pub struct DriverKey {
+    pub browser: BrowserKind,
+    pub version: str,
+    pub host: str,
+}
+
+/// Default cache directory: `<XDG_CACHE_HOME|HOME/.cache|HOME/Library/Caches|LOCALAPPDATA|TMPDIR|/tmp>/thirtyfour/drivers`.
+pub fn default_cache_dir() -> str needs { std.sys.Env } {
+    let base: str = match std.sys.Env.var_non_empty("XDG_CACHE_HOME") {
+        .Some(v) => move v,
+        .None => match std.sys.Env.var_non_empty("HOME") {
+            .Some(home) => {
+                if std.os.macos() {
+                    std.path.join(std.path.join(home, "Library"), "Caches")
+                } else {
+                    std.path.join(home, ".cache")
+                }
+            },
+            .None => match std.sys.Env.var_non_empty("LOCALAPPDATA") {
+                .Some(la) => move la,
+                .None => match std.sys.Env.var_non_empty("TMPDIR") {
+                    .Some(td) => move td,
+                    .None => "/tmp",
+                },
+            },
+        },
+    }
+    std.path.join(std.path.join(base, "thirtyfour"), "drivers")
+}
+
+/// Default temporary directory for per-process driver tracing log files.
+pub fn default_temp_log_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("TMPDIR") {
+        .Some(v) => move v,
+        .None => match std.sys.Env.var_non_empty("TEMP") {
+            .Some(v) => move v,
+            .None => match std.sys.Env.var_non_empty("TMP") {
+                .Some(v) => move v,
+                .None => "/tmp",
+            },
+        },
+    }
+}
+
+/// Resolved immutable configuration for a `WebDriverManager`.
+@derive(std.Eq)
+pub struct WebDriverManagerConfig {
+    pub version: DriverVersion = .MatchLocalBrowser,
+    pub cache_dir: str = "",
+    pub log_dir: str = "",
+    pub host: str = "127.0.0.1",
+    pub download_timeout_ms: u64 = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+    pub ready_timeout_ms: u64 = DEFAULT_READY_TIMEOUT_MS,
+    pub shutdown_timeout_ms: u64 = DEFAULT_SHUTDOWN_TIMEOUT_MS,
+    pub offline: bool = false,
+    pub retry_base_delay_ms: u64 = 1_000u64,
+    pub mirrors: MirrorConfig = MirrorConfig.default(),
+    pub stdio: StdioMode = .Tracing,
+    pub driver_paths: Map<BrowserKind, str> = Map.new<BrowserKind, str>(),
+    pub driver_args: Map<BrowserKind, Vec<str>> = Map.new<BrowserKind, Vec<str>>(),
+    pub web_driver_config: thirtyfour.protocol.WebDriverConfig = thirtyfour.protocol.WebDriverConfig.default(),
+}
+
+/// Fluent builder for `WebDriverManager`.
+pub struct WebDriverManagerBuilder {
+    pub config: WebDriverManagerConfig,
+    priv status_sink: Option<StatusSink>,
+    priv log_sink: Option<DriverLogSink>,
+}
+
+/// Construct a default `WebDriverManagerBuilder`.
+pub fn WebDriverManagerBuilder.new() -> WebDriverManagerBuilder {
+    WebDriverManagerBuilder {
+        config: WebDriverManagerConfig {},
+        status_sink: .None,
+        log_sink: .None,
+    }
+}
+
+pub fn WebDriverManagerBuilder.version(move b: WebDriverManagerBuilder, move v: DriverVersion) -> WebDriverManagerBuilder {
+    b.config.version = move v
+    b
+}
+
+pub fn WebDriverManagerBuilder.latest(move b: WebDriverManagerBuilder) -> WebDriverManagerBuilder {
+    b.version(.Latest)
+}
+
+pub fn WebDriverManagerBuilder.match_local(move b: WebDriverManagerBuilder) -> WebDriverManagerBuilder {
+    b.version(.MatchLocalBrowser)
+}
+
+pub fn WebDriverManagerBuilder.from_caps(move b: WebDriverManagerBuilder) -> WebDriverManagerBuilder {
+    b.version(.FromCapabilities)
+}
+
+pub fn WebDriverManagerBuilder.exact(move b: WebDriverManagerBuilder, v: str) -> WebDriverManagerBuilder {
+    b.version(.Exact { version: v.clone() })
+}
+
+pub fn WebDriverManagerBuilder.cache_dir(move b: WebDriverManagerBuilder, path: str) -> WebDriverManagerBuilder {
+    b.config.cache_dir = path.clone()
+    b
+}
+
+pub fn WebDriverManagerBuilder.host(move b: WebDriverManagerBuilder, host: str) -> WebDriverManagerBuilder {
+    b.config.host = host.clone()
+    b
+}
+
+pub fn WebDriverManagerBuilder.download_timeout_ms(move b: WebDriverManagerBuilder, ms: u64) -> WebDriverManagerBuilder {
+    b.config.download_timeout_ms = ms
+    b
+}
+
+pub fn WebDriverManagerBuilder.ready_timeout_ms(move b: WebDriverManagerBuilder, ms: u64) -> WebDriverManagerBuilder {
+    b.config.ready_timeout_ms = ms
+    b
+}
+
+pub fn WebDriverManagerBuilder.shutdown_timeout_ms(move b: WebDriverManagerBuilder, ms: u64) -> WebDriverManagerBuilder {
+    b.config.shutdown_timeout_ms = ms
+    b
+}
+
+pub fn WebDriverManagerBuilder.offline(move b: WebDriverManagerBuilder) -> WebDriverManagerBuilder {
+    b.config.offline = true
+    b
+}
+
+pub fn WebDriverManagerBuilder.online(move b: WebDriverManagerBuilder) -> WebDriverManagerBuilder {
+    b.config.offline = false
+    b
+}
+
+pub fn WebDriverManagerBuilder.offline_mode(move b: WebDriverManagerBuilder, offline: bool) -> WebDriverManagerBuilder {
+    b.config.offline = offline
+    b
+}
+
+pub fn WebDriverManagerBuilder.retry_base_delay_ms(move b: WebDriverManagerBuilder, ms: u64) -> WebDriverManagerBuilder {
+    b.config.retry_base_delay_ms = ms
+    b
+}
+
+pub fn WebDriverManagerBuilder.mirrors(move b: WebDriverManagerBuilder, move mirrors: MirrorConfig) -> WebDriverManagerBuilder {
+    b.config.mirrors = move mirrors
+    b
+}
+
+pub fn WebDriverManagerBuilder.chrome_metadata_mirror(move b: WebDriverManagerBuilder, base: str) -> WebDriverManagerBuilder {
+    b.config.mirrors.chrome_metadata = base.clone()
+    b
+}
+
+pub fn WebDriverManagerBuilder.geckodriver_metadata_mirror(move b: WebDriverManagerBuilder, base: str) -> WebDriverManagerBuilder {
+    b.config.mirrors.geckodriver_metadata = base.clone()
+    b
+}
+
+pub fn WebDriverManagerBuilder.geckodriver_downloads_mirror(move b: WebDriverManagerBuilder, base: str) -> WebDriverManagerBuilder {
+    b.config.mirrors.geckodriver_downloads = base.clone()
+    b
+}
+
+pub fn WebDriverManagerBuilder.edge_downloads_mirror(move b: WebDriverManagerBuilder, base: str) -> WebDriverManagerBuilder {
+    b.config.mirrors.edge_downloads = base.clone()
+    b
+}
+
+pub fn WebDriverManagerBuilder.stdio(move b: WebDriverManagerBuilder, mode: StdioMode) -> WebDriverManagerBuilder {
+    b.config.stdio = mode
+    b
+}
+
+pub fn WebDriverManagerBuilder.driver_binary(move b: WebDriverManagerBuilder, browser: BrowserKind, path: str) -> WebDriverManagerBuilder {
+    b.config.driver_paths.insert(browser, path.clone())
+    b
+}
+
+pub fn WebDriverManagerBuilder.driver_arg(move b: WebDriverManagerBuilder, browser: BrowserKind, arg: str) -> WebDriverManagerBuilder {
+    let existing: Vec<str> = match b.config.driver_args.get_view(browser) {
+        .Some(v) => v.to_owned(),
+        .None => Vec.new<str>(),
+    }
+    existing.push(arg.clone())
+    b.config.driver_args.insert(browser, move existing)
+    b
+}
+
+pub fn WebDriverManagerBuilder.web_driver_config(
+    move b: WebDriverManagerBuilder,
+    move config: thirtyfour.protocol.WebDriverConfig,
+) -> WebDriverManagerBuilder {
+    b.config.web_driver_config = move config
+    b
+}
+
+pub fn WebDriverManagerBuilder.status_sink(move b: WebDriverManagerBuilder, move sink: StatusSink) -> WebDriverManagerBuilder {
+    let prev: Option<StatusSink> = std.mem.replace(mut b.status_sink, .Some(move sink))
+    if move prev is .Some(old) {
+        old.release()
+    }
+    b
+}
+
+pub fn WebDriverManagerBuilder.log_sink(move b: WebDriverManagerBuilder, move sink: DriverLogSink) -> WebDriverManagerBuilder {
+    let prev: Option<DriverLogSink> = std.mem.replace(mut b.log_sink, .Some(move sink))
+    if move prev is .Some(old) {
+        old.release()
+    }
+    b
+}
+
+/// Build the `WebDriverManager`, filling in the default cache directory,
+/// temporary log directory, and host platform snapshot.
+pub fn WebDriverManagerBuilder.build(move b: WebDriverManagerBuilder) -> WebDriverManager needs { std.sys.Env } {
+    let WebDriverManagerBuilder { config, status_sink, log_sink } = move b
+    if config.cache_dir.is_empty() {
+        config.cache_dir = default_cache_dir()
+    }
+    if config.log_dir.is_empty() {
+        config.log_dir = default_temp_log_dir()
+    }
+    let platform: HostPlatform = HostPlatform.detect()
+    let st_sink: StatusSink = match move status_sink {
+        .Some(s) => move s,
+        .None => StatusSink.new(),
+    }
+    let lg_sink: DriverLogSink = match move log_sink {
+        .Some(s) => move s,
+        .None => DriverLogSink.new(),
+    }
+    WebDriverManager {
+        config,
+        platform,
+        status_sink: move st_sink,
+        log_sink: move lg_sink,
+        pool: std.sync.Shared.new_mutex<DriverPoolState>(DriverPoolState {
+            entries: Vec.new_linear<PoolSlot>(),
+            local_versions: Map.new<LocalVersionKey, str>(),
+            resolved_versions: Map.new<ResolvedVersionKey, str>(),
+        }),
+        next_driver_id: std.sync.Shared.new_atomic<u64>(0u64),
+    }
+}

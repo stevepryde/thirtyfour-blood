@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.manager
+
+priv const DOWNLOAD_MAX_ATTEMPTS: u32 = 3u32
+priv const DOWNLOAD_MAX_REDIRECTS: u32 = 10u32
+priv const DOWNLOAD_MAX_BODY_BYTES: u64 = 134_217_728u64
+priv const DOWNLOAD_USER_AGENT: str = "thirtyfour-manager"
+
+/// Upstream metadata and download mirror base URLs.
+@derive(std.Eq)
+pub struct MirrorConfig {
+    pub chrome_metadata: str = "https://googlechromelabs.github.io/",
+    pub geckodriver_metadata: str = "https://github.com/mozilla/geckodriver/releases/",
+    pub geckodriver_downloads: str = "https://github.com/mozilla/geckodriver/releases/download/",
+    pub edge_downloads: str = "https://msedgedriver.microsoft.com/",
+}
+
+/// Default upstream public mirror URLs.
+pub fn MirrorConfig.default() -> MirrorConfig {
+    MirrorConfig {}
+}
+
+/// Configuration values consumed by version resolution, downloading, and caching.
+@derive(std.Eq)
+pub struct DownloadConfig {
+    pub cache_dir: str,
+    pub mirrors: MirrorConfig = MirrorConfig.default(),
+    pub download_timeout_ms: u64 = 60_000u64,
+    pub offline: bool = false,
+    pub retry_base_delay_ms: u64 = 1_000u64,
+}
+
+/// Join a base URL with a relative path segment, preserving exactly one `/`.
+pub fn join_url(base: str, rel: str) -> str {
+    let trimmed_rel: str = if rel.starts_with("/") {
+        rel[1u64..rel.len()].clone()
+    } else {
+        rel.clone()
+    }
+    if base.ends_with("/") {
+        "${base}${trimmed_rel}"
+    } else {
+        "${base}/${trimmed_rel}"
+    }
+}
+
+/// Returns `true` ONLY when a user-configured mirror base URL explicitly uses
+/// cleartext `http://`. Never call this on untrusted URLs from remote metadata.
+pub fn mirror_allows_insecure(mirror_url: str) -> bool {
+    std.text.lower(mirror_url).starts_with("http://")
+}
+
+/// Transport policy for download requests derived strictly from the initiating
+/// mirror's explicit policy (`allow_insecure_mirror`): HTTPS-only and public
+/// IPs by default (`ARCH-5`), permitting cleartext HTTP / private IPs ONLY when
+/// the user explicitly configured an `http://` mirror URL.
+pub fn fetch_config_for_policy(allow_insecure_mirror: bool) -> http.ClientFetchConfig {
+    if allow_insecure_mirror {
+        http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    } else {
+        http.ClientFetchConfig.default()
+    }
+}
+
+/// Convenience wrapper deriving `http.ClientFetchConfig` from a configured
+/// mirror URL.
+pub fn fetch_config_for_url(mirror_url: str) -> http.ClientFetchConfig {
+    fetch_config_for_policy(mirror_allows_insecure(mirror_url))
+}
+
+/// Parse `url` and enforce the initiating mirror's transport scheme policy.
+/// Rejects any non-HTTPS URL whenever `allow_insecure_mirror == false`.
+pub fn validate_url_against_policy(
+    url: str,
+    allow_insecure_mirror: bool,
+) -> http.Url fails { Error } {
+    let parsed: http.Url = try {
+        http.parse_url(url)?
+    } catch {
+        http.BadUrl { url: bad } => fail Error.Parse { msg: "bad url: $bad" },
+    }
+    if !allow_insecure_mirror && !(parsed.scheme is http.Scheme.Https) {
+        fail Error.Http { msg: "refused non-HTTPS URL under strict HTTPS policy: $url" }
+    }
+    parsed
+}
+
+priv fn make_download_timeout(timeout_ms: u64) -> http.ClientTimeout {
+    let eff: u64 = if timeout_ms == 0u64 { 60_000u64 } else { timeout_ms }
+    let connect: u64 = std.num.min<u64>(10_000u64, eff)
+    http.ClientTimeout {
+        connect_ms: connect,
+        headers_ms: eff,
+        total_ms: eff,
+        idle_ms: eff,
+    }
+}
+
+priv fn http_single_request(
+    method: http.Method,
+    url: str,
+    timeout_ms: u64,
+    allow_insecure_mirror: bool,
+) -> http.ClientResponse
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let _ = validate_url_against_policy(url, allow_insecure_mirror)?
+    let fetch_cfg: http.ClientFetchConfig = fetch_config_for_policy(allow_insecure_mirror)
+    let req0: http.ClientRequest = http.ClientRequest.new(method, url)
+        .with_timeout(make_download_timeout(timeout_ms))
+        .with_max_response_bytes(DOWNLOAD_MAX_BODY_BYTES)
+    let req: http.ClientRequest = try {
+        req0.with_header("User-Agent", DOWNLOAD_USER_AGENT)?
+    } catch {
+        err => fail Error.Http { msg: "invalid request header: ${std.text.show(err)}" },
+    }
+    provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        try {
+            http.Client.execute(req)?
+        } catch {
+            err => fail manager_http_err(err),
+        }
+    }
+}
+
+pub struct RedirectResult {
+    pub resp: http.ClientResponse,
+    pub final_url: str,
+}
+
+/// Send an HTTP request following up to 10 redirects and returning both the
+/// final response and the resolved final URL. Enforces `allow_insecure_mirror`
+/// on the initial request and EVERY redirect hop (rejecting `http://` and
+/// private-IP targets whenever `allow_insecure_mirror == false`).
+pub fn http_send_following_redirects(
+    method: http.Method,
+    start_url: str,
+    timeout_ms: u64,
+    allow_insecure_mirror: bool,
+) -> RedirectResult
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let _ = validate_url_against_policy(start_url, allow_insecure_mirror)?
+    let cur_url: str = start_url.clone()
+    let hops: u32 = 0u32
+    loop {
+        let resp: http.ClientResponse = http_single_request(
+            method,
+            cur_url,
+            timeout_ms,
+            allow_insecure_mirror,
+        )?
+        if !http.is_redirect(resp.status) {
+            return RedirectResult { resp: move resp, final_url: move cur_url }
+        }
+        let loc: str = match resp.header("Location") {
+            .Some(l) => move l,
+            .None => return RedirectResult { resp: move resp, final_url: move cur_url },
+        }
+        if hops >= DOWNLOAD_MAX_REDIRECTS {
+            fail Error.Http { msg: "too many redirects (max $DOWNLOAD_MAX_REDIRECTS) for $start_url" }
+        }
+        let base_parsed: http.Url = validate_url_against_policy(cur_url, allow_insecure_mirror)?
+        let next_parsed: http.Url = try {
+            http.resolve_location(base_parsed, loc)?
+        } catch {
+            err => fail Error.Http { msg: "bad redirect from $cur_url: ${std.text.show(err)}" },
+        }
+        let next_url: str = http.url_text(next_parsed)
+        let _ = validate_url_against_policy(next_url, allow_insecure_mirror)?
+        cur_url = move next_url
+        hops += 1u32
+    }
+}
+
+/// Classify whether a manager `Error` represents a transient HTTP/network error
+/// eligible for retry (5xx or connect/dns/timeout/transport; never 4xx).
+pub fn is_transient_download_error(err: Error) -> bool {
+    match err {
+        .Http { msg } => {
+            if msg.contains("HTTP 4") || msg.contains("refused non-HTTPS") {
+                return false
+            }
+            msg.contains("HTTP 5")
+                || msg.contains("timed out")
+                || msg.contains("connect:")
+                || msg.contains("connection")
+                || msg.contains("dns ")
+                || msg.contains("transport:")
+                || msg.contains("body read:")
+                || msg.contains("error sending request")
+        },
+        _ => false,
+    }
+}
+
+/// Download raw bytes from `url` with up to 3 attempts and exponential backoff
+/// (`retry_base_delay_ms << attempt`) on transient 5xx/network errors. Fails
+/// immediately on 4xx or transport policy violations.
+pub fn fetch_bytes_with_retry(
+    url: str,
+    timeout_ms: u64,
+    retry_base_delay_ms: u64,
+    allow_insecure_mirror: bool,
+    browser: BrowserKind,
+    version: str,
+    status_sink: StatusSink,
+) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let _ = validate_url_against_policy(url, allow_insecure_mirror)?
+    let started_ns: u64 = std.sys.Clock.now()
+    status_sink.emit(.DriverDownloadStarted {
+        browser,
+        version: version.clone(),
+        url: url.clone(),
+    })
+    let last_err: Option<Error> = .None
+    for attempt in 0u32..DOWNLOAD_MAX_ATTEMPTS {
+        let res: Result<Vec<u8>, Error> = try {
+            let rr: RedirectResult = http_send_following_redirects(
+                .Get,
+                url,
+                timeout_ms,
+                allow_insecure_mirror,
+            )?
+            let status: u16 = rr.resp.status
+            if status < 200u16 || status >= 300u16 {
+                fail Error.Http { msg: "HTTP $status for $url" }
+            }
+            .Ok(rr.resp.body)
+        } catch {
+            err => .Err(err),
+        }
+        match move res {
+            .Ok(bytes) => {
+                let elapsed_ns: u64 = std.u64.saturating_sub(std.sys.Clock.now(), started_ns)
+                status_sink.emit(.DriverDownloadComplete {
+                    browser,
+                    version: version.clone(),
+                    bytes: bytes.len(),
+                    duration_ms: elapsed_ns / 1_000_000u64,
+                })
+                return bytes
+            },
+            .Err(err) => {
+                if is_transient_download_error(err) {
+                    status_sink.emit(.DriverDownloadRetry {
+                        attempt: attempt + 1u32,
+                        error: std.text.show(err),
+                    })
+                    last_err = .Some(move err)
+                    if attempt + 1u32 < DOWNLOAD_MAX_ATTEMPTS && retry_base_delay_ms > 0u64 {
+                        let delay_ms: u64 = retry_base_delay_ms << attempt.to_u64()
+                        std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64()))
+                    }
+                } else {
+                    fail err
+                }
+            },
+        }
+    }
+    match move last_err {
+        .Some(err) => fail err,
+        .None => fail Error.Http { msg: "retry budget exhausted for $url" },
+    }
+}
+
+/// Perform a single `GET` following redirects and verify a 2xx status.
+pub fn fetch_text_ok(
+    url: str,
+    timeout_ms: u64,
+    allow_insecure_mirror: bool,
+) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let rr: RedirectResult = http_send_following_redirects(
+        .Get,
+        url,
+        timeout_ms,
+        allow_insecure_mirror,
+    )?
+    if !rr.resp.is_ok() {
+        fail Error.Http { msg: "HTTP ${rr.resp.status} for $url" }
+    }
+    rr.resp.body
+}
