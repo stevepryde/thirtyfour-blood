@@ -1,3 +1,343 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 namespace thirtyfour.bidi
 
 pub const BIDI_MODULE_READY: bool = true
+
+priv fn bidi_decode_err(ctx: str, detail: str) -> Error {
+    Error {
+        command: ctx.clone(),
+        error: "unknown error",
+        message: detail.clone(),
+        stacktrace: .None,
+    }
+}
+
+priv fn req_obj(v: std.json.Value, ctx: str) fails { Error } {
+    if !v.is_object() {
+        fail bidi_decode_err(ctx, "expected JSON object")
+    }
+}
+
+priv fn req_str(v: std.json.Value, key: str, ctx: str) -> str fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_str() {
+            .Some(s) => move s,
+            .None => fail bidi_decode_err(ctx, "field '$key' must be a string"),
+        },
+        .None => fail bidi_decode_err(ctx, "missing required string field '$key'"),
+    }
+}
+
+priv fn opt_str(v: std.json.Value, key: str, ctx: str) -> Option<str> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_str() is .Some(s) {
+                .Some(move s)
+            } else {
+                fail bidi_decode_err(ctx, "field '$key' must be a string")
+            }
+        },
+    }
+}
+
+priv fn req_bool(v: std.json.Value, key: str, ctx: str) -> bool fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_bool() {
+            .Some(b) => b,
+            .None => fail bidi_decode_err(ctx, "field '$key' must be a boolean"),
+        },
+        .None => fail bidi_decode_err(ctx, "missing required boolean field '$key'"),
+    }
+}
+
+priv fn opt_bool(v: std.json.Value, key: str, ctx: str) -> Option<bool> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_bool() is .Some(b) {
+                .Some(b)
+            } else {
+                fail bidi_decode_err(ctx, "field '$key' must be a boolean")
+            }
+        },
+    }
+}
+
+priv fn req_u64(v: std.json.Value, key: str, ctx: str) -> u64 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_u64() {
+            .Some(n) => n,
+            .None => fail bidi_decode_err(ctx, "field '$key' must be a non-negative integer"),
+        },
+        .None => fail bidi_decode_err(ctx, "missing required u64 field '$key'"),
+    }
+}
+
+priv fn opt_u64(v: std.json.Value, key: str, ctx: str) -> Option<u64> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_u64() is .Some(n) {
+                .Some(n)
+            } else {
+                fail bidi_decode_err(ctx, "field '$key' must be a non-negative integer")
+            }
+        },
+    }
+}
+
+priv fn checked_u32_from_view(fv: view std.json.Value, key: str, ctx: str) -> u32 fails { Error } {
+    if fv.as_u64() is .Some(n) {
+        if n <= std.u32.MAX_U64 {
+            return n.to_u32()
+        }
+        fail bidi_decode_err(ctx, "field '$key' out of u32 range: $n")
+    }
+    fail bidi_decode_err(ctx, "field '$key' must be a non-negative 32-bit integer")
+}
+
+priv fn req_u32(v: std.json.Value, key: str, ctx: str) -> u32 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => checked_u32_from_view(fv, key, ctx)?,
+        .None => fail bidi_decode_err(ctx, "missing required u32 field '$key'"),
+    }
+}
+
+priv fn opt_u32(v: std.json.Value, key: str, ctx: str) -> Option<u32> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else {
+                .Some(checked_u32_from_view(fv, key, ctx)?)
+            }
+        },
+    }
+}
+
+priv fn checked_u16_from_view(fv: view std.json.Value, key: str, ctx: str) -> u16 fails { Error } {
+    if fv.as_u64() is .Some(n) {
+        if n <= 65535u64 {
+            return n.to_u16()
+        }
+        fail bidi_decode_err(ctx, "field '$key' out of u16 range: $n")
+    }
+    fail bidi_decode_err(ctx, "field '$key' must be a non-negative 16-bit integer")
+}
+
+priv fn req_u16(v: std.json.Value, key: str, ctx: str) -> u16 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => checked_u16_from_view(fv, key, ctx)?,
+        .None => fail bidi_decode_err(ctx, "missing required u16 field '$key'"),
+    }
+}
+
+priv fn opt_u16(v: std.json.Value, key: str, ctx: str) -> Option<u16> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else {
+                .Some(checked_u16_from_view(fv, key, ctx)?)
+            }
+        },
+    }
+}
+
+priv fn req_i64(v: std.json.Value, key: str, ctx: str) -> i64 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_i64() {
+            .Some(n) => n,
+            .None => fail bidi_decode_err(ctx, "field '$key' must be an integer"),
+        },
+        .None => fail bidi_decode_err(ctx, "missing required i64 field '$key'"),
+    }
+}
+
+priv fn opt_i64(v: std.json.Value, key: str, ctx: str) -> Option<i64> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_i64() is .Some(n) {
+                .Some(n)
+            } else {
+                fail bidi_decode_err(ctx, "field '$key' must be an integer")
+            }
+        },
+    }
+}
+
+priv fn checked_i32_from_view(fv: view std.json.Value, key: str, ctx: str) -> i32 fails { Error } {
+    if fv.as_i64() is .Some(n) {
+        if n >= std.i32.MIN.to_i64() && n <= std.i32.MAX.to_i64() {
+            return n.to_i32()
+        }
+        fail bidi_decode_err(ctx, "field '$key' out of i32 range: $n")
+    }
+    fail bidi_decode_err(ctx, "field '$key' must be a 32-bit signed integer")
+}
+
+priv fn req_i32(v: std.json.Value, key: str, ctx: str) -> i32 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => checked_i32_from_view(fv, key, ctx)?,
+        .None => fail bidi_decode_err(ctx, "missing required i32 field '$key'"),
+    }
+}
+
+priv fn opt_i32(v: std.json.Value, key: str, ctx: str) -> Option<i32> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else {
+                .Some(checked_i32_from_view(fv, key, ctx)?)
+            }
+        },
+    }
+}
+
+priv fn req_f64(v: std.json.Value, key: str, ctx: str) -> f64 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_f64() {
+            .Some(n) => n,
+            .None => fail bidi_decode_err(ctx, "field '$key' must be a number"),
+        },
+        .None => fail bidi_decode_err(ctx, "missing required numeric field '$key'"),
+    }
+}
+
+priv fn opt_f64(v: std.json.Value, key: str, ctx: str) -> Option<f64> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_f64() is .Some(n) {
+                .Some(n)
+            } else {
+                fail bidi_decode_err(ctx, "field '$key' must be a number")
+            }
+        },
+    }
+}
+
+priv fn req_val(v: std.json.Value, key: str, ctx: str) -> std.json.Value fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => fv.to_owned(),
+        .None => fail bidi_decode_err(ctx, "missing required field '$key'"),
+    }
+}
+
+priv fn opt_val(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else {
+                .Some(fv.to_owned())
+            }
+        },
+    }
+}
+
+priv fn val_or_null(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(fv) => fv.to_owned(),
+        .None => thirtyfour.protocol.val_null(),
+    }
+}
+
+priv fn req_val_list(v: std.json.Value, key: str, ctx: str) -> Vec<std.json.Value> fails { Error } {
+    match v.get_view(key) {
+        .None => fail bidi_decode_err(ctx, "missing required array field '$key'"),
+        .Some(fv) => {
+            if !fv.is_array() {
+                fail bidi_decode_err(ctx, "field '$key' must be an array")
+            }
+            let out: Vec<std.json.Value> = Vec.new<std.json.Value>()
+            for i in 0u64..fv.len() {
+                if fv.at_view(i) is .Some(elem) {
+                    out.push(elem.to_owned())
+                }
+            }
+            out
+        },
+    }
+}
+
+priv fn opt_val_list_default(v: std.json.Value, key: str, ctx: str) -> Vec<std.json.Value> fails { Error } {
+    match v.get_view(key) {
+        .None => Vec.new<std.json.Value>(),
+        .Some(fv) => {
+            if fv.is_null() {
+                return Vec.new<std.json.Value>()
+            }
+            if !fv.is_array() {
+                fail bidi_decode_err(ctx, "field '$key' must be an array")
+            }
+            let out: Vec<std.json.Value> = Vec.new<std.json.Value>()
+            for i in 0u64..fv.len() {
+                if fv.at_view(i) is .Some(elem) {
+                    out.push(elem.to_owned())
+                }
+            }
+            out
+        },
+    }
+}
+
+priv fn str_in_list(needle: str, excluded: [str]) -> bool {
+    for item in excluded {
+        if item == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// Extract all fields from a JSON object except those listed in `excluded`.
+priv fn collect_extra_fields(v: std.json.Value, excluded: [str]) -> std.json.Value {
+    let b = std.json.object()
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i in 0u64..n {
+                let k = keys.get(i)
+                if !str_in_list(k, excluded) {
+                    b.push(k.clone(), values.get(i).clone())
+                }
+            }
+        },
+        _ => (),
+    }
+    b.finish()
+}
+
+priv fn contexts_to_json(items: Vec<BrowsingContextId>) -> std.json.Value {
+    let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
+    for item in items {
+        out.push(item.to_json())
+    }
+    thirtyfour.protocol.val_list(move out)
+}
+
+priv fn user_contexts_to_json(items: Vec<UserContextId>) -> std.json.Value {
+    let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
+    for item in items {
+        out.push(item.to_json())
+    }
+    thirtyfour.protocol.val_list(move out)
+}

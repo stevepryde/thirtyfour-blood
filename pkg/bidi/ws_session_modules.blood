@@ -1,0 +1,611 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// Ergonomic typed module helpers on `Session` across all 11 W3C BiDi modules
+// ---------------------------------------------------------------------------
+
+// --- session.* ---
+
+pub fn Session.session_status(
+    mut s: Session,
+) -> StatusResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(SessionStatus.method(), thirtyfour.protocol.obj_empty())?
+    StatusResult.from_json(raw)?
+}
+
+pub fn Session.session_subscribe(
+    mut s: Session,
+    cmd: SessionSubscribe,
+) -> SubscribeResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(SessionSubscribe.method(), cmd.to_json())?
+    SubscribeResult.from_json(raw)?
+}
+
+pub fn Session.session_unsubscribe(
+    mut s: Session,
+    cmd: SessionUnsubscribe,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(SessionUnsubscribe.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.session_end(
+    mut s: Session,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(SessionEnd.method(), thirtyfour.protocol.obj_empty())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- browser.* ---
+
+pub fn Session.browser_close(
+    mut s: Session,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowserClose.method(), thirtyfour.protocol.obj_empty())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.browser_create_user_context(
+    mut s: Session,
+    cmd: BrowserCreateUserContext,
+) -> UserContextInfo needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowserCreateUserContext.method(), cmd.to_json())?
+    UserContextInfo.from_json(raw)?
+}
+
+pub fn Session.browser_get_user_contexts(
+    mut s: Session,
+) -> GetUserContextsResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(
+        BrowserGetUserContexts.method(),
+        thirtyfour.protocol.obj_empty(),
+    )?
+    GetUserContextsResult.from_json(raw)?
+}
+
+pub fn Session.browser_remove_user_context(
+    mut s: Session,
+    user_context: UserContextId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = BrowserRemoveUserContext { user_context: user_context.clone() }
+    let raw: std.json.Value = s.send_raw(BrowserRemoveUserContext.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.browser_get_client_windows(
+    mut s: Session,
+) -> GetClientWindowsResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(
+        BrowserGetClientWindows.method(),
+        thirtyfour.protocol.obj_empty(),
+    )?
+    GetClientWindowsResult.from_json(raw)?
+}
+
+pub fn Session.browser_set_client_window_state(
+    mut s: Session,
+    cmd: BrowserSetClientWindowState,
+) -> ClientWindowInfo needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowserSetClientWindowState.method(), cmd.to_json())?
+    ClientWindowInfo.from_json(raw)?
+}
+
+pub fn Session.browser_set_download_behavior(
+    mut s: Session,
+    cmd: BrowserSetDownloadBehavior,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowserSetDownloadBehavior.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- browsingContext.* ---
+
+pub fn Session.browsing_context_get_tree(
+    mut s: Session,
+    cmd: BrowsingContextGetTree,
+) -> GetTreeResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextGetTree.method(), cmd.to_json())?
+    GetTreeResult.from_json(raw)?
+}
+
+pub fn Session.browsing_context_top_level(
+    mut s: Session,
+) -> BrowsingContextId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let tree: GetTreeResult = s.browsing_context_get_tree(BrowsingContextGetTree {})?
+    if tree.contexts.is_empty() {
+        fail Error {
+            command: BrowsingContextGetTree.method(),
+            error: "unknown error",
+            message: "browsingContext.getTree returned no top-level contexts",
+            stacktrace: .None,
+        }
+    }
+    tree.contexts[0u64].context.clone()
+}
+
+pub fn Session.browsing_context_top_levels(
+    mut s: Session,
+) -> Vec<BrowsingContextId> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let tree: GetTreeResult = s.browsing_context_get_tree(BrowsingContextGetTree {})?
+    let out: Vec<BrowsingContextId> = Vec.with_capacity(tree.contexts.len())
+    for item in tree.contexts {
+        out.push(item.context.clone())
+    }
+    out
+}
+
+pub fn Session.browsing_context_navigate(
+    mut s: Session,
+    context: BrowsingContextId,
+    url: str,
+    wait: Option<ReadinessState>,
+) -> NavigateResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = BrowsingContextNavigate {
+        context: context.clone(),
+        url: url.clone(),
+        wait: wait.clone(),
+    }
+    let raw: std.json.Value = s.send_raw(BrowsingContextNavigate.method(), cmd.to_json())?
+    NavigateResult.from_json(raw)?
+}
+
+pub fn Session.browsing_context_reload(
+    mut s: Session,
+    cmd: BrowsingContextReload,
+) -> NavigateResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextReload.method(), cmd.to_json())?
+    NavigateResult.from_json(raw)?
+}
+
+pub fn Session.browsing_context_create(
+    mut s: Session,
+    cmd: BrowsingContextCreate,
+) -> CreateResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextCreate.method(), cmd.to_json())?
+    CreateResult.from_json(raw)?
+}
+
+pub fn Session.browsing_context_close(
+    mut s: Session,
+    context: BrowsingContextId,
+    prompt_unload: Option<bool>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = BrowsingContextClose {
+        context: context.clone(),
+        prompt_unload,
+    }
+    let raw: std.json.Value = s.send_raw(BrowsingContextClose.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.browsing_context_activate(
+    mut s: Session,
+    context: BrowsingContextId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = BrowsingContextActivate { context: context.clone() }
+    let raw: std.json.Value = s.send_raw(BrowsingContextActivate.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.browsing_context_capture_screenshot(
+    mut s: Session,
+    cmd: BrowsingContextCaptureScreenshot,
+) -> CaptureScreenshotResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextCaptureScreenshot.method(), cmd.to_json())?
+    CaptureScreenshotResult.from_json(raw)?
+}
+
+pub fn Session.browsing_context_set_viewport(
+    mut s: Session,
+    cmd: BrowsingContextSetViewport,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextSetViewport.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.browsing_context_traverse_history(
+    mut s: Session,
+    context: BrowsingContextId,
+    delta: i32,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = BrowsingContextTraverseHistory { context: context.clone(), delta }
+    let raw: std.json.Value = s.send_raw(BrowsingContextTraverseHistory.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.browsing_context_handle_user_prompt(
+    mut s: Session,
+    cmd: BrowsingContextHandleUserPrompt,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextHandleUserPrompt.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.browsing_context_locate_nodes(
+    mut s: Session,
+    cmd: BrowsingContextLocateNodes,
+) -> LocateNodesResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextLocateNodes.method(), cmd.to_json())?
+    LocateNodesResult.from_json(raw)?
+}
+
+pub fn Session.browsing_context_print(
+    mut s: Session,
+    cmd: BrowsingContextPrint,
+) -> PrintResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextPrint.method(), cmd.to_json())?
+    PrintResult.from_json(raw)?
+}
+
+pub fn Session.browsing_context_set_bypass_csp(
+    mut s: Session,
+    cmd: BrowsingContextSetBypassCsp,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(BrowsingContextSetBypassCsp.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- emulation.* ---
+
+pub fn Session.emulation_set_forced_colors_mode_theme_override(
+    mut s: Session,
+    cmd: EmulationSetForcedColorsModeThemeOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(
+        EmulationSetForcedColorsModeThemeOverride.method(),
+        cmd.to_json(),
+    )?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_geolocation_override(
+    mut s: Session,
+    cmd: EmulationSetGeolocationOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(EmulationSetGeolocationOverride.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_locale_override(
+    mut s: Session,
+    cmd: EmulationSetLocaleOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(EmulationSetLocaleOverride.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_network_conditions(
+    mut s: Session,
+    cmd: EmulationSetNetworkConditions,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(EmulationSetNetworkConditions.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_screen_settings_override(
+    mut s: Session,
+    cmd: EmulationSetScreenSettingsOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(
+        EmulationSetScreenSettingsOverride.method(),
+        cmd.to_json(),
+    )?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_screen_orientation_override(
+    mut s: Session,
+    cmd: EmulationSetScreenOrientationOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(
+        EmulationSetScreenOrientationOverride.method(),
+        cmd.to_json(),
+    )?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_user_agent_override(
+    mut s: Session,
+    cmd: EmulationSetUserAgentOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(EmulationSetUserAgentOverride.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_scripting_enabled(
+    mut s: Session,
+    cmd: EmulationSetScriptingEnabled,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(EmulationSetScriptingEnabled.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_scrollbar_type_override(
+    mut s: Session,
+    cmd: EmulationSetScrollbarTypeOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(
+        EmulationSetScrollbarTypeOverride.method(),
+        cmd.to_json(),
+    )?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_timezone_override(
+    mut s: Session,
+    cmd: EmulationSetTimezoneOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(EmulationSetTimezoneOverride.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.emulation_set_touch_override(
+    mut s: Session,
+    cmd: EmulationSetTouchOverride,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(EmulationSetTouchOverride.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- input.* ---
+
+pub fn Session.input_perform_actions(
+    mut s: Session,
+    context: BrowsingContextId,
+    actions: Vec<std.json.Value>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = InputPerformActions {
+        context: context.clone(),
+        actions: actions.clone(),
+    }
+    let raw: std.json.Value = s.send_raw(InputPerformActions.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.input_release_actions(
+    mut s: Session,
+    context: BrowsingContextId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = InputReleaseActions { context: context.clone() }
+    let raw: std.json.Value = s.send_raw(InputReleaseActions.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.input_set_files(
+    mut s: Session,
+    context: BrowsingContextId,
+    element: NodeId,
+    files: Vec<str>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = InputSetFiles {
+        context: context.clone(),
+        element: shared_reference(element),
+        files: files.clone(),
+    }
+    let raw: std.json.Value = s.send_raw(InputSetFiles.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- network.* ---
+
+pub fn Session.network_add_intercept(
+    mut s: Session,
+    cmd: NetworkAddIntercept,
+) -> AddInterceptResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkAddIntercept.method(), cmd.to_json())?
+    AddInterceptResult.from_json(raw)?
+}
+
+pub fn Session.network_remove_intercept(
+    mut s: Session,
+    intercept: InterceptId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = NetworkRemoveIntercept { intercept: intercept.clone() }
+    let raw: std.json.Value = s.send_raw(NetworkRemoveIntercept.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_continue_request(
+    mut s: Session,
+    cmd: NetworkContinueRequest,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkContinueRequest.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_continue_response(
+    mut s: Session,
+    cmd: NetworkContinueResponse,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkContinueResponse.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_continue_with_auth(
+    mut s: Session,
+    cmd: NetworkContinueWithAuth,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkContinueWithAuth.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_fail_request(
+    mut s: Session,
+    request: RequestId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = NetworkFailRequest { request: request.clone() }
+    let raw: std.json.Value = s.send_raw(NetworkFailRequest.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_provide_response(
+    mut s: Session,
+    cmd: NetworkProvideResponse,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkProvideResponse.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_set_cache_behavior(
+    mut s: Session,
+    cmd: NetworkSetCacheBehavior,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkSetCacheBehavior.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_add_data_collector(
+    mut s: Session,
+    cmd: NetworkAddDataCollector,
+) -> AddDataCollectorResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkAddDataCollector.method(), cmd.to_json())?
+    AddDataCollectorResult.from_json(raw)?
+}
+
+pub fn Session.network_remove_data_collector(
+    mut s: Session,
+    collector: CollectorId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = NetworkRemoveDataCollector { collector: collector.clone() }
+    let raw: std.json.Value = s.send_raw(NetworkRemoveDataCollector.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_get_data(
+    mut s: Session,
+    cmd: NetworkGetData,
+) -> GetDataResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkGetData.method(), cmd.to_json())?
+    GetDataResult.from_json(raw)?
+}
+
+pub fn Session.network_disown_data(
+    mut s: Session,
+    cmd: NetworkDisownData,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkDisownData.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.network_set_extra_headers(
+    mut s: Session,
+    cmd: NetworkSetExtraHeaders,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(NetworkSetExtraHeaders.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- permissions.* ---
+
+pub fn Session.permissions_set_permission(
+    mut s: Session,
+    cmd: PermissionsSetPermission,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(PermissionsSetPermission.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- script.* ---
+
+pub fn Session.script_evaluate(
+    mut s: Session,
+    cmd: ScriptEvaluate,
+) -> EvaluateResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(ScriptEvaluate.method(), cmd.to_json())?
+    EvaluateResult.from_json(raw)?
+}
+
+pub fn Session.script_call_function(
+    mut s: Session,
+    cmd: ScriptCallFunction,
+) -> EvaluateResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(ScriptCallFunction.method(), cmd.to_json())?
+    EvaluateResult.from_json(raw)?
+}
+
+pub fn Session.script_add_preload_script(
+    mut s: Session,
+    cmd: ScriptAddPreloadScript,
+) -> AddPreloadScriptResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(ScriptAddPreloadScript.method(), cmd.to_json())?
+    AddPreloadScriptResult.from_json(raw)?
+}
+
+pub fn Session.script_remove_preload_script(
+    mut s: Session,
+    script: PreloadScriptId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = ScriptRemovePreloadScript { script: script.clone() }
+    let raw: std.json.Value = s.send_raw(ScriptRemovePreloadScript.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+pub fn Session.script_get_realms(
+    mut s: Session,
+    cmd: ScriptGetRealms,
+) -> GetRealmsResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(ScriptGetRealms.method(), cmd.to_json())?
+    GetRealmsResult.from_json(raw)?
+}
+
+pub fn Session.script_disown(
+    mut s: Session,
+    cmd: ScriptDisown,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(ScriptDisown.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}
+
+// --- storage.* ---
+
+pub fn Session.storage_get_cookies(
+    mut s: Session,
+    cmd: StorageGetCookies,
+) -> GetCookiesResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(StorageGetCookies.method(), cmd.to_json())?
+    GetCookiesResult.from_json(raw)?
+}
+
+pub fn Session.storage_set_cookie(
+    mut s: Session,
+    cmd: StorageSetCookie,
+) -> SetCookieResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let payload: std.json.Value = cmd.to_json()?
+    let raw: std.json.Value = s.send_raw(StorageSetCookie.method(), payload)?
+    SetCookieResult.from_json(raw)?
+}
+
+pub fn Session.storage_delete_cookies(
+    mut s: Session,
+    cmd: StorageDeleteCookies,
+) -> DeleteCookiesResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let raw: std.json.Value = s.send_raw(StorageDeleteCookies.method(), cmd.to_json())?
+    DeleteCookiesResult.from_json(raw)?
+}
+
+pub fn Session.storage_delete_all_cookies(
+    mut s: Session,
+) -> DeleteCookiesResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    s.storage_delete_cookies(StorageDeleteCookies {})?
+}
+
+// --- webExtension.* ---
+
+pub fn Session.web_extension_install(
+    mut s: Session,
+    extension_data: ExtensionData,
+) -> InstallResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = WebExtensionInstall { extension_data: extension_data.clone() }
+    let raw: std.json.Value = s.send_raw(WebExtensionInstall.method(), cmd.to_json())?
+    InstallResult.from_json(raw)?
+}
+
+pub fn Session.web_extension_uninstall(
+    mut s: Session,
+    extension: ExtensionId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = WebExtensionUninstall { extension: extension.clone() }
+    let raw: std.json.Value = s.send_raw(WebExtensionUninstall.method(), cmd.to_json())?
+    let _ = Empty.from_json(raw)?
+}

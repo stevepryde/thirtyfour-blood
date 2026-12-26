@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// browsingContext.* shared enums and value types
+// ---------------------------------------------------------------------------
+
+/// Stage of document loading at which navigation resolves (`browsingContext.ReadinessState`).
+@derive(std.Eq)
+pub enum ReadinessState {
+    None,
+    Interactive,
+    Complete,
+    Unknown(str),
+}
+
+pub fn ReadinessState.as_str(r: ReadinessState) -> str {
+    match r {
+        .None => "none",
+        .Interactive => "interactive",
+        .Complete => "complete",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ReadinessState.from_str(s: str) -> ReadinessState {
+    match s {
+        "none" => .None,
+        "interactive" => .Interactive,
+        "complete" => .Complete,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ReadinessState.to_json(r: ReadinessState) -> std.json.Value {
+    thirtyfour.protocol.val_str(r.as_str())
+}
+
+pub fn ReadinessState.from_json(v: std.json.Value) -> ReadinessState fails { Error } {
+    match v.as_str() {
+        .Some(s) => ReadinessState.from_str(s),
+        .None => fail bidi_decode_err("ReadinessState", "expected JSON string"),
+    }
+}
+
+/// Lifecycle phase used by document lifecycle events.
+@derive(std.Eq)
+pub enum LifecyclePhase {
+    Load,
+    DomContentLoaded,
+    Unknown(str),
+}
+
+pub fn LifecyclePhase.as_str(p: LifecyclePhase) -> str {
+    match p {
+        .Load => "load",
+        .DomContentLoaded => "DOMContentLoaded",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn LifecyclePhase.from_str(s: str) -> LifecyclePhase {
+    match s {
+        "load" => .Load,
+        "DOMContentLoaded" => .DomContentLoaded,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn LifecyclePhase.to_json(p: LifecyclePhase) -> std.json.Value {
+    thirtyfour.protocol.val_str(p.as_str())
+}
+
+pub fn LifecyclePhase.from_json(v: std.json.Value) -> LifecyclePhase fails { Error } {
+    match v.as_str() {
+        .Some(s) => LifecyclePhase.from_str(s),
+        .None => fail bidi_decode_err("LifecyclePhase", "expected JSON string"),
+    }
+}
+
+/// New browsing context type (`browsingContext.CreateType`).
+@derive(std.Eq)
+pub enum CreateType {
+    Tab,
+    Window,
+    Unknown(str),
+}
+
+pub fn CreateType.as_str(c: CreateType) -> str {
+    match c {
+        .Tab => "tab",
+        .Window => "window",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn CreateType.from_str(s: str) -> CreateType {
+    match s {
+        "tab" => .Tab,
+        "window" => .Window,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn CreateType.to_json(c: CreateType) -> std.json.Value {
+    thirtyfour.protocol.val_str(c.as_str())
+}
+
+pub fn CreateType.from_json(v: std.json.Value) -> CreateType fails { Error } {
+    match v.as_str() {
+        .Some(s) => CreateType.from_str(s),
+        .None => fail bidi_decode_err("CreateType", "expected JSON string"),
+    }
+}
+
+/// Image format type for `ImageFormat`.
+@derive(std.Eq)
+pub enum ImageFormatType {
+    Png,
+    Jpeg,
+    Unknown(str),
+}
+
+pub fn ImageFormatType.as_str(t: ImageFormatType) -> str {
+    match t {
+        .Png => "image/png",
+        .Jpeg => "image/jpeg",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ImageFormatType.from_str(s: str) -> ImageFormatType {
+    match s {
+        "image/png" => .Png,
+        "image/jpeg" => .Jpeg,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ImageFormatType.to_json(t: ImageFormatType) -> std.json.Value {
+    thirtyfour.protocol.val_str(t.as_str())
+}
+
+pub fn ImageFormatType.from_json(v: std.json.Value) -> ImageFormatType fails { Error } {
+    match v.as_str() {
+        .Some(s) => ImageFormatType.from_str(s),
+        .None => fail bidi_decode_err("ImageFormatType", "expected JSON string"),
+    }
+}
+
+/// History traversal direction.
+@derive(std.Eq)
+pub enum TraversalDirection {
+    Back,
+    Forward,
+    Unknown(str),
+}
+
+pub fn TraversalDirection.as_str(d: TraversalDirection) -> str {
+    match d {
+        .Back => "back",
+        .Forward => "forward",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn TraversalDirection.from_str(s: str) -> TraversalDirection {
+    match s {
+        "back" => .Back,
+        "forward" => .Forward,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn TraversalDirection.to_json(d: TraversalDirection) -> std.json.Value {
+    thirtyfour.protocol.val_str(d.as_str())
+}
+
+pub fn TraversalDirection.from_json(v: std.json.Value) -> TraversalDirection fails { Error } {
+    match v.as_str() {
+        .Some(s) => TraversalDirection.from_str(s),
+        .None => fail bidi_decode_err("TraversalDirection", "expected JSON string"),
+    }
+}
+
+/// Coordinate system origin for `browsingContext.captureScreenshot`.
+@derive(std.Eq)
+pub enum ScreenshotOrigin {
+    Viewport,
+    Document,
+    Unknown(str),
+}
+
+pub fn ScreenshotOrigin.as_str(o: ScreenshotOrigin) -> str {
+    match o {
+        .Viewport => "viewport",
+        .Document => "document",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ScreenshotOrigin.from_str(s: str) -> ScreenshotOrigin {
+    match s {
+        "viewport" => .Viewport,
+        "document" => .Document,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ScreenshotOrigin.to_json(o: ScreenshotOrigin) -> std.json.Value {
+    thirtyfour.protocol.val_str(o.as_str())
+}
+
+pub fn ScreenshotOrigin.from_json(v: std.json.Value) -> ScreenshotOrigin fails { Error } {
+    match v.as_str() {
+        .Some(s) => ScreenshotOrigin.from_str(s),
+        .None => fail bidi_decode_err("ScreenshotOrigin", "expected JSON string"),
+    }
+}
+
+/// Locator strategy for `browsingContext.locateNodes` (`browsingContext.Locator`).
+@derive(std.Eq)
+pub enum LocatorType {
+    Accessibility,
+    Css,
+    Context,
+    InnerText,
+    XPath,
+    Unknown(str),
+}
+
+pub fn LocatorType.as_str(t: LocatorType) -> str {
+    match t {
+        .Accessibility => "accessibility",
+        .Css => "css",
+        .Context => "context",
+        .InnerText => "innerText",
+        .XPath => "xpath",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn LocatorType.from_str(s: str) -> LocatorType {
+    match s {
+        "accessibility" => .Accessibility,
+        "css" => .Css,
+        "context" => .Context,
+        "innerText" => .InnerText,
+        "xpath" => .XPath,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn LocatorType.to_json(t: LocatorType) -> std.json.Value {
+    thirtyfour.protocol.val_str(t.as_str())
+}
+
+pub fn LocatorType.from_json(v: std.json.Value) -> LocatorType fails { Error } {
+    match v.as_str() {
+        .Some(s) => LocatorType.from_str(s),
+        .None => fail bidi_decode_err("LocatorType", "expected JSON string"),
+    }
+}
+
+/// Inner-text locator match mode.
+@derive(std.Eq)
+pub enum InnerTextMatchType {
+    Full,
+    Partial,
+    Unknown(str),
+}
+
+pub fn InnerTextMatchType.as_str(m: InnerTextMatchType) -> str {
+    match m {
+        .Full => "full",
+        .Partial => "partial",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn InnerTextMatchType.from_str(s: str) -> InnerTextMatchType {
+    match s {
+        "full" => .Full,
+        "partial" => .Partial,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn InnerTextMatchType.to_json(m: InnerTextMatchType) -> std.json.Value {
+    thirtyfour.protocol.val_str(m.as_str())
+}
+
+pub fn InnerTextMatchType.from_json(v: std.json.Value) -> InnerTextMatchType fails { Error } {
+    match v.as_str() {
+        .Some(s) => InnerTextMatchType.from_str(s),
+        .None => fail bidi_decode_err("InnerTextMatchType", "expected JSON string"),
+    }
+}
+
+/// Page orientation for `browsingContext.print`.
+@derive(std.Eq)
+pub enum PrintOrientation {
+    Portrait,
+    Landscape,
+    Unknown(str),
+}
+
+pub fn PrintOrientation.as_str(o: PrintOrientation) -> str {
+    match o {
+        .Portrait => "portrait",
+        .Landscape => "landscape",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn PrintOrientation.from_str(s: str) -> PrintOrientation {
+    match s {
+        "portrait" => .Portrait,
+        "landscape" => .Landscape,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn PrintOrientation.to_json(o: PrintOrientation) -> std.json.Value {
+    thirtyfour.protocol.val_str(o.as_str())
+}
+
+pub fn PrintOrientation.from_json(v: std.json.Value) -> PrintOrientation fails { Error } {
+    match v.as_str() {
+        .Some(s) => PrintOrientation.from_str(s),
+        .None => fail bidi_decode_err("PrintOrientation", "expected JSON string"),
+    }
+}
+
+/// Status field of `browsingContext.downloadEnd`.
+@derive(std.Eq)
+pub enum DownloadEndStatus {
+    Complete,
+    Canceled,
+    Unknown(str),
+}
+
+pub fn DownloadEndStatus.as_str(s: DownloadEndStatus) -> str {
+    match s {
+        .Complete => "complete",
+        .Canceled => "canceled",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn DownloadEndStatus.from_str(s: str) -> DownloadEndStatus {
+    match s {
+        "complete" => .Complete,
+        "canceled" => .Canceled,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn DownloadEndStatus.to_json(s: DownloadEndStatus) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+pub fn DownloadEndStatus.from_json(v: std.json.Value) -> DownloadEndStatus fails { Error } {
+    match v.as_str() {
+        .Some(s) => DownloadEndStatus.from_str(s),
+        .None => fail bidi_decode_err("DownloadEndStatus", "expected JSON string"),
+    }
+}
+
+/// A node in the browsing-context tree (`browsingContext.Info`).
+/// Accepts both absent and `null` `"children"` (normalizing both to `[]`).
+@derive(std.Eq)
+pub struct BrowsingContextInfo {
+    pub context: BrowsingContextId,
+    pub parent: Option<BrowsingContextId> = .None,
+    pub user_context: Option<UserContextId> = .None,
+    pub children: Vec<BrowsingContextInfo> = Vec.new<BrowsingContextInfo>(),
+    pub url: str,
+    pub original_opener: Option<BrowsingContextId> = .None,
+    pub client_window: Option<str> = .None,
+}
+
+pub fn BrowsingContextInfo.from_json(v: std.json.Value) -> BrowsingContextInfo fails { Error } {
+    let ctx: str = "browsingContext.Info"
+    req_obj(v, ctx)?
+    let parent: Option<BrowsingContextId> = match opt_str(v, "parent", ctx)? {
+        .Some(s) => .Some(BrowsingContextId.new(s)),
+        .None => .None,
+    }
+    let user_context: Option<UserContextId> = match opt_str(v, "userContext", ctx)? {
+        .Some(s) => .Some(UserContextId.new(s)),
+        .None => .None,
+    }
+    let original_opener: Option<BrowsingContextId> = match opt_str(v, "originalOpener", ctx)? {
+        .Some(s) => .Some(BrowsingContextId.new(s)),
+        .None => .None,
+    }
+    let children: Vec<BrowsingContextInfo> = Vec.new<BrowsingContextInfo>()
+    if v.get_view("children") is .Some(cv) {
+        if !cv.is_null() {
+            if !cv.is_array() {
+                fail bidi_decode_err(ctx, "field 'children' must be an array or null")
+            }
+            for i in 0u64..cv.len() {
+                if cv.at_view(i) is .Some(elem) {
+                    children.push(BrowsingContextInfo.from_json(elem.to_owned())?)
+                }
+            }
+        }
+    }
+    BrowsingContextInfo {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        parent: move parent,
+        user_context: move user_context,
+        children: move children,
+        url: req_str(v, "url", ctx)?,
+        original_opener: move original_opener,
+        client_window: opt_str(v, "clientWindow", ctx)?,
+    }
+}
+
+/// Image format options for `browsingContext.captureScreenshot`.
+@derive(std.Eq)
+pub struct ImageFormat {
+    pub format_type: ImageFormatType,
+    pub quality: Option<f64> = .None,
+}
+
+pub fn ImageFormat.to_json(f: ImageFormat) -> std.json.Value {
+    let b = std.json.object()
+    b.push("type", f.format_type.to_json())
+    if f.quality is .Some(q) {
+        b.push("quality", thirtyfour.protocol.val_f64(q))
+    }
+    b.finish()
+}
+
+/// Viewport dimensions in CSS pixels for `browsingContext.setViewport`.
+@derive(Copy, std.Eq, std.Show)
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn Viewport.to_json(vp: Viewport) -> std.json.Value {
+    let b = std.json.object()
+    b.push("width", thirtyfour.protocol.val_u64(vp.width.to_u64()))
+    b.push("height", thirtyfour.protocol.val_u64(vp.height.to_u64()))
+    b.finish()
+}
+
+pub fn Viewport.from_json(v: std.json.Value) -> Viewport fails { Error } {
+    let ctx: str = "browsingContext.Viewport"
+    req_obj(v, ctx)?
+    Viewport {
+        width: req_u32(v, "width", ctx)?,
+        height: req_u32(v, "height", ctx)?,
+    }
+}
+
+/// Selector spec passed to `browsingContext.locateNodes`.
+@derive(std.Eq)
+pub struct Locator {
+    pub locator_type: LocatorType,
+    pub value: std.json.Value,
+    pub ignore_case: Option<bool> = .None,
+    pub match_type: Option<InnerTextMatchType> = .None,
+    pub max_depth: Option<u32> = .None,
+}
+
+pub fn Locator.css(selector: str) -> Locator {
+    Locator {
+        locator_type: .Css,
+        value: thirtyfour.protocol.val_str(selector),
+    }
+}
+
+pub fn Locator.xpath(expression: str) -> Locator {
+    Locator {
+        locator_type: .XPath,
+        value: thirtyfour.protocol.val_str(expression),
+    }
+}
+
+pub fn Locator.inner_text(text: str) -> Locator {
+    Locator {
+        locator_type: .InnerText,
+        value: thirtyfour.protocol.val_str(text),
+    }
+}
+
+pub fn Locator.accessibility(role: Option<str>, name: Option<str>) -> Locator {
+    let b = std.json.object()
+    if role is .Some(r) {
+        b.push("role", thirtyfour.protocol.val_str(r))
+    }
+    if name is .Some(n) {
+        b.push("name", thirtyfour.protocol.val_str(n))
+    }
+    Locator {
+        locator_type: .Accessibility,
+        value: b.finish(),
+    }
+}
+
+pub fn Locator.context(context: BrowsingContextId) -> Locator {
+    let b = std.json.object()
+    b.push("context", context.to_json())
+    Locator {
+        locator_type: .Context,
+        value: b.finish(),
+    }
+}
+
+pub fn Locator.to_json(l: Locator) -> std.json.Value {
+    let b = std.json.object()
+    b.push("type", l.locator_type.to_json())
+    b.push("value", l.value)
+    if l.ignore_case is .Some(v) {
+        b.push("ignoreCase", thirtyfour.protocol.val_bool(v))
+    }
+    if l.match_type is .Some(v) {
+        b.push("matchType", v.to_json())
+    }
+    if l.max_depth is .Some(v) {
+        b.push("maxDepth", thirtyfour.protocol.val_u64(v.to_u64()))
+    }
+    b.finish()
+}
+
+/// Print margins in centimeters (`browsingContext.PrintMarginParameters`).
+@derive(Copy, std.Eq)
+pub struct PrintMargin {
+    pub bottom: Option<f64> = .None,
+    pub left: Option<f64> = .None,
+    pub right: Option<f64> = .None,
+    pub top: Option<f64> = .None,
+}
+
+pub fn PrintMargin.to_json(m: PrintMargin) -> std.json.Value {
+    let b = std.json.object()
+    if m.bottom is .Some(v) {
+        b.push("bottom", thirtyfour.protocol.val_f64(v))
+    }
+    if m.left is .Some(v) {
+        b.push("left", thirtyfour.protocol.val_f64(v))
+    }
+    if m.right is .Some(v) {
+        b.push("right", thirtyfour.protocol.val_f64(v))
+    }
+    if m.top is .Some(v) {
+        b.push("top", thirtyfour.protocol.val_f64(v))
+    }
+    b.finish()
+}
+
+/// Page size in centimeters (`browsingContext.PrintPageParameters`).
+@derive(Copy, std.Eq)
+pub struct PrintPage {
+    pub height: Option<f64> = .None,
+    pub width: Option<f64> = .None,
+}
+
+pub fn PrintPage.to_json(p: PrintPage) -> std.json.Value {
+    let b = std.json.object()
+    if p.height is .Some(v) {
+        b.push("height", thirtyfour.protocol.val_f64(v))
+    }
+    if p.width is .Some(v) {
+        b.push("width", thirtyfour.protocol.val_f64(v))
+    }
+    b.finish()
+}

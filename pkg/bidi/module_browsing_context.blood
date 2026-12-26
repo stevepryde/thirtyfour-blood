@@ -1,0 +1,539 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// browsingContext.* commands (all 13 W3C BiDi commands)
+// ---------------------------------------------------------------------------
+
+/// `browsingContext.getTree` command.
+@derive(std.Eq)
+pub struct BrowsingContextGetTree {
+    pub max_depth: Option<u32> = .None,
+    pub root: Option<BrowsingContextId> = .None,
+}
+
+pub fn BrowsingContextGetTree.method() -> str {
+    "browsingContext.getTree"
+}
+
+pub fn BrowsingContextGetTree.to_json(c: BrowsingContextGetTree) -> std.json.Value {
+    let b = std.json.object()
+    if c.max_depth is .Some(v) {
+        b.push("maxDepth", thirtyfour.protocol.val_u64(v.to_u64()))
+    }
+    if c.root is .Some(r) {
+        b.push("root", r.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `browsingContext.getTree`.
+@derive(std.Eq)
+pub struct GetTreeResult {
+    pub contexts: Vec<BrowsingContextInfo>,
+}
+
+pub fn GetTreeResult.from_json(v: std.json.Value) -> GetTreeResult fails { Error } {
+    let ctx: str = "browsingContext.getTree"
+    req_obj(v, ctx)?
+    let raw_list: Vec<std.json.Value> = req_val_list(v, "contexts", ctx)?
+    let out: Vec<BrowsingContextInfo> = Vec.with_capacity(raw_list.len())
+    for item in raw_list {
+        out.push(BrowsingContextInfo.from_json(item)?)
+    }
+    GetTreeResult { contexts: move out }
+}
+
+pub fn BrowsingContextGetTree.send(
+    c: BrowsingContextGetTree,
+) -> GetTreeResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextGetTree.method(), c.to_json())?
+    GetTreeResult.from_json(raw)?
+}
+
+/// `browsingContext.navigate` command.
+@derive(std.Eq)
+pub struct BrowsingContextNavigate {
+    pub context: BrowsingContextId,
+    pub url: str,
+    pub wait: Option<ReadinessState> = .None,
+}
+
+pub fn BrowsingContextNavigate.method() -> str {
+    "browsingContext.navigate"
+}
+
+pub fn BrowsingContextNavigate.to_json(c: BrowsingContextNavigate) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    b.push("url", thirtyfour.protocol.val_str(c.url))
+    if c.wait is .Some(w) {
+        b.push("wait", w.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `browsingContext.navigate` and `browsingContext.reload`.
+@derive(std.Eq, std.Show)
+pub struct NavigateResult {
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+}
+
+pub fn NavigateResult.from_json(v: std.json.Value) -> NavigateResult fails { Error } {
+    let ctx: str = "browsingContext.navigate"
+    req_obj(v, ctx)?
+    let nav: Option<NavigationId> = match opt_str(v, "navigation", ctx)? {
+        .Some(s) => .Some(NavigationId.new(s)),
+        .None => .None,
+    }
+    NavigateResult {
+        navigation: move nav,
+        url: req_str(v, "url", ctx)?,
+    }
+}
+
+pub fn BrowsingContextNavigate.send(
+    c: BrowsingContextNavigate,
+) -> NavigateResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextNavigate.method(), c.to_json())?
+    NavigateResult.from_json(raw)?
+}
+
+/// `browsingContext.reload` command.
+@derive(std.Eq)
+pub struct BrowsingContextReload {
+    pub context: BrowsingContextId,
+    pub ignore_cache: Option<bool> = .None,
+    pub wait: Option<ReadinessState> = .None,
+}
+
+pub fn BrowsingContextReload.method() -> str {
+    "browsingContext.reload"
+}
+
+pub fn BrowsingContextReload.to_json(c: BrowsingContextReload) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    if c.ignore_cache is .Some(v) {
+        b.push("ignoreCache", thirtyfour.protocol.val_bool(v))
+    }
+    if c.wait is .Some(w) {
+        b.push("wait", w.to_json())
+    }
+    b.finish()
+}
+
+pub fn BrowsingContextReload.send(
+    c: BrowsingContextReload,
+) -> NavigateResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextReload.method(), c.to_json())?
+    NavigateResult.from_json(raw)?
+}
+
+/// `browsingContext.create` command.
+@derive(std.Eq)
+pub struct BrowsingContextCreate {
+    pub create_type: CreateType,
+    pub reference_context: Option<BrowsingContextId> = .None,
+    pub background: Option<bool> = .None,
+    pub user_context: Option<UserContextId> = .None,
+}
+
+pub fn BrowsingContextCreate.method() -> str {
+    "browsingContext.create"
+}
+
+pub fn BrowsingContextCreate.to_json(c: BrowsingContextCreate) -> std.json.Value {
+    let b = std.json.object()
+    b.push("type", c.create_type.to_json())
+    if c.reference_context is .Some(rc) {
+        b.push("referenceContext", rc.to_json())
+    }
+    if c.background is .Some(bg) {
+        b.push("background", thirtyfour.protocol.val_bool(bg))
+    }
+    if c.user_context is .Some(uc) {
+        b.push("userContext", uc.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `browsingContext.create`.
+@derive(std.Eq, std.Show)
+pub struct CreateResult {
+    pub context: BrowsingContextId,
+}
+
+pub fn CreateResult.from_json(v: std.json.Value) -> CreateResult fails { Error } {
+    let ctx: str = "browsingContext.create"
+    req_obj(v, ctx)?
+    CreateResult {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+    }
+}
+
+pub fn BrowsingContextCreate.send(
+    c: BrowsingContextCreate,
+) -> CreateResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextCreate.method(), c.to_json())?
+    CreateResult.from_json(raw)?
+}
+
+/// `browsingContext.close` command.
+@derive(std.Eq)
+pub struct BrowsingContextClose {
+    pub context: BrowsingContextId,
+    pub prompt_unload: Option<bool> = .None,
+}
+
+pub fn BrowsingContextClose.method() -> str {
+    "browsingContext.close"
+}
+
+pub fn BrowsingContextClose.to_json(c: BrowsingContextClose) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    if c.prompt_unload is .Some(v) {
+        b.push("promptUnload", thirtyfour.protocol.val_bool(v))
+    }
+    b.finish()
+}
+
+pub fn BrowsingContextClose.send(
+    c: BrowsingContextClose,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextClose.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `browsingContext.activate` command.
+@derive(std.Eq)
+pub struct BrowsingContextActivate {
+    pub context: BrowsingContextId,
+}
+
+pub fn BrowsingContextActivate.method() -> str {
+    "browsingContext.activate"
+}
+
+pub fn BrowsingContextActivate.to_json(c: BrowsingContextActivate) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    b.finish()
+}
+
+pub fn BrowsingContextActivate.send(
+    c: BrowsingContextActivate,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextActivate.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `browsingContext.captureScreenshot` command.
+@derive(std.Eq)
+pub struct BrowsingContextCaptureScreenshot {
+    pub context: BrowsingContextId,
+    pub origin: Option<ScreenshotOrigin> = .None,
+    pub format: Option<ImageFormat> = .None,
+}
+
+pub fn BrowsingContextCaptureScreenshot.method() -> str {
+    "browsingContext.captureScreenshot"
+}
+
+pub fn BrowsingContextCaptureScreenshot.to_json(
+    c: BrowsingContextCaptureScreenshot,
+) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    if c.origin is .Some(o) {
+        b.push("origin", o.to_json())
+    }
+    if c.format is .Some(f) {
+        b.push("format", f.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `browsingContext.captureScreenshot`.
+@derive(std.Eq, std.Show)
+pub struct CaptureScreenshotResult {
+    pub data: str,
+}
+
+pub fn CaptureScreenshotResult.from_json(
+    v: std.json.Value,
+) -> CaptureScreenshotResult fails { Error } {
+    let ctx: str = "browsingContext.captureScreenshot"
+    req_obj(v, ctx)?
+    CaptureScreenshotResult {
+        data: req_str(v, "data", ctx)?,
+    }
+}
+
+pub fn BrowsingContextCaptureScreenshot.send(
+    c: BrowsingContextCaptureScreenshot,
+) -> CaptureScreenshotResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        BrowsingContextCaptureScreenshot.method(),
+        c.to_json(),
+    )?
+    CaptureScreenshotResult.from_json(raw)?
+}
+
+/// `browsingContext.setViewport` command.
+@derive(std.Eq)
+pub struct BrowsingContextSetViewport {
+    pub context: BrowsingContextId,
+    pub viewport: Option<Viewport> = .None,
+    pub device_pixel_ratio: Option<f64> = .None,
+}
+
+pub fn BrowsingContextSetViewport.method() -> str {
+    "browsingContext.setViewport"
+}
+
+pub fn BrowsingContextSetViewport.to_json(c: BrowsingContextSetViewport) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    if c.viewport is .Some(vp) {
+        b.push("viewport", vp.to_json())
+    }
+    if c.device_pixel_ratio is .Some(dpr) {
+        b.push("devicePixelRatio", thirtyfour.protocol.val_f64(dpr))
+    }
+    b.finish()
+}
+
+pub fn BrowsingContextSetViewport.send(
+    c: BrowsingContextSetViewport,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextSetViewport.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `browsingContext.traverseHistory` command.
+@derive(std.Eq)
+pub struct BrowsingContextTraverseHistory {
+    pub context: BrowsingContextId,
+    pub delta: i32,
+}
+
+pub fn BrowsingContextTraverseHistory.method() -> str {
+    "browsingContext.traverseHistory"
+}
+
+pub fn BrowsingContextTraverseHistory.to_json(c: BrowsingContextTraverseHistory) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    b.push("delta", thirtyfour.protocol.val_i64(c.delta.to_i64()))
+    b.finish()
+}
+
+pub fn BrowsingContextTraverseHistory.send(
+    c: BrowsingContextTraverseHistory,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        BrowsingContextTraverseHistory.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `browsingContext.handleUserPrompt` command.
+@derive(std.Eq)
+pub struct BrowsingContextHandleUserPrompt {
+    pub context: BrowsingContextId,
+    pub accept: Option<bool> = .None,
+    pub user_text: Option<str> = .None,
+}
+
+pub fn BrowsingContextHandleUserPrompt.method() -> str {
+    "browsingContext.handleUserPrompt"
+}
+
+pub fn BrowsingContextHandleUserPrompt.to_json(
+    c: BrowsingContextHandleUserPrompt,
+) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    if c.accept is .Some(a) {
+        b.push("accept", thirtyfour.protocol.val_bool(a))
+    }
+    if c.user_text is .Some(t) {
+        b.push("userText", thirtyfour.protocol.val_str(t))
+    }
+    b.finish()
+}
+
+pub fn BrowsingContextHandleUserPrompt.send(
+    c: BrowsingContextHandleUserPrompt,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        BrowsingContextHandleUserPrompt.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `browsingContext.locateNodes` command.
+@derive(std.Eq)
+pub struct BrowsingContextLocateNodes {
+    pub context: BrowsingContextId,
+    pub locator: Locator,
+    pub max_node_count: Option<u32> = .None,
+    pub serialization_options: Option<std.json.Value> = .None,
+    pub start_nodes: Option<Vec<std.json.Value>> = .None,
+}
+
+pub fn BrowsingContextLocateNodes.method() -> str {
+    "browsingContext.locateNodes"
+}
+
+pub fn BrowsingContextLocateNodes.to_json(c: BrowsingContextLocateNodes) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    b.push("locator", c.locator.to_json())
+    if c.max_node_count is .Some(n) {
+        b.push("maxNodeCount", thirtyfour.protocol.val_u64(n.to_u64()))
+    }
+    if c.serialization_options is .Some(opts) {
+        b.push("serializationOptions", opts)
+    }
+    if c.start_nodes is .Some(nodes) {
+        b.push("startNodes", thirtyfour.protocol.val_list(nodes.clone()))
+    }
+    b.finish()
+}
+
+/// Response for `browsingContext.locateNodes`.
+@derive(std.Eq)
+pub struct LocateNodesResult {
+    pub nodes: Vec<std.json.Value>,
+}
+
+pub fn LocateNodesResult.from_json(v: std.json.Value) -> LocateNodesResult fails { Error } {
+    let ctx: str = "browsingContext.locateNodes"
+    req_obj(v, ctx)?
+    LocateNodesResult {
+        nodes: req_val_list(v, "nodes", ctx)?,
+    }
+}
+
+pub fn BrowsingContextLocateNodes.send(
+    c: BrowsingContextLocateNodes,
+) -> LocateNodesResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        BrowsingContextLocateNodes.method(),
+        c.to_json(),
+    )?
+    LocateNodesResult.from_json(raw)?
+}
+
+/// `browsingContext.print` command.
+@derive(std.Eq)
+pub struct BrowsingContextPrint {
+    pub context: BrowsingContextId,
+    pub background: Option<bool> = .None,
+    pub margin: Option<PrintMargin> = .None,
+    pub orientation: Option<PrintOrientation> = .None,
+    pub page: Option<PrintPage> = .None,
+    pub page_ranges: Option<Vec<std.json.Value>> = .None,
+    pub scale: Option<f64> = .None,
+    pub shrink_to_fit: Option<bool> = .None,
+}
+
+pub fn BrowsingContextPrint.method() -> str {
+    "browsingContext.print"
+}
+
+pub fn BrowsingContextPrint.to_json(c: BrowsingContextPrint) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    if c.background is .Some(v) {
+        b.push("background", thirtyfour.protocol.val_bool(v))
+    }
+    if c.margin is .Some(m) {
+        b.push("margin", m.to_json())
+    }
+    if c.orientation is .Some(o) {
+        b.push("orientation", o.to_json())
+    }
+    if c.page is .Some(p) {
+        b.push("page", p.to_json())
+    }
+    if c.page_ranges is .Some(pr) {
+        b.push("pageRanges", thirtyfour.protocol.val_list(pr.clone()))
+    }
+    if c.scale is .Some(s) {
+        b.push("scale", thirtyfour.protocol.val_f64(s))
+    }
+    if c.shrink_to_fit is .Some(v) {
+        b.push("shrinkToFit", thirtyfour.protocol.val_bool(v))
+    }
+    b.finish()
+}
+
+/// Response for `browsingContext.print`.
+@derive(std.Eq, std.Show)
+pub struct PrintResult {
+    pub data: str,
+}
+
+pub fn PrintResult.from_json(v: std.json.Value) -> PrintResult fails { Error } {
+    let ctx: str = "browsingContext.print"
+    req_obj(v, ctx)?
+    PrintResult {
+        data: req_str(v, "data", ctx)?,
+    }
+}
+
+pub fn BrowsingContextPrint.send(
+    c: BrowsingContextPrint,
+) -> PrintResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowsingContextPrint.method(), c.to_json())?
+    PrintResult.from_json(raw)?
+}
+
+/// `browsingContext.setBypassCSP` command.
+///
+/// The W3C BiDi wire shape only accepts `"bypass": true` (enable bypass) or
+/// `"bypass": null` (clear override). `Some(true)` serializes as `true`;
+/// `Some(false)` and `None` both serialize as explicit JSON `null`.
+@derive(std.Eq)
+pub struct BrowsingContextSetBypassCsp {
+    pub bypass: Option<bool> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn BrowsingContextSetBypassCsp.method() -> str {
+    "browsingContext.setBypassCSP"
+}
+
+pub fn BrowsingContextSetBypassCsp.to_json(c: BrowsingContextSetBypassCsp) -> std.json.Value {
+    let b = std.json.object()
+    if c.bypass == .Some(true) {
+        b.push("bypass", thirtyfour.protocol.val_bool(true))
+    } else {
+        b.push("bypass", thirtyfour.protocol.val_null())
+    }
+    if c.contexts is .Some(ctxs) {
+        b.push("contexts", contexts_to_json(ctxs))
+    }
+    if c.user_contexts is .Some(ucs) {
+        b.push("userContexts", user_contexts_to_json(ucs))
+    }
+    b.finish()
+}
+
+pub fn BrowsingContextSetBypassCsp.send(
+    c: BrowsingContextSetBypassCsp,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        BrowsingContextSetBypassCsp.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}

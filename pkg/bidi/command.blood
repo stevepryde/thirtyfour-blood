@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+/// Marker type for BiDi commands whose response body is `{}`.
+@derive(Copy, std.Eq, std.Show)
+pub struct Empty {}
+
+pub fn Empty.new() -> Empty {
+    Empty {}
+}
+
+pub fn Empty.to_json(_e: Empty) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn Empty.from_json(v: std.json.Value) -> Empty fails { Error } {
+    if !v.is_object() {
+        fail bidi_decode_err("Empty", "expected empty JSON object {}")
+    }
+    if v.len() != 0u64 {
+        fail bidi_decode_err("Empty", "expected empty JSON object {}, got ${v.len()} fields")
+    }
+    Empty {}
+}
+
+/// A raw W3C BiDi event delivered over a WebSocket `Session`.
+@derive(std.Eq)
+pub struct RawEvent {
+    /// Wire name of the event (e.g. `"browsingContext.load"`).
+    pub method: str,
+    /// Event `params` as raw JSON.
+    pub params: std.json.Value,
+}
+
+/// Coerce `Value.Null` to an empty JSON object `{}` (`ARCH-4`).
+/// The W3C BiDi spec requires command `params` to be a JSON object.
+pub fn coerce_params_object(move params: std.json.Value) -> std.json.Value {
+    if params.is_null() {
+        thirtyfour.protocol.obj_empty()
+    } else {
+        move params
+    }
+}
+
+/// Effectful BiDi transport service so typed module commands can run over
+/// live WebSocket `Session`s or deterministic mock layers.
+pub service Transport {
+    fn send_raw(method: str, params: std.json.Value) -> std.json.Value fails { Error };
+}

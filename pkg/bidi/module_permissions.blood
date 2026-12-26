@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// permissions.* — PermissionState, permissions.setPermission
+// ---------------------------------------------------------------------------
+
+/// Target state for `permissions.setPermission` (`permissions.PermissionState`).
+@derive(std.Eq)
+pub enum PermissionState {
+    Granted,
+    Denied,
+    Prompt,
+    Unknown(str),
+}
+
+pub fn PermissionState.as_str(p: PermissionState) -> str {
+    match p {
+        .Granted => "granted",
+        .Denied => "denied",
+        .Prompt => "prompt",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn PermissionState.from_str(s: str) -> PermissionState {
+    match s {
+        "granted" => .Granted,
+        "denied" => .Denied,
+        "prompt" => .Prompt,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn PermissionState.to_json(p: PermissionState) -> std.json.Value {
+    thirtyfour.protocol.val_str(p.as_str())
+}
+
+pub fn PermissionState.from_json(v: std.json.Value) -> PermissionState fails { Error } {
+    match v.as_str() {
+        .Some(s) => PermissionState.from_str(s),
+        .None => fail bidi_decode_err("PermissionState", "expected JSON string"),
+    }
+}
+
+/// `permissions.setPermission` command.
+@derive(std.Eq)
+pub struct PermissionsSetPermission {
+    pub descriptor: std.json.Value,
+    pub state: PermissionState,
+    pub origin: str,
+    pub user_context: Option<UserContextId> = .None,
+}
+
+pub fn PermissionsSetPermission.method() -> str {
+    "permissions.setPermission"
+}
+
+pub fn PermissionsSetPermission.to_json(c: PermissionsSetPermission) -> std.json.Value {
+    let b = std.json.object()
+    b.push("descriptor", c.descriptor)
+    b.push("state", c.state.to_json())
+    b.push("origin", thirtyfour.protocol.val_str(c.origin))
+    if c.user_context is .Some(uc) {
+        b.push("userContext", uc.to_json())
+    }
+    b.finish()
+}
+
+pub fn PermissionsSetPermission.send(
+    c: PermissionsSetPermission,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        PermissionsSetPermission.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}

@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// browser.* — close, user contexts, client windows, download behavior
+// ---------------------------------------------------------------------------
+
+/// OS-level browser window state (`browser.ClientWindowInfo.state`).
+@derive(std.Eq)
+pub enum ClientWindowState {
+    Fullscreen,
+    Maximized,
+    Minimized,
+    Normal,
+    Unknown(str),
+}
+
+pub fn ClientWindowState.as_str(s: ClientWindowState) -> str {
+    match s {
+        .Fullscreen => "fullscreen",
+        .Maximized => "maximized",
+        .Minimized => "minimized",
+        .Normal => "normal",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ClientWindowState.from_str(s: str) -> ClientWindowState {
+    match s {
+        "fullscreen" => .Fullscreen,
+        "maximized" => .Maximized,
+        "minimized" => .Minimized,
+        "normal" => .Normal,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ClientWindowState.to_json(s: ClientWindowState) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+pub fn ClientWindowState.from_json(v: std.json.Value) -> ClientWindowState fails { Error } {
+    match v.as_str() {
+        .Some(s) => ClientWindowState.from_str(s),
+        .None => fail bidi_decode_err("ClientWindowState", "expected JSON string"),
+    }
+}
+
+/// Download behavior union (`browser.DownloadBehavior`).
+@derive(std.Eq)
+pub enum DownloadBehavior {
+    Allowed { destination_folder: str },
+    Denied,
+}
+
+pub fn DownloadBehavior.to_json(d: DownloadBehavior) -> std.json.Value {
+    let b = std.json.object()
+    match d {
+        .Allowed { destination_folder } => {
+            b.push("type", thirtyfour.protocol.val_str("allowed"))
+            b.push("destinationFolder", thirtyfour.protocol.val_str(destination_folder))
+        },
+        .Denied => {
+            b.push("type", thirtyfour.protocol.val_str("denied"))
+        },
+    }
+    b.finish()
+}
+
+/// One user context (`browser.UserContextInfo`).
+@derive(std.Eq, std.Show)
+pub struct UserContextInfo {
+    pub user_context: UserContextId,
+}
+
+pub fn UserContextInfo.from_json(v: std.json.Value) -> UserContextInfo fails { Error } {
+    let ctx: str = "browser.UserContextInfo"
+    req_obj(v, ctx)?
+    UserContextInfo {
+        user_context: UserContextId.new(req_str(v, "userContext", ctx)?),
+    }
+}
+
+/// Properties of an OS-level browser window (`browser.ClientWindowInfo`).
+@derive(std.Eq)
+pub struct ClientWindowInfo {
+    pub active: bool,
+    pub client_window: ClientWindowId,
+    pub height: u32,
+    pub width: u32,
+    pub x: i32,
+    pub y: i32,
+    pub state: ClientWindowState,
+}
+
+pub fn ClientWindowInfo.from_json(v: std.json.Value) -> ClientWindowInfo fails { Error } {
+    let ctx: str = "browser.ClientWindowInfo"
+    req_obj(v, ctx)?
+    ClientWindowInfo {
+        active: req_bool(v, "active", ctx)?,
+        client_window: ClientWindowId.new(req_str(v, "clientWindow", ctx)?),
+        height: req_u32(v, "height", ctx)?,
+        width: req_u32(v, "width", ctx)?,
+        x: req_i32(v, "x", ctx)?,
+        y: req_i32(v, "y", ctx)?,
+        state: ClientWindowState.from_str(req_str(v, "state", ctx)?),
+    }
+}
+
+/// `browser.close` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct BrowserClose {}
+
+pub fn BrowserClose.method() -> str {
+    "browser.close"
+}
+
+pub fn BrowserClose.to_json(_c: BrowserClose) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn BrowserClose.send(c: BrowserClose) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserClose.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `browser.createUserContext` command.
+@derive(std.Eq)
+pub struct BrowserCreateUserContext {
+    pub accept_insecure_certs: Option<bool> = .None,
+    pub proxy: Option<std.json.Value> = .None,
+    pub unhandled_prompt_behavior: Option<std.json.Value> = .None,
+}
+
+pub fn BrowserCreateUserContext.method() -> str {
+    "browser.createUserContext"
+}
+
+pub fn BrowserCreateUserContext.to_json(c: BrowserCreateUserContext) -> std.json.Value {
+    let b = std.json.object()
+    if c.accept_insecure_certs is .Some(v) {
+        b.push("acceptInsecureCerts", thirtyfour.protocol.val_bool(v))
+    }
+    if c.proxy is .Some(v) {
+        b.push("proxy", v)
+    }
+    if c.unhandled_prompt_behavior is .Some(v) {
+        b.push("unhandledPromptBehavior", v)
+    }
+    b.finish()
+}
+
+pub fn BrowserCreateUserContext.send(
+    c: BrowserCreateUserContext,
+) -> UserContextInfo needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserCreateUserContext.method(), c.to_json())?
+    UserContextInfo.from_json(raw)?
+}
+
+/// `browser.getUserContexts` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct BrowserGetUserContexts {}
+
+pub fn BrowserGetUserContexts.method() -> str {
+    "browser.getUserContexts"
+}
+
+pub fn BrowserGetUserContexts.to_json(_c: BrowserGetUserContexts) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `browser.getUserContexts`.
+@derive(std.Eq)
+pub struct GetUserContextsResult {
+    pub user_contexts: Vec<UserContextInfo>,
+}
+
+pub fn GetUserContextsResult.from_json(v: std.json.Value) -> GetUserContextsResult fails { Error } {
+    let ctx: str = "browser.getUserContexts"
+    req_obj(v, ctx)?
+    let raw_list: Vec<std.json.Value> = req_val_list(v, "userContexts", ctx)?
+    let out: Vec<UserContextInfo> = Vec.with_capacity(raw_list.len())
+    for item in raw_list {
+        out.push(UserContextInfo.from_json(item)?)
+    }
+    GetUserContextsResult { user_contexts: move out }
+}
+
+pub fn BrowserGetUserContexts.send(
+    c: BrowserGetUserContexts,
+) -> GetUserContextsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserGetUserContexts.method(), c.to_json())?
+    GetUserContextsResult.from_json(raw)?
+}
+
+/// `browser.removeUserContext` command.
+@derive(std.Eq)
+pub struct BrowserRemoveUserContext {
+    pub user_context: UserContextId,
+}
+
+pub fn BrowserRemoveUserContext.method() -> str {
+    "browser.removeUserContext"
+}
+
+pub fn BrowserRemoveUserContext.to_json(c: BrowserRemoveUserContext) -> std.json.Value {
+    let b = std.json.object()
+    b.push("userContext", c.user_context.to_json())
+    b.finish()
+}
+
+pub fn BrowserRemoveUserContext.send(
+    c: BrowserRemoveUserContext,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserRemoveUserContext.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `browser.getClientWindows` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct BrowserGetClientWindows {}
+
+pub fn BrowserGetClientWindows.method() -> str {
+    "browser.getClientWindows"
+}
+
+pub fn BrowserGetClientWindows.to_json(_c: BrowserGetClientWindows) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `browser.getClientWindows`.
+@derive(std.Eq)
+pub struct GetClientWindowsResult {
+    pub client_windows: Vec<ClientWindowInfo>,
+}
+
+pub fn GetClientWindowsResult.from_json(
+    v: std.json.Value,
+) -> GetClientWindowsResult fails { Error } {
+    let ctx: str = "browser.getClientWindows"
+    req_obj(v, ctx)?
+    let raw_list: Vec<std.json.Value> = req_val_list(v, "clientWindows", ctx)?
+    let out: Vec<ClientWindowInfo> = Vec.with_capacity(raw_list.len())
+    for item in raw_list {
+        out.push(ClientWindowInfo.from_json(item)?)
+    }
+    GetClientWindowsResult { client_windows: move out }
+}
+
+pub fn BrowserGetClientWindows.send(
+    c: BrowserGetClientWindows,
+) -> GetClientWindowsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserGetClientWindows.method(), c.to_json())?
+    GetClientWindowsResult.from_json(raw)?
+}
+
+/// `browser.setClientWindowState` command.
+@derive(std.Eq)
+pub struct BrowserSetClientWindowState {
+    pub client_window: ClientWindowId,
+    pub state: ClientWindowState,
+    pub width: Option<u32> = .None,
+    pub height: Option<u32> = .None,
+    pub x: Option<i32> = .None,
+    pub y: Option<i32> = .None,
+}
+
+pub fn BrowserSetClientWindowState.method() -> str {
+    "browser.setClientWindowState"
+}
+
+pub fn BrowserSetClientWindowState.to_json(c: BrowserSetClientWindowState) -> std.json.Value {
+    let b = std.json.object()
+    b.push("clientWindow", c.client_window.to_json())
+    b.push("state", c.state.to_json())
+    if c.width is .Some(v) {
+        b.push("width", thirtyfour.protocol.val_u64(v.to_u64()))
+    }
+    if c.height is .Some(v) {
+        b.push("height", thirtyfour.protocol.val_u64(v.to_u64()))
+    }
+    if c.x is .Some(v) {
+        b.push("x", thirtyfour.protocol.val_i64(v.to_i64()))
+    }
+    if c.y is .Some(v) {
+        b.push("y", thirtyfour.protocol.val_i64(v.to_i64()))
+    }
+    b.finish()
+}
+
+pub fn BrowserSetClientWindowState.send(
+    c: BrowserSetClientWindowState,
+) -> ClientWindowInfo needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        BrowserSetClientWindowState.method(),
+        c.to_json(),
+    )?
+    ClientWindowInfo.from_json(raw)?
+}
+
+/// `browser.setDownloadBehavior` command.
+///
+/// Always emits `"downloadBehavior"` — serializing explicit JSON `null` when `.None`
+/// so the browser clears any previously configured override.
+@derive(std.Eq)
+pub struct BrowserSetDownloadBehavior {
+    pub download_behavior: Option<DownloadBehavior> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn BrowserSetDownloadBehavior.method() -> str {
+    "browser.setDownloadBehavior"
+}
+
+pub fn BrowserSetDownloadBehavior.to_json(c: BrowserSetDownloadBehavior) -> std.json.Value {
+    let b = std.json.object()
+    match c.download_behavior {
+        .Some(db) => b.push("downloadBehavior", db.to_json()),
+        .None => b.push("downloadBehavior", thirtyfour.protocol.val_null()),
+    }
+    if c.user_contexts is .Some(ucs) {
+        b.push("userContexts", user_contexts_to_json(ucs))
+    }
+    b.finish()
+}
+
+pub fn BrowserSetDownloadBehavior.send(
+    c: BrowserSetDownloadBehavior,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        BrowserSetDownloadBehavior.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}

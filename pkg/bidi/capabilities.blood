@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+priv fn bidi_ws_not_found(detail: str) -> thirtyfour.protocol.WebDriverError {
+    thirtyfour.protocol.WebDriverError.NotFound {
+        item: "BiDi WebSocket URL",
+        detail: detail.clone(),
+    }
+}
+
+/// Resolve the W3C WebDriver BiDi WebSocket URL from session capabilities.
+///
+/// Reads `caps["webSocketUrl"]` and validates it with `http.ws_parse_url`;
+/// fails with `WebDriverError.NotFound` if missing, non-string, or invalid.
+pub fn resolve_bidi_ws_url(
+    caps: thirtyfour.protocol.Capabilities,
+) -> str fails { thirtyfour.protocol.WebDriverError } {
+    if caps.get("webSocketUrl") is .Some(v) {
+        if v.as_str() is .Some(url) {
+            let valid: bool = try {
+                let parsed = http.ws_parse_url(url)?
+                parsed.port != 0u16
+            } catch {
+                err => {
+                    let _ = err
+                    false
+                },
+            }
+            if valid {
+                return move url
+            }
+            fail bidi_ws_not_found(
+                "session capability `webSocketUrl` must be a valid ws:// or wss:// URL",
+            )
+        }
+        fail bidi_ws_not_found(
+            "session capability `webSocketUrl` was not a string — did you enable BiDi and use a BiDi-capable driver?",
+        )
+    }
+    fail bidi_ws_not_found(
+        "session capabilities did not include a `webSocketUrl` string — call `caps.enable_bidi()` (or set `webSocketUrl: true`) before opening the session",
+    )
+}

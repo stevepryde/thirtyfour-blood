@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+test "session.* and browser.* literal wire JSON and explicit null clearing" {
+    // session.subscribe omits empty scopes; includes them when present
+    let evs: Vec<str> = Vec.new<str>()
+    evs.push("browsingContext.load")
+    let sub_min = SessionSubscribe { events: move evs }
+    assert sub_min.to_json() == std.json.Value.parse(r#"{"events":["browsingContext.load"]}"#)?
+
+    let evs2: Vec<str> = Vec.new<str>()
+    evs2.push("log.entryAdded")
+    let ctxs: Vec<BrowsingContextId> = Vec.new<BrowsingContextId>()
+    ctxs.push(BrowsingContextId.new("c1"))
+    let sub_ctx = SessionSubscribe { events: move evs2, contexts: move ctxs }
+    assert sub_ctx.to_json() == std.json.Value.parse(
+        r#"{"events":["log.entryAdded"],"contexts":["c1"]}"#,
+    )?
+    let evs3: Vec<str> = Vec.new<str>()
+    evs3.push("log.entryAdded")
+    let ucs: Vec<UserContextId> = Vec.new<UserContextId>()
+    ucs.push(UserContextId.new("u1"))
+    let sub_uc = SessionSubscribe { events: move evs3, user_contexts: move ucs }
+    assert sub_uc.to_json() == std.json.Value.parse(
+        r#"{"events":["log.entryAdded"],"userContexts":["u1"]}"#,
+    )?
+    let sub_res = SubscribeResult.from_json(std.json.Value.parse(r#"{"subscription":"s-1"}"#)?)?
+    assert sub_res.subscription == .Some("s-1")
+
+    let subs: Vec<str> = Vec.new<str>()
+    subs.push("s-1")
+    let unsub = SessionUnsubscribe { subscriptions: move subs }
+    assert unsub.to_json() == std.json.Value.parse(r#"{"subscriptions":["s-1"]}"#)?
+    assert (SessionEnd {}).to_json() == thirtyfour.protocol.obj_empty()
+
+    // browser.*
+    assert (BrowserClose {}).to_json() == thirtyfour.protocol.obj_empty()
+    let cuc = BrowserCreateUserContext { accept_insecure_certs: .Some(true) }
+    assert cuc.to_json() == std.json.Value.parse(r#"{"acceptInsecureCerts":true}"#)?
+    let uci = UserContextInfo.from_json(std.json.Value.parse(r#"{"userContext":"uc-42"}"#)?)?
+    assert uci.user_context == UserContextId.new("uc-42")
+    let guc = GetUserContextsResult.from_json(
+        std.json.Value.parse(r#"{"userContexts":[{"userContext":"default"}]}"#)?,
+    )?
+    assert guc.user_contexts.len() == 1u64
+    let ruc = BrowserRemoveUserContext { user_context: UserContextId.new("uc-42") }
+    assert ruc.to_json() == std.json.Value.parse(r#"{"userContext":"uc-42"}"#)?
+
+    let cw_raw = std.json.Value.parse(
+        r#"{"clientWindows":[{"active":true,"clientWindow":"w1","height":800,"width":1200,"x":-10,"y":20,"state":"normal"}]}"#,
+    )?
+    let cw_res = GetClientWindowsResult.from_json(cw_raw)?
+    assert cw_res.client_windows.len() == 1u64
+    assert cw_res.client_windows[0u64].x == -10i32
+    assert cw_res.client_windows[0u64].state == .Normal
+
+    let scws = BrowserSetClientWindowState {
+        client_window: ClientWindowId.new("w1"),
+        state: .Normal,
+        width: .Some(1024u32),
+        height: .Some(768u32),
+        x: .Some(-5i32),
+        y: .Some(0i32),
+    }
+    assert scws.to_json() == std.json.Value.parse(
+        r#"{"clientWindow":"w1","state":"normal","width":1024,"height":768,"x":-5,"y":0}"#,
+    )?
+
+    // browser.setDownloadBehavior: Allowed, Denied, and EXPLICIT null when None!
+    let dl_allow = BrowserSetDownloadBehavior {
+        download_behavior: .Some(.Allowed { destination_folder: "/tmp/dl" }),
+    }
+    assert dl_allow.to_json() == std.json.Value.parse(
+        r#"{"downloadBehavior":{"type":"allowed","destinationFolder":"/tmp/dl"}}"#,
+    )?
+    let dl_deny = BrowserSetDownloadBehavior { download_behavior: .Some(.Denied) }
+    assert dl_deny.to_json() == std.json.Value.parse(
+        r#"{"downloadBehavior":{"type":"denied"}}"#,
+    )?
+    let dl_clear = BrowserSetDownloadBehavior { download_behavior: .None }
+    assert dl_clear.to_json() == std.json.Value.parse(r#"{"downloadBehavior":null}"#)?
+}
+
+test "browsingContext.* all 13 commands, SetBypassCsp null semantics, and BrowsingContextInfo null/absent children" {
+    let cid = BrowsingContextId.new("ctx-1")
+
+    // getTree + BrowsingContextInfo with absent children and null children
+    let gt = BrowsingContextGetTree { max_depth: .Some(2u32), root: .Some(cid.clone()) }
+    assert gt.to_json() == std.json.Value.parse(r#"{"maxDepth":2,"root":"ctx-1"}"#)?
+    let tree = GetTreeResult.from_json(std.json.Value.parse(
+        r#"{"contexts":[{"context":"ctx-1","parent":null,"url":"https://a","children":null,"clientWindow":"w1"},{"context":"ctx-2","parent":null,"url":"https://b"}]}"#,
+    )?)?
+    assert tree.contexts.len() == 2u64
+    assert tree.contexts[0u64].children.is_empty()
+    assert tree.contexts[0u64].client_window == .Some("w1")
+    assert tree.contexts[1u64].children.is_empty()
+
+    // navigate / reload / create / close / activate
+    let nav = BrowsingContextNavigate { context: cid.clone(), url: "https://example.com", wait: .Some(.Complete) }
+    assert nav.to_json() == std.json.Value.parse(
+        r#"{"context":"ctx-1","url":"https://example.com","wait":"complete"}"#,
+    )?
+    let nav_res = NavigateResult.from_json(
+        std.json.Value.parse(r#"{"navigation":"nav-9","url":"https://example.com/"}"#)?,
+    )?
+    assert nav_res.navigation == .Some(NavigationId.new("nav-9"))
+
+    let rel = BrowsingContextReload { context: cid.clone(), ignore_cache: .Some(true), wait: .Some(.Interactive) }
+    assert rel.to_json() == std.json.Value.parse(
+        r#"{"context":"ctx-1","ignoreCache":true,"wait":"interactive"}"#,
+    )?
+
+    let cr = BrowsingContextCreate { create_type: .Tab, background: .Some(true) }
+    assert cr.to_json() == std.json.Value.parse(r#"{"type":"tab","background":true}"#)?
+    assert CreateResult.from_json(std.json.Value.parse(r#"{"context":"ctx-new"}"#)?)?.context == BrowsingContextId.new("ctx-new")
+
+    let cl = BrowsingContextClose { context: cid.clone(), prompt_unload: .Some(true) }
+    assert cl.to_json() == std.json.Value.parse(r#"{"context":"ctx-1","promptUnload":true}"#)?
+    assert (BrowsingContextActivate { context: cid.clone() }).to_json() == std.json.Value.parse(r#"{"context":"ctx-1"}"#)?
+
+    // captureScreenshot / setViewport / traverseHistory / handleUserPrompt
+    let cs = BrowsingContextCaptureScreenshot {
+        context: cid.clone(),
+        origin: .Some(.Document),
+        format: .Some(ImageFormat { format_type: .Jpeg, quality: .Some(0.8f64) }),
+    }
+    assert cs.to_json() == std.json.Value.parse(
+        r#"{"context":"ctx-1","origin":"document","format":{"type":"image/jpeg","quality":0.8}}"#,
+    )?
+    assert CaptureScreenshotResult.from_json(std.json.Value.parse(r#"{"data":"iVBOR"}"#)?)?.data == "iVBOR"
+
+    let svp = BrowsingContextSetViewport {
+        context: cid.clone(),
+        viewport: .Some(Viewport { width: 1280u32, height: 720u32 }),
+        device_pixel_ratio: .Some(2.0f64),
+    }
+    assert svp.to_json() == std.json.Value.parse(
+        r#"{"context":"ctx-1","viewport":{"width":1280,"height":720},"devicePixelRatio":2.0}"#,
+    )?
+
+    let th = BrowsingContextTraverseHistory { context: cid.clone(), delta: -1i32 }
+    assert th.to_json() == std.json.Value.parse(r#"{"context":"ctx-1","delta":-1}"#)?
+
+    let hup = BrowsingContextHandleUserPrompt { context: cid.clone(), accept: .Some(true), user_text: .Some("yes") }
+    assert hup.to_json() == std.json.Value.parse(r#"{"context":"ctx-1","accept":true,"userText":"yes"}"#)?
+
+    // locateNodes + all 5 Locator constructors
+    assert Locator.css("button").to_json() == std.json.Value.parse(r#"{"type":"css","value":"button"}"#)?
+    assert Locator.xpath("//a").to_json() == std.json.Value.parse(r#"{"type":"xpath","value":"//a"}"#)?
+    assert Locator.inner_text("Hi").to_json() == std.json.Value.parse(r#"{"type":"innerText","value":"Hi"}"#)?
+    assert Locator.accessibility(.Some("button"), .Some("Go")).to_json() == std.json.Value.parse(
+        r#"{"type":"accessibility","value":{"role":"button","name":"Go"}}"#,
+    )?
+    assert Locator.context(cid).to_json() == std.json.Value.parse(
+        r#"{"type":"context","value":{"context":"ctx-1"}}"#,
+    )?
+    let ln = BrowsingContextLocateNodes {
+        context: cid.clone(),
+        locator: Locator.css(".item"),
+        max_node_count: .Some(5u32),
+    }
+    assert ln.to_json() == std.json.Value.parse(
+        r#"{"context":"ctx-1","locator":{"type":"css","value":".item"},"maxNodeCount":5}"#,
+    )?
+    assert LocateNodesResult.from_json(std.json.Value.parse(r#"{"nodes":[{"sharedId":"n1"}]}"#)?)?.nodes.len() == 1u64
+
+    // print
+    let pr = BrowsingContextPrint {
+        context: cid.clone(),
+        background: .Some(true),
+        margin: .Some(PrintMargin { top: .Some(1.5f64) }),
+        orientation: .Some(.Landscape),
+        page: .Some(PrintPage { width: .Some(21.0f64), height: .Some(29.7f64) }),
+        scale: .Some(0.9f64),
+        shrink_to_fit: .Some(false),
+    }
+    assert pr.to_json() == std.json.Value.parse(
+        r#"{"context":"ctx-1","background":true,"margin":{"top":1.5},"orientation":"landscape","page":{"height":29.7,"width":21.0},"scale":0.9,"shrinkToFit":false}"#,
+    )?
+    assert PrintResult.from_json(std.json.Value.parse(r#"{"data":"JVBERi"}"#)?)?.data == "JVBERi"
+
+    // setBypassCSP: Some(true) -> true; Some(false) and None -> explicit null!
+    assert (BrowsingContextSetBypassCsp { bypass: .Some(true) }).to_json() == std.json.Value.parse(r#"{"bypass":true}"#)?
+    assert (BrowsingContextSetBypassCsp { bypass: .Some(false) }).to_json() == std.json.Value.parse(r#"{"bypass":null}"#)?
+    assert (BrowsingContextSetBypassCsp { bypass: .None }).to_json() == std.json.Value.parse(r#"{"bypass":null}"#)?
+}
+
+test "all 14 browsingContext.* events decode cleanly" {
+    let info_json = r#"{"context":"c1","parent":null,"url":"https://a","children":null}"#
+    assert ContextCreated.from_json(std.json.Value.parse(info_json)?)?.info.context == BrowsingContextId.new("c1")
+    assert ContextDestroyed.from_json(std.json.Value.parse(info_json)?)?.info.url == "https://a"
+
+    let nav_json = r#"{"context":"c1","navigation":"n1","url":"https://a","timestamp":100}"#
+    assert NavigationStarted.from_json(std.json.Value.parse(nav_json)?)?.timestamp == 100u64
+    assert Load.from_json(std.json.Value.parse(nav_json)?)?.navigation == .Some(NavigationId.new("n1"))
+    assert DomContentLoaded.from_json(std.json.Value.parse(nav_json)?)?.url == "https://a"
+    assert FragmentNavigated.from_json(std.json.Value.parse(nav_json)?)?.context == BrowsingContextId.new("c1")
+
+    let upo = UserPromptOpened.from_json(
+        std.json.Value.parse(r#"{"context":"c1","type":"prompt","message":"Name?","defaultValue":"Ada"}"#)?,
+    )?
+    assert upo.prompt_type == "prompt" && upo.default_value == .Some("Ada")
+
+    let upc = UserPromptClosed.from_json(
+        std.json.Value.parse(r#"{"context":"c1","accepted":true,"userText":"Grace"}"#)?,
+    )?
+    assert upc.accepted && upc.user_text == .Some("Grace")
+
+    let hu = HistoryUpdated.from_json(
+        std.json.Value.parse(r#"{"context":"c1","url":"https://a/2","timestamp":200,"userContext":"default"}"#)?,
+    )?
+    assert hu.user_context == .Some(UserContextId.new("default"))
+
+    let dwb = DownloadWillBegin.from_json(
+        std.json.Value.parse(r#"{"context":"c1","navigation":"n2","url":"https://a/f.bin","timestamp":300,"suggestedFilename":"f.bin"}"#)?,
+    )?
+    assert dwb.suggested_filename == "f.bin"
+
+    let de = DownloadEnd.from_json(
+        std.json.Value.parse(r#"{"status":"complete","filepath":"/tmp/f.bin","context":"c1","navigation":"n2","url":"https://a/f.bin","timestamp":301}"#)?,
+    )?
+    assert de.status == .Complete && de.filepath == .Some("/tmp/f.bin")
+
+    assert NavigationAborted.from_json(std.json.Value.parse(nav_json)?)?.timestamp == 100u64
+    assert NavigationCommitted.from_json(std.json.Value.parse(nav_json)?)?.timestamp == 100u64
+    assert NavigationFailed.from_json(std.json.Value.parse(nav_json)?)?.timestamp == 100u64
+}
+
+test "emulation.* all 11 commands serialize values and explicit null overrides" {
+    // 1. ForcedColorsModeTheme
+    assert (EmulationSetForcedColorsModeThemeOverride { theme: .Some(.Dark) }).to_json()
+        == std.json.Value.parse(r#"{"theme":"dark"}"#)?
+    assert (EmulationSetForcedColorsModeThemeOverride { theme: .None }).to_json()
+        == std.json.Value.parse(r#"{"theme":null}"#)?
+
+    // 2. Geolocation (coordinates, explicit null clear, positionUnavailable error)
+    let coords = GeolocationCoordinates {
+        latitude: -33.8688f64,
+        longitude: 151.2093f64,
+        altitude: .Some(10.0f64),
+        altitude_accuracy: .Some(2.5f64),
+    }
+    assert (EmulationSetGeolocationOverride {
+        geolocation: .Coordinates { coordinates: .Some(coords) },
+    }).to_json() == std.json.Value.parse(
+        r#"{"coordinates":{"latitude":-33.8688,"longitude":151.2093,"altitude":10.0,"altitudeAccuracy":2.5}}"#,
+    )?
+    assert (EmulationSetGeolocationOverride {
+        geolocation: .Coordinates { coordinates: .None },
+    }).to_json() == std.json.Value.parse(r#"{"coordinates":null}"#)?
+    assert (EmulationSetGeolocationOverride {
+        geolocation: .Error { error: .PositionUnavailable },
+    }).to_json() == std.json.Value.parse(r#"{"error":{"type":"positionUnavailable"}}"#)?
+
+    // 3. Locale
+    assert (EmulationSetLocaleOverride { locale: .Some("en-AU") }).to_json()
+        == std.json.Value.parse(r#"{"locale":"en-AU"}"#)?
+    assert (EmulationSetLocaleOverride { locale: .None }).to_json()
+        == std.json.Value.parse(r#"{"locale":null}"#)?
+
+    // 4. NetworkConditions
+    assert (EmulationSetNetworkConditions { network_conditions: .Some(.Offline) }).to_json()
+        == std.json.Value.parse(r#"{"networkConditions":{"type":"offline"}}"#)?
+    assert (EmulationSetNetworkConditions { network_conditions: .None }).to_json()
+        == std.json.Value.parse(r#"{"networkConditions":null}"#)?
+
+    // 5. ScreenSettings
+    assert (EmulationSetScreenSettingsOverride {
+        screen_area: .Some(ScreenArea { width: 1920u32, height: 1080u32 }),
+    }).to_json() == std.json.Value.parse(r#"{"screenArea":{"width":1920,"height":1080}}"#)?
+    assert (EmulationSetScreenSettingsOverride { screen_area: .None }).to_json()
+        == std.json.Value.parse(r#"{"screenArea":null}"#)?
+
+    // 6. ScreenOrientation
+    assert (EmulationSetScreenOrientationOverride {
+        screen_orientation: .Some(ScreenOrientation {
+            natural: .Portrait,
+            orientation_type: .LandscapePrimary,
+        }),
+    }).to_json() == std.json.Value.parse(
+        r#"{"screenOrientation":{"natural":"portrait","type":"landscape-primary"}}"#,
+    )?
+    assert (EmulationSetScreenOrientationOverride { screen_orientation: .None }).to_json()
+        == std.json.Value.parse(r#"{"screenOrientation":null}"#)?
+
+    // 7. UserAgent
+    assert (EmulationSetUserAgentOverride { user_agent: .Some("Bot/1.0") }).to_json()
+        == std.json.Value.parse(r#"{"userAgent":"Bot/1.0"}"#)?
+    assert (EmulationSetUserAgentOverride { user_agent: .None }).to_json()
+        == std.json.Value.parse(r#"{"userAgent":null}"#)?
+
+    // 8. ScriptingEnabled: Some(false) -> false; Some(true) | None -> null!
+    assert (EmulationSetScriptingEnabled { enabled: .Some(false) }).to_json()
+        == std.json.Value.parse(r#"{"enabled":false}"#)?
+    assert (EmulationSetScriptingEnabled { enabled: .Some(true) }).to_json()
+        == std.json.Value.parse(r#"{"enabled":null}"#)?
+    assert (EmulationSetScriptingEnabled { enabled: .None }).to_json()
+        == std.json.Value.parse(r#"{"enabled":null}"#)?
+
+    // 9. ScrollbarType
+    assert (EmulationSetScrollbarTypeOverride { scrollbar_type: .Some(.Overlay) }).to_json()
+        == std.json.Value.parse(r#"{"scrollbarType":"overlay"}"#)?
+    assert (EmulationSetScrollbarTypeOverride { scrollbar_type: .None }).to_json()
+        == std.json.Value.parse(r#"{"scrollbarType":null}"#)?
+
+    // 10. Timezone
+    assert (EmulationSetTimezoneOverride { timezone: .Some("Australia/Sydney") }).to_json()
+        == std.json.Value.parse(r#"{"timezone":"Australia/Sydney"}"#)?
+    assert (EmulationSetTimezoneOverride { timezone: .None }).to_json()
+        == std.json.Value.parse(r#"{"timezone":null}"#)?
+
+    // 11. Touch
+    assert (EmulationSetTouchOverride { max_touch_points: .Some(5u32) }).to_json()
+        == std.json.Value.parse(r#"{"maxTouchPoints":5}"#)?
+    assert (EmulationSetTouchOverride { max_touch_points: .None }).to_json()
+        == std.json.Value.parse(r#"{"maxTouchPoints":null}"#)?
+}
+
+test "network.* all 13 commands (incl. provideCredentials camelCase) and all 5 events" {
+    let rid = RequestId.new("req-7")
+    let iid = InterceptId.new("ic-9")
+    let col = CollectorId.new("col-3")
+
+    let phases: Vec<InterceptPhase> = Vec.new<InterceptPhase>()
+    phases.push(.BeforeRequestSent)
+    phases.push(.AuthRequired)
+    let ai = NetworkAddIntercept { phases: move phases }
+    assert ai.to_json() == std.json.Value.parse(
+        r#"{"phases":["beforeRequestSent","authRequired"]}"#,
+    )?
+    assert AddInterceptResult.from_json(std.json.Value.parse(r#"{"intercept":"ic-9"}"#)?)?.intercept == iid
+    assert (NetworkRemoveIntercept { intercept: iid.clone() }).to_json()
+        == std.json.Value.parse(r#"{"intercept":"ic-9"}"#)?
+
+    assert (NetworkContinueRequest { request: rid.clone(), method: .Some("POST"), url: .Some("https://a") }).to_json()
+        == std.json.Value.parse(r#"{"request":"req-7","method":"POST","url":"https://a"}"#)?
+    assert (NetworkContinueResponse { request: rid.clone(), status_code: .Some(201u16), reason_phrase: .Some("Created") }).to_json()
+        == std.json.Value.parse(r#"{"request":"req-7","reasonPhrase":"Created","statusCode":201}"#)?
+
+    // CRITICAL: AuthAction.ProvideCredentials emits exact camelCase "provideCredentials"!
+    let cwa_creds = NetworkContinueWithAuth {
+        request: rid.clone(),
+        action: .ProvideCredentials { credentials: AuthCredentials.basic("alice", "s3cr3t") },
+    }
+    assert cwa_creds.to_json() == std.json.Value.parse(
+        r#"{"request":"req-7","action":"provideCredentials","credentials":{"type":"password","username":"alice","password":"s3cr3t"}}"#,
+    )?
+    assert (NetworkContinueWithAuth { request: rid.clone(), action: .Cancel }).to_json()
+        == std.json.Value.parse(r#"{"request":"req-7","action":"cancel"}"#)?
+    assert (NetworkContinueWithAuth { request: rid.clone(), action: .Default }).to_json()
+        == std.json.Value.parse(r#"{"request":"req-7","action":"default"}"#)?
+
+    assert (NetworkFailRequest { request: rid.clone() }).to_json()
+        == std.json.Value.parse(r#"{"request":"req-7"}"#)?
+    assert (NetworkProvideResponse {
+        request: rid.clone(),
+        status_code: .Some(200u16),
+        body: .Some(std.json.Value.parse(r#"{"type":"string","value":"hi"}"#)?),
+    }).to_json() == std.json.Value.parse(
+        r#"{"request":"req-7","body":{"type":"string","value":"hi"},"statusCode":200}"#,
+    )?
+    assert (NetworkSetCacheBehavior { cache_behavior: .Bypass }).to_json()
+        == std.json.Value.parse(r#"{"cacheBehavior":"bypass"}"#)?
+
+    let dts: Vec<DataType> = Vec.new<DataType>()
+    dts.push(.Response)
+    assert (NetworkAddDataCollector {
+        data_types: move dts,
+        max_encoded_data_size: 65536u64,
+        collector_type: .Some(.Blob),
+    }).to_json() == std.json.Value.parse(
+        r#"{"dataTypes":["response"],"maxEncodedDataSize":65536,"collectorType":"blob"}"#,
+    )?
+    assert AddDataCollectorResult.from_json(std.json.Value.parse(r#"{"collector":"col-3"}"#)?)?.collector == col
+    assert (NetworkRemoveDataCollector { collector: col.clone() }).to_json()
+        == std.json.Value.parse(r#"{"collector":"col-3"}"#)?
+    assert (NetworkGetData {
+        data_type: .Response,
+        request: rid.clone(),
+        collector: .Some(col.clone()),
+        disown: .Some(true),
+    }).to_json() == std.json.Value.parse(
+        r#"{"dataType":"response","request":"req-7","collector":"col-3","disown":true}"#,
+    )?
+    assert GetDataResult.from_json(std.json.Value.parse(r#"{"bytes":{"type":"string","value":"ok"}}"#)?)?.bytes
+        == std.json.Value.parse(r#"{"type":"string","value":"ok"}"#)?
+    assert (NetworkDisownData { data_type: .Request, collector: col.clone(), request: rid.clone() }).to_json()
+        == std.json.Value.parse(r#"{"dataType":"request","collector":"col-3","request":"req-7"}"#)?
+    let hdrs: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    hdrs.push(std.json.Value.parse(r#"{"name":"X-Test","value":{"type":"string","value":"1"}}"#)?)
+    assert (NetworkSetExtraHeaders { headers: move hdrs }).to_json() == std.json.Value.parse(
+        r#"{"headers":[{"name":"X-Test","value":{"type":"string","value":"1"}}]}"#,
+    )?
+
+    // All 5 network events
+    let req_wire = r#"{"request":"req-7","method":"GET","url":"https://a/x","headers":[],"cookies":[],"destination":"document"}"#
+    let resp_wire = r#"{"url":"https://a/x","protocol":"h2","status":200,"statusText":"OK","headers":[],"mimeType":"text/html"}"#
+    let brs = BeforeRequestSent.from_json(std.json.Value.parse(
+        "{\"context\":\"c1\",\"request\":${req_wire},\"timestamp\":50,\"isBlocked\":true,\"intercepts\":[\"ic-9\"]}",
+    )?)?
+    assert brs.request.id == rid && brs.is_blocked && brs.intercepts.len() == 1u64
+    assert brs.request.extra.get_view("destination") is .Some(_)
+
+    let rs = ResponseStarted.from_json(std.json.Value.parse(
+        "{\"context\":\"c1\",\"request\":${req_wire},\"response\":${resp_wire},\"timestamp\":51,\"isBlocked\":false}",
+    )?)?
+    assert rs.response.status == 200u16 && rs.response.protocol == .Some("h2")
+    assert rs.response.extra.get_view("mimeType") is .Some(_)
+
+    let rc = ResponseCompleted.from_json(std.json.Value.parse(
+        "{\"context\":null,\"request\":${req_wire},\"response\":${resp_wire},\"timestamp\":52}",
+    )?)?
+    assert rc.context is .None && rc.response.status_text == "OK"
+
+    let fe = FetchError.from_json(std.json.Value.parse(
+        "{\"context\":\"c1\",\"request\":${req_wire},\"timestamp\":53,\"errorText\":\"net::ERR_FAILED\"}",
+    )?)?
+    assert fe.error_text == "net::ERR_FAILED"
+
+    let ar = AuthRequired.from_json(std.json.Value.parse(
+        "{\"context\":\"c1\",\"request\":${req_wire},\"response\":${resp_wire},\"timestamp\":54,\"isBlocked\":true}",
+    )?)?
+    assert ar.is_blocked
+}
+
+test "input.*, log.*, permissions.*, script.*, storage.*, and webExtension.* wire JSON and events" {
+    let cid = BrowsingContextId.new("c1")
+
+    // input.* + event InputFileDialogOpened
+    let sr = shared_reference(NodeId.new("n-99"))
+    assert sr == std.json.Value.parse(r#"{"sharedId":"n-99"}"#)?
+    let acts: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    acts.push(std.json.Value.parse(r#"{"id":"kbd","type":"key","actions":[]}"#)?)
+    assert (InputPerformActions { context: cid.clone(), actions: move acts }).to_json()
+        == std.json.Value.parse(r#"{"context":"c1","actions":[{"id":"kbd","type":"key","actions":[]}]}"#)?
+    assert (InputReleaseActions { context: cid.clone() }).to_json()
+        == std.json.Value.parse(r#"{"context":"c1"}"#)?
+    let files: Vec<str> = Vec.new<str>()
+    files.push("/tmp/a.txt")
+    assert (InputSetFiles { context: cid.clone(), element: sr, files: move files }).to_json()
+        == std.json.Value.parse(r#"{"context":"c1","element":{"sharedId":"n-99"},"files":["/tmp/a.txt"]}"#)?
+    let fdo = InputFileDialogOpened.from_json(
+        std.json.Value.parse(r#"{"context":"c1","multiple":true,"userContext":"default","element":{"sharedId":"n-99"}}"#)?,
+    )?
+    assert fdo.multiple && fdo.user_context == .Some(UserContextId.new("default"))
+
+    // log.* event LogEntryAdded
+    let lea = LogEntryAdded.from_json(std.json.Value.parse(
+        r#"{"type":"console","level":"warn","source":{"realm":"r1"},"text":"careful","timestamp":900,"method":"warn","args":[]}"#,
+    )?)?
+    assert lea.entry_type == "console" && lea.level == .Warn && lea.text == .Some("careful")
+    assert lea.extra.get_view("method") is .Some(_)
+
+    // permissions.*
+    let perm = PermissionsSetPermission {
+        descriptor: std.json.Value.parse(r#"{"name":"geolocation"}"#)?,
+        state: .Granted,
+        origin: "https://example.com",
+        user_context: .Some(UserContextId.new("uc-1")),
+    }
+    assert perm.to_json() == std.json.Value.parse(
+        r#"{"descriptor":{"name":"geolocation"},"state":"granted","origin":"https://example.com","userContext":"uc-1"}"#,
+    )?
+
+    // script.* all 6 commands + all 3 events
+    let ev_cmd = ScriptEvaluate {
+        expression: "1+1",
+        target: .Context { context: cid.clone(), sandbox: .Some("iso") },
+        await_promise: false,
+        result_ownership: .Some(.Root),
+        user_activation: .Some(true),
+    }
+    assert ev_cmd.to_json() == std.json.Value.parse(
+        r#"{"expression":"1+1","target":{"context":"c1","sandbox":"iso"},"awaitPromise":false,"resultOwnership":"root","userActivation":true}"#,
+    )?
+    let ev_ok = EvaluateResult.from_json(
+        std.json.Value.parse(r#"{"type":"success","realm":"r1","result":{"type":"number","value":2}}"#)?,
+    )?
+    assert !ev_ok.is_exception() && ev_ok.ok_value() is .Some(_)
+    let ev_ex = EvaluateResult.from_json(
+        std.json.Value.parse(r#"{"type":"exception","realm":"r1","exceptionDetails":{"text":"boom"}}"#)?,
+    )?
+    assert ev_ex.is_exception() && ev_ex.ok_value() is .None
+
+    let cf_cmd = ScriptCallFunction {
+        function_declaration: "(x) => x",
+        await_promise: true,
+        target: .Realm { realm: RealmId.new("r1") },
+        this_arg: .Some(std.json.Value.parse(r#"{"type":"null"}"#)?),
+    }
+    assert cf_cmd.to_json() == std.json.Value.parse(
+        r#"{"functionDeclaration":"(x) => x","awaitPromise":true,"target":{"realm":"r1"},"this":{"type":"null"}}"#,
+    )?
+    let aps = ScriptAddPreloadScript { function_declaration: "() => {}", sandbox: .Some("sb") }
+    assert aps.to_json() == std.json.Value.parse(r#"{"functionDeclaration":"() => {}","sandbox":"sb"}"#)?
+    assert AddPreloadScriptResult.from_json(std.json.Value.parse(r#"{"script":"ps-1"}"#)?)?.script == PreloadScriptId.new("ps-1")
+    assert (ScriptRemovePreloadScript { script: PreloadScriptId.new("ps-1") }).to_json()
+        == std.json.Value.parse(r#"{"script":"ps-1"}"#)?
+    assert (ScriptGetRealms { context: .Some(cid.clone()), realm_type: .Some("window") }).to_json()
+        == std.json.Value.parse(r#"{"context":"c1","type":"window"}"#)?
+    let gr_res = GetRealmsResult.from_json(std.json.Value.parse(
+        r#"{"realms":[{"realm":"r1","origin":"https://a","type":"window","context":"c1","sandbox":"iso"}]}"#,
+    )?)?
+    assert gr_res.realms.len() == 1u64 && gr_res.realms[0u64].extra.get_view("sandbox") is .Some(_)
+    let handles: Vec<str> = Vec.new<str>()
+    handles.push("h1")
+    assert (ScriptDisown { handles: move handles, target: .Realm { realm: RealmId.new("r1") } }).to_json()
+        == std.json.Value.parse(r#"{"handles":["h1"],"target":{"realm":"r1"}}"#)?
+
+    assert RealmCreated.from_json(std.json.Value.parse(
+        r#"{"realm":"r2","origin":"https://b","type":"window","context":"c1"}"#,
+    )?)?.info.realm == RealmId.new("r2")
+    assert RealmDestroyed.from_json(std.json.Value.parse(r#"{"realm":"r2"}"#)?)?.realm == RealmId.new("r2")
+    let sm = ScriptMessage.from_json(std.json.Value.parse(
+        r#"{"channel":"ch-1","data":{"type":"string","value":"hi"},"source":{"realm":"r1"}}"#,
+    )?)?
+    assert sm.channel == ChannelId.new("ch-1")
+
+    // storage.* — CookieFilter lowercase sameSite + local domain validation on StorageSetCookie
+    let cf_cookie = CookieFilter {
+        name: .Some("sid"),
+        same_site: .Some(.Lax),
+        http_only: .Some(true),
+    }
+    assert cf_cookie.to_json() == std.json.Value.parse(
+        r#"{"name":"sid","httpOnly":true,"sameSite":"lax"}"#,
+    )?
+    assert (StorageGetCookies { filter: .Some(CookieFilter.by_name("sid")) }).to_json()
+        == std.json.Value.parse(r#"{"filter":{"name":"sid"}}"#)?
+    let gc_res = GetCookiesResult.from_json(std.json.Value.parse(
+        r#"{"cookies":[{"name":"sid","value":{"type":"string","value":"v1"},"domain":"example.com","path":"/","httpOnly":true,"secure":false,"sameSite":"strict"}],"partitionKey":{}}"#,
+    )?)?
+    assert gc_res.cookies.len() == 1u64
+    assert gc_res.cookies[0u64].value == "v1" && gc_res.cookies[0u64].same_site == .Some(.Strict)
+
+    // Missing domain MUST error locally with "invalid argument"
+    let no_dom = StorageSetCookie { cookie: thirtyfour.protocol.Cookie.new("k", "v") }
+    let no_dom_res = try no_dom.to_json()
+    assert no_dom_res is .Err(_)
+    if no_dom_res is .Err(err) {
+        assert err.command == "storage.setCookie" && err.error == "invalid argument"
+    }
+
+    let ok_cookie = thirtyfour.protocol.Cookie.new("k", "v")
+    ok_cookie.set_domain("example.com")
+    ok_cookie.set_same_site(.Strict)
+    let sc_json = (StorageSetCookie { cookie: move ok_cookie }).to_json()?
+    assert sc_json == std.json.Value.parse(
+        r#"{"cookie":{"name":"k","value":{"type":"string","value":"v"},"domain":"example.com","sameSite":"strict"}}"#,
+    )?
+    assert SetCookieResult.from_json(std.json.Value.parse(r#"{"partitionKey":{"userContext":"default"}}"#)?)?.partition_key.is_object()
+    assert DeleteCookiesResult.from_json(std.json.Value.parse(r#"{"partitionKey":{}}"#)?)?.partition_key.is_object()
+
+    // webExtension.*
+    assert (WebExtensionInstall { extension_data: .Path { path: "/ext" } }).to_json()
+        == std.json.Value.parse(r#"{"extensionData":{"type":"path","path":"/ext"}}"#)?
+    assert (WebExtensionInstall { extension_data: .ArchivePath { path: "/ext.xpi" } }).to_json()
+        == std.json.Value.parse(r#"{"extensionData":{"type":"archivePath","path":"/ext.xpi"}}"#)?
+    assert (WebExtensionInstall { extension_data: .Base64 { value: "UEsDB" } }).to_json()
+        == std.json.Value.parse(r#"{"extensionData":{"type":"base64","value":"UEsDB"}}"#)?
+    assert InstallResult.from_json(std.json.Value.parse(r#"{"extension":"ext-1"}"#)?)?.extension == ExtensionId.new("ext-1")
+    assert (WebExtensionUninstall { extension: ExtensionId.new("ext-1") }).to_json()
+        == std.json.Value.parse(r#"{"extension":"ext-1"}"#)?
+}

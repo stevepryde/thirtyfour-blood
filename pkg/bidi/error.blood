@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+/// A failed W3C WebDriver BiDi command or transport error.
+///
+/// Failed BiDi commands respond with:
+/// `{"type":"error","id":N,"error":"<code>","message":"...","stacktrace":"..."}`.
+@derive(std.Eq)
+pub struct Error {
+    /// The BiDi method that failed (e.g. `"browsingContext.navigate"`).
+    pub command: str,
+    /// W3C BiDi error code (`"invalid argument"`, `"no such frame"`, etc.).
+    pub error: str,
+    /// Human-readable error message from the driver or transport.
+    pub message: str,
+    /// Optional driver stack trace.
+    pub stacktrace: Option<str> = .None,
+}
+
+/// Construct a typed BiDi `Error`.
+pub fn Error.new(
+    command: str,
+    error: str,
+    message: str,
+    move stacktrace: Option<str>,
+) -> Error {
+    Error {
+        command: command.clone(),
+        error: error.clone(),
+        message: message.clone(),
+        stacktrace: move stacktrace,
+    }
+}
+
+/// True if this error indicates the underlying WebDriver session has ended
+/// (`"invalid session id"`, `"session not created"`, or `"unable to close browser"`).
+pub fn Error.is_session_ended(e: Error) -> bool {
+    e.error == "invalid session id"
+        || e.error == "session not created"
+        || e.error == "unable to close browser"
+}
+
+/// True if this error indicates the referenced target does not exist
+/// (matches any error code with the `"no such"` prefix).
+pub fn Error.is_no_such(e: Error) -> bool {
+    e.error.starts_with("no such")
+}
+
+/// Parse a BiDi wire error envelope `{"error": str, "message": str, "stacktrace"?: str}`.
+pub fn Error.from_envelope(command: str, env: std.json.Value) -> Error fails { Error } {
+    req_obj(env, command)?
+    let error: str = req_str(env, "error", command)?
+    let message: str = req_str(env, "message", command)?
+    let stacktrace: Option<str> = opt_str(env, "stacktrace", command)?
+    Error {
+        command: command.clone(),
+        error: move error,
+        message: move message,
+        stacktrace: move stacktrace,
+    }
+}
+
+/// Convert a BiDi error into `thirtyfour.protocol.WebDriverError.FatalError`.
+pub fn Error.to_webdriver_error(e: Error) -> thirtyfour.protocol.WebDriverError {
+    thirtyfour.protocol.WebDriverError.FatalError { msg: std.text.show(e) }
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut s: str) {
+        s.push("BiDi command ${e.command} failed: ${e.error} — ${e.message}")
+    }
+}

@@ -1,0 +1,658 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// emulation.* — all 11 W3C BiDi emulation override commands
+// ---------------------------------------------------------------------------
+
+priv fn push_emulation_scopes(
+    mut b: std.json.ObjectBuilder,
+    contexts: Option<Vec<BrowsingContextId>>,
+    user_contexts: Option<Vec<UserContextId>>,
+) {
+    if contexts is .Some(ctxs) {
+        b.push("contexts", contexts_to_json(ctxs))
+    }
+    if user_contexts is .Some(ucs) {
+        b.push("userContexts", user_contexts_to_json(ucs))
+    }
+}
+
+/// Forced-colors theme value (`emulation.ForcedColorsModeTheme`).
+@derive(std.Eq)
+pub enum ForcedColorsModeTheme {
+    Light,
+    Dark,
+    Unknown(str),
+}
+
+pub fn ForcedColorsModeTheme.as_str(t: ForcedColorsModeTheme) -> str {
+    match t {
+        .Light => "light",
+        .Dark => "dark",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ForcedColorsModeTheme.from_str(s: str) -> ForcedColorsModeTheme {
+    match s {
+        "light" => .Light,
+        "dark" => .Dark,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ForcedColorsModeTheme.to_json(t: ForcedColorsModeTheme) -> std.json.Value {
+    thirtyfour.protocol.val_str(t.as_str())
+}
+
+pub fn ForcedColorsModeTheme.from_json(v: std.json.Value) -> ForcedColorsModeTheme fails { Error } {
+    match v.as_str() {
+        .Some(s) => ForcedColorsModeTheme.from_str(s),
+        .None => fail bidi_decode_err("ForcedColorsModeTheme", "expected JSON string"),
+    }
+}
+
+/// `emulation.setForcedColorsModeThemeOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetForcedColorsModeThemeOverride {
+    pub theme: Option<ForcedColorsModeTheme> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetForcedColorsModeThemeOverride.method() -> str {
+    "emulation.setForcedColorsModeThemeOverride"
+}
+
+pub fn EmulationSetForcedColorsModeThemeOverride.to_json(
+    c: EmulationSetForcedColorsModeThemeOverride,
+) -> std.json.Value {
+    let b = std.json.object()
+    match c.theme {
+        .Some(t) => b.push("theme", t.to_json()),
+        .None => b.push("theme", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetForcedColorsModeThemeOverride.send(
+    c: EmulationSetForcedColorsModeThemeOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetForcedColorsModeThemeOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// Geolocation coordinates (`emulation.GeolocationCoordinates`).
+@derive(std.Eq)
+pub struct GeolocationCoordinates {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy: Option<f64> = .None,
+    pub altitude: Option<f64> = .None,
+    pub altitude_accuracy: Option<f64> = .None,
+    pub heading: Option<f64> = .None,
+    pub speed: Option<f64> = .None,
+}
+
+pub fn GeolocationCoordinates.to_json(g: GeolocationCoordinates) -> std.json.Value {
+    let b = std.json.object()
+    b.push("latitude", thirtyfour.protocol.val_f64(g.latitude))
+    b.push("longitude", thirtyfour.protocol.val_f64(g.longitude))
+    if g.accuracy is .Some(v) {
+        b.push("accuracy", thirtyfour.protocol.val_f64(v))
+    }
+    if g.altitude is .Some(v) {
+        b.push("altitude", thirtyfour.protocol.val_f64(v))
+    }
+    if g.altitude_accuracy is .Some(v) {
+        b.push("altitudeAccuracy", thirtyfour.protocol.val_f64(v))
+    }
+    if g.heading is .Some(v) {
+        b.push("heading", thirtyfour.protocol.val_f64(v))
+    }
+    if g.speed is .Some(v) {
+        b.push("speed", thirtyfour.protocol.val_f64(v))
+    }
+    b.finish()
+}
+
+pub fn GeolocationCoordinates.from_json(
+    v: std.json.Value,
+) -> GeolocationCoordinates fails { Error } {
+    let ctx: str = "emulation.GeolocationCoordinates"
+    req_obj(v, ctx)?
+    GeolocationCoordinates {
+        latitude: req_f64(v, "latitude", ctx)?,
+        longitude: req_f64(v, "longitude", ctx)?,
+        accuracy: opt_f64(v, "accuracy", ctx)?,
+        altitude: opt_f64(v, "altitude", ctx)?,
+        altitude_accuracy: opt_f64(v, "altitudeAccuracy", ctx)?,
+        heading: opt_f64(v, "heading", ctx)?,
+        speed: opt_f64(v, "speed", ctx)?,
+    }
+}
+
+/// Geolocation position error (`emulation.GeolocationPositionError`).
+@derive(Copy, std.Eq, std.Show)
+pub enum GeolocationPositionError {
+    PositionUnavailable,
+}
+
+pub fn GeolocationPositionError.to_json(e: GeolocationPositionError) -> std.json.Value {
+    let b = std.json.object()
+    match e {
+        .PositionUnavailable => b.push("type", thirtyfour.protocol.val_str("positionUnavailable")),
+    }
+    b.finish()
+}
+
+/// Discriminated geolocation override (`emulation.SetGeolocationOverrideParameters`).
+@derive(std.Eq)
+pub enum GeolocationOverride {
+    Coordinates { coordinates: Option<GeolocationCoordinates> },
+    Error { error: GeolocationPositionError },
+}
+
+/// `emulation.setGeolocationOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetGeolocationOverride {
+    pub geolocation: GeolocationOverride,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetGeolocationOverride.method() -> str {
+    "emulation.setGeolocationOverride"
+}
+
+pub fn EmulationSetGeolocationOverride.to_json(
+    c: EmulationSetGeolocationOverride,
+) -> std.json.Value {
+    let b = std.json.object()
+    match c.geolocation {
+        .Coordinates { coordinates } => match coordinates {
+            .Some(coords) => b.push("coordinates", coords.to_json()),
+            .None => b.push("coordinates", thirtyfour.protocol.val_null()),
+        },
+        .Error { error } => b.push("error", error.to_json()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetGeolocationOverride.send(
+    c: EmulationSetGeolocationOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetGeolocationOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `emulation.setLocaleOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetLocaleOverride {
+    pub locale: Option<str> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetLocaleOverride.method() -> str {
+    "emulation.setLocaleOverride"
+}
+
+pub fn EmulationSetLocaleOverride.to_json(c: EmulationSetLocaleOverride) -> std.json.Value {
+    let b = std.json.object()
+    match c.locale {
+        .Some(loc) => b.push("locale", thirtyfour.protocol.val_str(loc)),
+        .None => b.push("locale", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetLocaleOverride.send(
+    c: EmulationSetLocaleOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetLocaleOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// Network conditions union (`emulation.NetworkConditions`).
+@derive(Copy, std.Eq, std.Show)
+pub enum NetworkConditions {
+    Offline,
+}
+
+pub fn NetworkConditions.to_json(nc: NetworkConditions) -> std.json.Value {
+    let b = std.json.object()
+    match nc {
+        .Offline => b.push("type", thirtyfour.protocol.val_str("offline")),
+    }
+    b.finish()
+}
+
+/// `emulation.setNetworkConditions` command.
+@derive(std.Eq)
+pub struct EmulationSetNetworkConditions {
+    pub network_conditions: Option<NetworkConditions> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetNetworkConditions.method() -> str {
+    "emulation.setNetworkConditions"
+}
+
+pub fn EmulationSetNetworkConditions.to_json(c: EmulationSetNetworkConditions) -> std.json.Value {
+    let b = std.json.object()
+    match c.network_conditions {
+        .Some(nc) => b.push("networkConditions", nc.to_json()),
+        .None => b.push("networkConditions", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetNetworkConditions.send(
+    c: EmulationSetNetworkConditions,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetNetworkConditions.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// Screen area in CSS pixels (`emulation.ScreenArea`).
+@derive(Copy, std.Eq, std.Show)
+pub struct ScreenArea {
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn ScreenArea.to_json(sa: ScreenArea) -> std.json.Value {
+    let b = std.json.object()
+    b.push("width", thirtyfour.protocol.val_u64(sa.width.to_u64()))
+    b.push("height", thirtyfour.protocol.val_u64(sa.height.to_u64()))
+    b.finish()
+}
+
+pub fn ScreenArea.from_json(v: std.json.Value) -> ScreenArea fails { Error } {
+    let ctx: str = "emulation.ScreenArea"
+    req_obj(v, ctx)?
+    ScreenArea {
+        width: req_u32(v, "width", ctx)?,
+        height: req_u32(v, "height", ctx)?,
+    }
+}
+
+/// `emulation.setScreenSettingsOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetScreenSettingsOverride {
+    pub screen_area: Option<ScreenArea> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetScreenSettingsOverride.method() -> str {
+    "emulation.setScreenSettingsOverride"
+}
+
+pub fn EmulationSetScreenSettingsOverride.to_json(
+    c: EmulationSetScreenSettingsOverride,
+) -> std.json.Value {
+    let b = std.json.object()
+    match c.screen_area {
+        .Some(sa) => b.push("screenArea", sa.to_json()),
+        .None => b.push("screenArea", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetScreenSettingsOverride.send(
+    c: EmulationSetScreenSettingsOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetScreenSettingsOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// Natural screen orientation (`emulation.ScreenOrientationNatural`).
+@derive(std.Eq)
+pub enum ScreenOrientationNatural {
+    Portrait,
+    Landscape,
+    Unknown(str),
+}
+
+pub fn ScreenOrientationNatural.as_str(n: ScreenOrientationNatural) -> str {
+    match n {
+        .Portrait => "portrait",
+        .Landscape => "landscape",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ScreenOrientationNatural.from_str(s: str) -> ScreenOrientationNatural {
+    match s {
+        "portrait" => .Portrait,
+        "landscape" => .Landscape,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ScreenOrientationNatural.to_json(n: ScreenOrientationNatural) -> std.json.Value {
+    thirtyfour.protocol.val_str(n.as_str())
+}
+
+pub fn ScreenOrientationNatural.from_json(
+    v: std.json.Value,
+) -> ScreenOrientationNatural fails { Error } {
+    match v.as_str() {
+        .Some(s) => ScreenOrientationNatural.from_str(s),
+        .None => fail bidi_decode_err("ScreenOrientationNatural", "expected JSON string"),
+    }
+}
+
+/// Screen orientation type (`emulation.ScreenOrientationType`).
+@derive(std.Eq)
+pub enum ScreenOrientationType {
+    PortraitPrimary,
+    PortraitSecondary,
+    LandscapePrimary,
+    LandscapeSecondary,
+    Unknown(str),
+}
+
+pub fn ScreenOrientationType.as_str(t: ScreenOrientationType) -> str {
+    match t {
+        .PortraitPrimary => "portrait-primary",
+        .PortraitSecondary => "portrait-secondary",
+        .LandscapePrimary => "landscape-primary",
+        .LandscapeSecondary => "landscape-secondary",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ScreenOrientationType.from_str(s: str) -> ScreenOrientationType {
+    match s {
+        "portrait-primary" => .PortraitPrimary,
+        "portrait-secondary" => .PortraitSecondary,
+        "landscape-primary" => .LandscapePrimary,
+        "landscape-secondary" => .LandscapeSecondary,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ScreenOrientationType.to_json(t: ScreenOrientationType) -> std.json.Value {
+    thirtyfour.protocol.val_str(t.as_str())
+}
+
+pub fn ScreenOrientationType.from_json(v: std.json.Value) -> ScreenOrientationType fails { Error } {
+    match v.as_str() {
+        .Some(s) => ScreenOrientationType.from_str(s),
+        .None => fail bidi_decode_err("ScreenOrientationType", "expected JSON string"),
+    }
+}
+
+/// Screen orientation (`emulation.ScreenOrientation`).
+@derive(std.Eq)
+pub struct ScreenOrientation {
+    pub natural: ScreenOrientationNatural,
+    pub orientation_type: ScreenOrientationType,
+}
+
+pub fn ScreenOrientation.to_json(so: ScreenOrientation) -> std.json.Value {
+    let b = std.json.object()
+    b.push("natural", so.natural.to_json())
+    b.push("type", so.orientation_type.to_json())
+    b.finish()
+}
+
+/// `emulation.setScreenOrientationOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetScreenOrientationOverride {
+    pub screen_orientation: Option<ScreenOrientation> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetScreenOrientationOverride.method() -> str {
+    "emulation.setScreenOrientationOverride"
+}
+
+pub fn EmulationSetScreenOrientationOverride.to_json(
+    c: EmulationSetScreenOrientationOverride,
+) -> std.json.Value {
+    let b = std.json.object()
+    match c.screen_orientation {
+        .Some(so) => b.push("screenOrientation", so.to_json()),
+        .None => b.push("screenOrientation", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetScreenOrientationOverride.send(
+    c: EmulationSetScreenOrientationOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetScreenOrientationOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `emulation.setUserAgentOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetUserAgentOverride {
+    pub user_agent: Option<str> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetUserAgentOverride.method() -> str {
+    "emulation.setUserAgentOverride"
+}
+
+pub fn EmulationSetUserAgentOverride.to_json(c: EmulationSetUserAgentOverride) -> std.json.Value {
+    let b = std.json.object()
+    match c.user_agent {
+        .Some(ua) => b.push("userAgent", thirtyfour.protocol.val_str(ua)),
+        .None => b.push("userAgent", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetUserAgentOverride.send(
+    c: EmulationSetUserAgentOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetUserAgentOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `emulation.setScriptingEnabled` command.
+///
+/// W3C BiDi only accepts `false` (disable scripting) or `null` (clear override).
+/// `Some(false)` serializes as `false`; `Some(true)` and `None` serialize as `null`.
+@derive(std.Eq)
+pub struct EmulationSetScriptingEnabled {
+    pub enabled: Option<bool> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetScriptingEnabled.method() -> str {
+    "emulation.setScriptingEnabled"
+}
+
+pub fn EmulationSetScriptingEnabled.to_json(c: EmulationSetScriptingEnabled) -> std.json.Value {
+    let b = std.json.object()
+    if c.enabled == .Some(false) {
+        b.push("enabled", thirtyfour.protocol.val_bool(false))
+    } else {
+        b.push("enabled", thirtyfour.protocol.val_null())
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetScriptingEnabled.send(
+    c: EmulationSetScriptingEnabled,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetScriptingEnabled.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// Scrollbar style (`emulation.ScrollbarType`).
+@derive(std.Eq)
+pub enum ScrollbarType {
+    Classic,
+    Overlay,
+    Unknown(str),
+}
+
+pub fn ScrollbarType.as_str(s: ScrollbarType) -> str {
+    match s {
+        .Classic => "classic",
+        .Overlay => "overlay",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ScrollbarType.from_str(s: str) -> ScrollbarType {
+    match s {
+        "classic" => .Classic,
+        "overlay" => .Overlay,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ScrollbarType.to_json(s: ScrollbarType) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+pub fn ScrollbarType.from_json(v: std.json.Value) -> ScrollbarType fails { Error } {
+    match v.as_str() {
+        .Some(s) => ScrollbarType.from_str(s),
+        .None => fail bidi_decode_err("ScrollbarType", "expected JSON string"),
+    }
+}
+
+/// `emulation.setScrollbarTypeOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetScrollbarTypeOverride {
+    pub scrollbar_type: Option<ScrollbarType> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetScrollbarTypeOverride.method() -> str {
+    "emulation.setScrollbarTypeOverride"
+}
+
+pub fn EmulationSetScrollbarTypeOverride.to_json(
+    c: EmulationSetScrollbarTypeOverride,
+) -> std.json.Value {
+    let b = std.json.object()
+    match c.scrollbar_type {
+        .Some(st) => b.push("scrollbarType", st.to_json()),
+        .None => b.push("scrollbarType", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetScrollbarTypeOverride.send(
+    c: EmulationSetScrollbarTypeOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetScrollbarTypeOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `emulation.setTimezoneOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetTimezoneOverride {
+    pub timezone: Option<str> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetTimezoneOverride.method() -> str {
+    "emulation.setTimezoneOverride"
+}
+
+pub fn EmulationSetTimezoneOverride.to_json(c: EmulationSetTimezoneOverride) -> std.json.Value {
+    let b = std.json.object()
+    match c.timezone {
+        .Some(tz) => b.push("timezone", thirtyfour.protocol.val_str(tz)),
+        .None => b.push("timezone", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetTimezoneOverride.send(
+    c: EmulationSetTimezoneOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetTimezoneOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `emulation.setTouchOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetTouchOverride {
+    pub max_touch_points: Option<u32> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn EmulationSetTouchOverride.method() -> str {
+    "emulation.setTouchOverride"
+}
+
+pub fn EmulationSetTouchOverride.to_json(c: EmulationSetTouchOverride) -> std.json.Value {
+    let b = std.json.object()
+    match c.max_touch_points {
+        .Some(n) => b.push("maxTouchPoints", thirtyfour.protocol.val_u64(n.to_u64())),
+        .None => b.push("maxTouchPoints", thirtyfour.protocol.val_null()),
+    }
+    push_emulation_scopes(mut b, c.contexts, c.user_contexts)
+    b.finish()
+}
+
+pub fn EmulationSetTouchOverride.send(
+    c: EmulationSetTouchOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationSetTouchOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}

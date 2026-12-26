@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// browsingContext.* events (all 14 W3C BiDi events)
+// ---------------------------------------------------------------------------
+
+priv fn opt_nav_id(v: std.json.Value, ctx: str) -> Option<NavigationId> fails { Error } {
+    match opt_str(v, "navigation", ctx)? {
+        .Some(s) => .Some(NavigationId.new(s)),
+        .None => .None,
+    }
+}
+
+priv fn opt_user_ctx_id(v: std.json.Value, ctx: str) -> Option<UserContextId> fails { Error } {
+    match opt_str(v, "userContext", ctx)? {
+        .Some(s) => .Some(UserContextId.new(s)),
+        .None => .None,
+    }
+}
+
+/// `browsingContext.contextCreated` event.
+@derive(std.Eq)
+pub struct ContextCreated {
+    pub info: BrowsingContextInfo,
+}
+
+pub fn ContextCreated.method() -> str {
+    "browsingContext.contextCreated"
+}
+
+pub fn ContextCreated.from_json(v: std.json.Value) -> ContextCreated fails { Error } {
+    ContextCreated { info: BrowsingContextInfo.from_json(v)? }
+}
+
+/// `browsingContext.contextDestroyed` event.
+@derive(std.Eq)
+pub struct ContextDestroyed {
+    pub info: BrowsingContextInfo,
+}
+
+pub fn ContextDestroyed.method() -> str {
+    "browsingContext.contextDestroyed"
+}
+
+pub fn ContextDestroyed.from_json(v: std.json.Value) -> ContextDestroyed fails { Error } {
+    ContextDestroyed { info: BrowsingContextInfo.from_json(v)? }
+}
+
+/// `browsingContext.navigationStarted` event.
+@derive(std.Eq)
+pub struct NavigationStarted {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+}
+
+pub fn NavigationStarted.method() -> str {
+    "browsingContext.navigationStarted"
+}
+
+pub fn NavigationStarted.from_json(v: std.json.Value) -> NavigationStarted fails { Error } {
+    let ctx: str = "browsingContext.navigationStarted"
+    req_obj(v, ctx)?
+    NavigationStarted {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+    }
+}
+
+/// `browsingContext.load` event.
+@derive(std.Eq)
+pub struct Load {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+}
+
+pub fn Load.method() -> str {
+    "browsingContext.load"
+}
+
+pub fn Load.from_json(v: std.json.Value) -> Load fails { Error } {
+    let ctx: str = "browsingContext.load"
+    req_obj(v, ctx)?
+    Load {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+    }
+}
+
+/// `browsingContext.domContentLoaded` event.
+@derive(std.Eq)
+pub struct DomContentLoaded {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+}
+
+pub fn DomContentLoaded.method() -> str {
+    "browsingContext.domContentLoaded"
+}
+
+pub fn DomContentLoaded.from_json(v: std.json.Value) -> DomContentLoaded fails { Error } {
+    let ctx: str = "browsingContext.domContentLoaded"
+    req_obj(v, ctx)?
+    DomContentLoaded {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+    }
+}
+
+/// `browsingContext.fragmentNavigated` event.
+@derive(std.Eq)
+pub struct FragmentNavigated {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+}
+
+pub fn FragmentNavigated.method() -> str {
+    "browsingContext.fragmentNavigated"
+}
+
+pub fn FragmentNavigated.from_json(v: std.json.Value) -> FragmentNavigated fails { Error } {
+    let ctx: str = "browsingContext.fragmentNavigated"
+    req_obj(v, ctx)?
+    FragmentNavigated {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+    }
+}
+
+/// `browsingContext.userPromptOpened` event.
+@derive(std.Eq)
+pub struct UserPromptOpened {
+    pub context: BrowsingContextId,
+    pub prompt_type: str,
+    pub message: str,
+    pub default_value: Option<str> = .None,
+}
+
+pub fn UserPromptOpened.method() -> str {
+    "browsingContext.userPromptOpened"
+}
+
+pub fn UserPromptOpened.from_json(v: std.json.Value) -> UserPromptOpened fails { Error } {
+    let ctx: str = "browsingContext.userPromptOpened"
+    req_obj(v, ctx)?
+    UserPromptOpened {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        prompt_type: req_str(v, "type", ctx)?,
+        message: req_str(v, "message", ctx)?,
+        default_value: opt_str(v, "defaultValue", ctx)?,
+    }
+}
+
+/// `browsingContext.userPromptClosed` event.
+@derive(std.Eq)
+pub struct UserPromptClosed {
+    pub context: BrowsingContextId,
+    pub accepted: bool,
+    pub user_text: Option<str> = .None,
+}
+
+pub fn UserPromptClosed.method() -> str {
+    "browsingContext.userPromptClosed"
+}
+
+pub fn UserPromptClosed.from_json(v: std.json.Value) -> UserPromptClosed fails { Error } {
+    let ctx: str = "browsingContext.userPromptClosed"
+    req_obj(v, ctx)?
+    UserPromptClosed {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        accepted: req_bool(v, "accepted", ctx)?,
+        user_text: opt_str(v, "userText", ctx)?,
+    }
+}
+
+/// `browsingContext.historyUpdated` event.
+@derive(std.Eq)
+pub struct HistoryUpdated {
+    pub context: BrowsingContextId,
+    pub url: str,
+    pub timestamp: u64,
+    pub user_context: Option<UserContextId> = .None,
+}
+
+pub fn HistoryUpdated.method() -> str {
+    "browsingContext.historyUpdated"
+}
+
+pub fn HistoryUpdated.from_json(v: std.json.Value) -> HistoryUpdated fails { Error } {
+    let ctx: str = "browsingContext.historyUpdated"
+    req_obj(v, ctx)?
+    HistoryUpdated {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        user_context: opt_user_ctx_id(v, ctx)?,
+    }
+}
+
+/// `browsingContext.downloadWillBegin` event.
+@derive(std.Eq)
+pub struct DownloadWillBegin {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+    pub user_context: Option<UserContextId> = .None,
+    pub suggested_filename: str,
+}
+
+pub fn DownloadWillBegin.method() -> str {
+    "browsingContext.downloadWillBegin"
+}
+
+pub fn DownloadWillBegin.from_json(v: std.json.Value) -> DownloadWillBegin fails { Error } {
+    let ctx: str = "browsingContext.downloadWillBegin"
+    req_obj(v, ctx)?
+    DownloadWillBegin {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        user_context: opt_user_ctx_id(v, ctx)?,
+        suggested_filename: req_str(v, "suggestedFilename", ctx)?,
+    }
+}
+
+/// `browsingContext.downloadEnd` event.
+@derive(std.Eq)
+pub struct DownloadEnd {
+    pub status: DownloadEndStatus,
+    pub filepath: Option<str> = .None,
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+    pub user_context: Option<UserContextId> = .None,
+}
+
+pub fn DownloadEnd.method() -> str {
+    "browsingContext.downloadEnd"
+}
+
+pub fn DownloadEnd.from_json(v: std.json.Value) -> DownloadEnd fails { Error } {
+    let ctx: str = "browsingContext.downloadEnd"
+    req_obj(v, ctx)?
+    DownloadEnd {
+        status: DownloadEndStatus.from_str(req_str(v, "status", ctx)?),
+        filepath: opt_str(v, "filepath", ctx)?,
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        user_context: opt_user_ctx_id(v, ctx)?,
+    }
+}
+
+/// `browsingContext.navigationAborted` event.
+@derive(std.Eq)
+pub struct NavigationAborted {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+    pub user_context: Option<UserContextId> = .None,
+}
+
+pub fn NavigationAborted.method() -> str {
+    "browsingContext.navigationAborted"
+}
+
+pub fn NavigationAborted.from_json(v: std.json.Value) -> NavigationAborted fails { Error } {
+    let ctx: str = "browsingContext.navigationAborted"
+    req_obj(v, ctx)?
+    NavigationAborted {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        user_context: opt_user_ctx_id(v, ctx)?,
+    }
+}
+
+/// `browsingContext.navigationCommitted` event.
+@derive(std.Eq)
+pub struct NavigationCommitted {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+    pub user_context: Option<UserContextId> = .None,
+}
+
+pub fn NavigationCommitted.method() -> str {
+    "browsingContext.navigationCommitted"
+}
+
+pub fn NavigationCommitted.from_json(v: std.json.Value) -> NavigationCommitted fails { Error } {
+    let ctx: str = "browsingContext.navigationCommitted"
+    req_obj(v, ctx)?
+    NavigationCommitted {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        user_context: opt_user_ctx_id(v, ctx)?,
+    }
+}
+
+/// `browsingContext.navigationFailed` event.
+@derive(std.Eq)
+pub struct NavigationFailed {
+    pub context: BrowsingContextId,
+    pub navigation: Option<NavigationId> = .None,
+    pub url: str,
+    pub timestamp: u64,
+    pub user_context: Option<UserContextId> = .None,
+}
+
+pub fn NavigationFailed.method() -> str {
+    "browsingContext.navigationFailed"
+}
+
+pub fn NavigationFailed.from_json(v: std.json.Value) -> NavigationFailed fails { Error } {
+    let ctx: str = "browsingContext.navigationFailed"
+    req_obj(v, ctx)?
+    NavigationFailed {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        navigation: opt_nav_id(v, ctx)?,
+        url: req_str(v, "url", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        user_context: opt_user_ctx_id(v, ctx)?,
+    }
+}

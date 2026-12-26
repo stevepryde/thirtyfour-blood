@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// storage.* — CookieFilter, getCookies, setCookie, deleteCookies
+// ---------------------------------------------------------------------------
+
+/// Filter for `storage.getCookies` / `storage.deleteCookies` (`storage.CookieFilter`).
+/// Uses W3C BiDi lowercase `sameSite` values (`"strict"`, `"lax"`, `"none"`, `"default"`).
+@derive(std.Eq)
+pub struct CookieFilter {
+    pub name: Option<str> = .None,
+    pub domain: Option<str> = .None,
+    pub path: Option<str> = .None,
+    pub http_only: Option<bool> = .None,
+    pub secure: Option<bool> = .None,
+    pub same_site: Option<thirtyfour.protocol.SameSite> = .None,
+    pub expiry: Option<i64> = .None,
+}
+
+pub fn CookieFilter.by_name(name: str) -> CookieFilter {
+    CookieFilter { name: .Some(name.clone()) }
+}
+
+pub fn CookieFilter.to_json(f: CookieFilter) -> std.json.Value {
+    let b = std.json.object()
+    if f.name is .Some(v) {
+        b.push("name", thirtyfour.protocol.val_str(v))
+    }
+    if f.domain is .Some(v) {
+        b.push("domain", thirtyfour.protocol.val_str(v))
+    }
+    if f.path is .Some(v) {
+        b.push("path", thirtyfour.protocol.val_str(v))
+    }
+    if f.http_only is .Some(v) {
+        b.push("httpOnly", thirtyfour.protocol.val_bool(v))
+    }
+    if f.secure is .Some(v) {
+        b.push("secure", thirtyfour.protocol.val_bool(v))
+    }
+    if f.same_site is .Some(ss) {
+        b.push("sameSite", thirtyfour.protocol.val_str(ss.as_bidi_str()))
+    }
+    if f.expiry is .Some(v) {
+        b.push("expiry", thirtyfour.protocol.val_i64(v))
+    }
+    b.finish()
+}
+
+/// `storage.getCookies` command.
+@derive(std.Eq)
+pub struct StorageGetCookies {
+    pub filter: Option<CookieFilter> = .None,
+    pub partition: Option<std.json.Value> = .None,
+}
+
+pub fn StorageGetCookies.method() -> str {
+    "storage.getCookies"
+}
+
+pub fn StorageGetCookies.to_json(c: StorageGetCookies) -> std.json.Value {
+    let b = std.json.object()
+    if c.filter is .Some(f) {
+        b.push("filter", f.to_json())
+    }
+    if c.partition is .Some(p) {
+        b.push("partition", p)
+    }
+    b.finish()
+}
+
+/// Response for `storage.getCookies`.
+@derive(std.Eq)
+pub struct GetCookiesResult {
+    pub cookies: Vec<thirtyfour.protocol.Cookie>,
+    pub partition_key: std.json.Value,
+}
+
+pub fn GetCookiesResult.from_json(v: std.json.Value) -> GetCookiesResult fails { Error } {
+    let ctx: str = "storage.getCookies"
+    req_obj(v, ctx)?
+    let raw_cookies: Vec<std.json.Value> = req_val_list(v, "cookies", ctx)?
+    let cookies: Vec<thirtyfour.protocol.Cookie> = Vec.with_capacity(raw_cookies.len())
+    for item in raw_cookies {
+        let cookie: thirtyfour.protocol.Cookie = try {
+            thirtyfour.protocol.Cookie.from_bidi_json(item)?
+        } catch {
+            err => fail bidi_decode_err(ctx, "invalid BiDi cookie: ${std.text.show(err)}"),
+        }
+        cookies.push(move cookie)
+    }
+    GetCookiesResult {
+        cookies: move cookies,
+        partition_key: val_or_null(v, "partitionKey"),
+    }
+}
+
+pub fn StorageGetCookies.send(
+    c: StorageGetCookies,
+) -> GetCookiesResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(StorageGetCookies.method(), c.to_json())?
+    GetCookiesResult.from_json(raw)?
+}
+
+/// `storage.setCookie` command.
+///
+/// Validates locally that `cookie.domain` is `Some(...)`, failing with
+/// `Error { command: "storage.setCookie", error: "invalid argument", ... }`
+/// when omitted. Encodes using `thirtyfour.protocol.Cookie.to_bidi_json`.
+@derive(std.Eq)
+pub struct StorageSetCookie {
+    pub cookie: thirtyfour.protocol.Cookie,
+    pub partition: Option<std.json.Value> = .None,
+}
+
+pub fn StorageSetCookie.method() -> str {
+    "storage.setCookie"
+}
+
+pub fn StorageSetCookie.to_json(c: StorageSetCookie) -> std.json.Value fails { Error } {
+    if c.cookie.domain is .None {
+        fail Error {
+            command: StorageSetCookie.method(),
+            error: "invalid argument",
+            message: "BiDi storage.setCookie requires a `domain` on the cookie",
+            stacktrace: .None,
+        }
+    }
+    let b = std.json.object()
+    b.push("cookie", c.cookie.to_bidi_json())
+    if c.partition is .Some(p) {
+        b.push("partition", p)
+    }
+    b.finish()
+}
+
+/// Response for `storage.setCookie`.
+@derive(std.Eq)
+pub struct SetCookieResult {
+    pub partition_key: std.json.Value,
+}
+
+pub fn SetCookieResult.from_json(v: std.json.Value) -> SetCookieResult fails { Error } {
+    let ctx: str = "storage.setCookie"
+    req_obj(v, ctx)?
+    SetCookieResult {
+        partition_key: val_or_null(v, "partitionKey"),
+    }
+}
+
+pub fn StorageSetCookie.send(
+    c: StorageSetCookie,
+) -> SetCookieResult needs { Transport } fails { Error } {
+    let payload: std.json.Value = c.to_json()?
+    let raw: std.json.Value = Transport.send_raw(StorageSetCookie.method(), payload)?
+    SetCookieResult.from_json(raw)?
+}
+
+/// `storage.deleteCookies` command.
+@derive(std.Eq)
+pub struct StorageDeleteCookies {
+    pub filter: Option<CookieFilter> = .None,
+    pub partition: Option<std.json.Value> = .None,
+}
+
+pub fn StorageDeleteCookies.method() -> str {
+    "storage.deleteCookies"
+}
+
+pub fn StorageDeleteCookies.to_json(c: StorageDeleteCookies) -> std.json.Value {
+    let b = std.json.object()
+    if c.filter is .Some(f) {
+        b.push("filter", f.to_json())
+    }
+    if c.partition is .Some(p) {
+        b.push("partition", p)
+    }
+    b.finish()
+}
+
+/// Response for `storage.deleteCookies`.
+@derive(std.Eq)
+pub struct DeleteCookiesResult {
+    pub partition_key: std.json.Value,
+}
+
+pub fn DeleteCookiesResult.from_json(v: std.json.Value) -> DeleteCookiesResult fails { Error } {
+    let ctx: str = "storage.deleteCookies"
+    req_obj(v, ctx)?
+    DeleteCookiesResult {
+        partition_key: val_or_null(v, "partitionKey"),
+    }
+}
+
+pub fn StorageDeleteCookies.send(
+    c: StorageDeleteCookies,
+) -> DeleteCookiesResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(StorageDeleteCookies.method(), c.to_json())?
+    DeleteCookiesResult.from_json(raw)?
+}

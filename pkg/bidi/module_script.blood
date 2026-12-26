@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// script.* — all 6 commands and all 3 events
+// ---------------------------------------------------------------------------
+
+/// Result-ownership mode for `script.evaluate` / `script.callFunction`.
+@derive(std.Eq)
+pub enum ResultOwnership {
+    Root,
+    None,
+    Unknown(str),
+}
+
+pub fn ResultOwnership.as_str(r: ResultOwnership) -> str {
+    match r {
+        .Root => "root",
+        .None => "none",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn ResultOwnership.from_str(s: str) -> ResultOwnership {
+    match s {
+        "root" => .Root,
+        "none" => .None,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ResultOwnership.to_json(r: ResultOwnership) -> std.json.Value {
+    thirtyfour.protocol.val_str(r.as_str())
+}
+
+pub fn ResultOwnership.from_json(v: std.json.Value) -> ResultOwnership fails { Error } {
+    match v.as_str() {
+        .Some(s) => ResultOwnership.from_str(s),
+        .None => fail bidi_decode_err("ResultOwnership", "expected JSON string"),
+    }
+}
+
+/// Target realm or browsing context (`script.Target`).
+@derive(std.Eq)
+pub enum Target {
+    Realm { realm: RealmId },
+    Context { context: BrowsingContextId, sandbox: Option<str> = .None },
+}
+
+pub fn Target.to_json(t: Target) -> std.json.Value {
+    let b = std.json.object()
+    match t {
+        .Realm { realm } => {
+            b.push("realm", realm.to_json())
+        },
+        .Context { context, sandbox } => {
+            b.push("context", context.to_json())
+            if sandbox is .Some(sb) {
+                b.push("sandbox", thirtyfour.protocol.val_str(sb))
+            }
+        },
+    }
+    b.finish()
+}
+
+/// Result of `script.evaluate` / `script.callFunction` (`script.EvaluateResult`).
+@derive(std.Eq)
+pub enum EvaluateResult {
+    Success { realm: RealmId, result: std.json.Value },
+    Exception { realm: RealmId, exception_details: std.json.Value },
+}
+
+pub fn EvaluateResult.ok_value(r: EvaluateResult) -> Option<std.json.Value> {
+    match r {
+        .Success { realm: _, result } => .Some(result.clone()),
+        .Exception { .. } => .None,
+    }
+}
+
+pub fn EvaluateResult.is_exception(r: EvaluateResult) -> bool {
+    r is .Exception { .. }
+}
+
+pub fn EvaluateResult.from_json(v: std.json.Value) -> EvaluateResult fails { Error } {
+    let ctx: str = "script.EvaluateResult"
+    req_obj(v, ctx)?
+    let kind: str = req_str(v, "type", ctx)?
+    let realm: RealmId = RealmId.new(req_str(v, "realm", ctx)?)
+    match kind {
+        "success" => EvaluateResult.Success {
+            realm: move realm,
+            result: req_val(v, "result", ctx)?,
+        },
+        "exception" => EvaluateResult.Exception {
+            realm: move realm,
+            exception_details: req_val(v, "exceptionDetails", ctx)?,
+        },
+        _ => fail bidi_decode_err(ctx, "unknown EvaluateResult type '$kind'"),
+    }
+}
+
+/// Information about a single JavaScript realm (`script.RealmInfo`).
+@derive(std.Eq)
+pub struct RealmInfo {
+    pub realm: RealmId,
+    pub origin: str,
+    pub realm_type: str,
+    pub context: Option<BrowsingContextId> = .None,
+    pub extra: std.json.Value,
+}
+
+pub fn RealmInfo.from_json(v: std.json.Value) -> RealmInfo fails { Error } {
+    let ctx: str = "script.RealmInfo"
+    req_obj(v, ctx)?
+    let bc: Option<BrowsingContextId> = match opt_str(v, "context", ctx)? {
+        .Some(s) => .Some(BrowsingContextId.new(s)),
+        .None => .None,
+    }
+    let excluded: [str; 4] = ["realm", "origin", "type", "context"]
+    RealmInfo {
+        realm: RealmId.new(req_str(v, "realm", ctx)?),
+        origin: req_str(v, "origin", ctx)?,
+        realm_type: req_str(v, "type", ctx)?,
+        context: move bc,
+        extra: collect_extra_fields(v, excluded),
+    }
+}
+
+/// `script.evaluate` command.
+@derive(std.Eq)
+pub struct ScriptEvaluate {
+    pub expression: str,
+    pub target: Target,
+    pub await_promise: bool,
+    pub result_ownership: Option<ResultOwnership> = .None,
+    pub user_activation: Option<bool> = .None,
+}
+
+pub fn ScriptEvaluate.method() -> str {
+    "script.evaluate"
+}
+
+pub fn ScriptEvaluate.to_json(c: ScriptEvaluate) -> std.json.Value {
+    let b = std.json.object()
+    b.push("expression", thirtyfour.protocol.val_str(c.expression))
+    b.push("target", c.target.to_json())
+    b.push("awaitPromise", thirtyfour.protocol.val_bool(c.await_promise))
+    if c.result_ownership is .Some(ro) {
+        b.push("resultOwnership", ro.to_json())
+    }
+    if c.user_activation is .Some(ua) {
+        b.push("userActivation", thirtyfour.protocol.val_bool(ua))
+    }
+    b.finish()
+}
+
+pub fn ScriptEvaluate.send(
+    c: ScriptEvaluate,
+) -> EvaluateResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(ScriptEvaluate.method(), c.to_json())?
+    EvaluateResult.from_json(raw)?
+}
+
+/// `script.callFunction` command.
+@derive(std.Eq)
+pub struct ScriptCallFunction {
+    pub function_declaration: str,
+    pub await_promise: bool,
+    pub target: Target,
+    pub arguments: Vec<std.json.Value> = Vec.new<std.json.Value>(),
+    pub this_arg: Option<std.json.Value> = .None,
+    pub result_ownership: Option<ResultOwnership> = .None,
+    pub user_activation: Option<bool> = .None,
+}
+
+pub fn ScriptCallFunction.method() -> str {
+    "script.callFunction"
+}
+
+pub fn ScriptCallFunction.to_json(c: ScriptCallFunction) -> std.json.Value {
+    let b = std.json.object()
+    b.push("functionDeclaration", thirtyfour.protocol.val_str(c.function_declaration))
+    b.push("awaitPromise", thirtyfour.protocol.val_bool(c.await_promise))
+    b.push("target", c.target.to_json())
+    if !c.arguments.is_empty() {
+        b.push("arguments", thirtyfour.protocol.val_list(c.arguments.clone()))
+    }
+    if c.this_arg is .Some(t) {
+        b.push("this", t)
+    }
+    if c.result_ownership is .Some(ro) {
+        b.push("resultOwnership", ro.to_json())
+    }
+    if c.user_activation is .Some(ua) {
+        b.push("userActivation", thirtyfour.protocol.val_bool(ua))
+    }
+    b.finish()
+}
+
+pub fn ScriptCallFunction.send(
+    c: ScriptCallFunction,
+) -> EvaluateResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(ScriptCallFunction.method(), c.to_json())?
+    EvaluateResult.from_json(raw)?
+}
+
+/// `script.addPreloadScript` command.
+@derive(std.Eq)
+pub struct ScriptAddPreloadScript {
+    pub function_declaration: str,
+    pub arguments: Vec<std.json.Value> = Vec.new<std.json.Value>(),
+    pub sandbox: Option<str> = .None,
+    pub contexts: Vec<BrowsingContextId> = Vec.new<BrowsingContextId>(),
+}
+
+pub fn ScriptAddPreloadScript.method() -> str {
+    "script.addPreloadScript"
+}
+
+pub fn ScriptAddPreloadScript.to_json(c: ScriptAddPreloadScript) -> std.json.Value {
+    let b = std.json.object()
+    b.push("functionDeclaration", thirtyfour.protocol.val_str(c.function_declaration))
+    if !c.arguments.is_empty() {
+        b.push("arguments", thirtyfour.protocol.val_list(c.arguments.clone()))
+    }
+    if c.sandbox is .Some(sb) {
+        b.push("sandbox", thirtyfour.protocol.val_str(sb))
+    }
+    if !c.contexts.is_empty() {
+        b.push("contexts", contexts_to_json(c.contexts))
+    }
+    b.finish()
+}
+
+/// Response for `script.addPreloadScript`.
+@derive(std.Eq, std.Show)
+pub struct AddPreloadScriptResult {
+    pub script: PreloadScriptId,
+}
+
+pub fn AddPreloadScriptResult.from_json(
+    v: std.json.Value,
+) -> AddPreloadScriptResult fails { Error } {
+    let ctx: str = "script.addPreloadScript"
+    req_obj(v, ctx)?
+    AddPreloadScriptResult {
+        script: PreloadScriptId.new(req_str(v, "script", ctx)?),
+    }
+}
+
+pub fn ScriptAddPreloadScript.send(
+    c: ScriptAddPreloadScript,
+) -> AddPreloadScriptResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(ScriptAddPreloadScript.method(), c.to_json())?
+    AddPreloadScriptResult.from_json(raw)?
+}
+
+/// `script.removePreloadScript` command.
+@derive(std.Eq)
+pub struct ScriptRemovePreloadScript {
+    pub script: PreloadScriptId,
+}
+
+pub fn ScriptRemovePreloadScript.method() -> str {
+    "script.removePreloadScript"
+}
+
+pub fn ScriptRemovePreloadScript.to_json(c: ScriptRemovePreloadScript) -> std.json.Value {
+    let b = std.json.object()
+    b.push("script", c.script.to_json())
+    b.finish()
+}
+
+pub fn ScriptRemovePreloadScript.send(
+    c: ScriptRemovePreloadScript,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        ScriptRemovePreloadScript.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `script.getRealms` command.
+@derive(std.Eq)
+pub struct ScriptGetRealms {
+    pub context: Option<BrowsingContextId> = .None,
+    pub realm_type: Option<str> = .None,
+}
+
+pub fn ScriptGetRealms.method() -> str {
+    "script.getRealms"
+}
+
+pub fn ScriptGetRealms.to_json(c: ScriptGetRealms) -> std.json.Value {
+    let b = std.json.object()
+    if c.context is .Some(bc) {
+        b.push("context", bc.to_json())
+    }
+    if c.realm_type is .Some(rt) {
+        b.push("type", thirtyfour.protocol.val_str(rt))
+    }
+    b.finish()
+}
+
+/// Response for `script.getRealms`.
+@derive(std.Eq)
+pub struct GetRealmsResult {
+    pub realms: Vec<RealmInfo>,
+}
+
+pub fn GetRealmsResult.from_json(v: std.json.Value) -> GetRealmsResult fails { Error } {
+    let ctx: str = "script.getRealms"
+    req_obj(v, ctx)?
+    let raw_list: Vec<std.json.Value> = req_val_list(v, "realms", ctx)?
+    let out: Vec<RealmInfo> = Vec.with_capacity(raw_list.len())
+    for item in raw_list {
+        out.push(RealmInfo.from_json(item)?)
+    }
+    GetRealmsResult { realms: move out }
+}
+
+pub fn ScriptGetRealms.send(
+    c: ScriptGetRealms,
+) -> GetRealmsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(ScriptGetRealms.method(), c.to_json())?
+    GetRealmsResult.from_json(raw)?
+}
+
+/// `script.disown` command.
+@derive(std.Eq)
+pub struct ScriptDisown {
+    pub handles: Vec<str>,
+    pub target: Target,
+}
+
+pub fn ScriptDisown.method() -> str {
+    "script.disown"
+}
+
+pub fn ScriptDisown.to_json(c: ScriptDisown) -> std.json.Value {
+    let b = std.json.object()
+    b.push("handles", thirtyfour.protocol.val_str_list(c.handles))
+    b.push("target", c.target.to_json())
+    b.finish()
+}
+
+pub fn ScriptDisown.send(c: ScriptDisown) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(ScriptDisown.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+/// `script.realmCreated` event.
+@derive(std.Eq)
+pub struct RealmCreated {
+    pub info: RealmInfo,
+}
+
+pub fn RealmCreated.method() -> str {
+    "script.realmCreated"
+}
+
+pub fn RealmCreated.from_json(v: std.json.Value) -> RealmCreated fails { Error } {
+    RealmCreated { info: RealmInfo.from_json(v)? }
+}
+
+/// `script.realmDestroyed` event.
+@derive(std.Eq, std.Show)
+pub struct RealmDestroyed {
+    pub realm: RealmId,
+}
+
+pub fn RealmDestroyed.method() -> str {
+    "script.realmDestroyed"
+}
+
+pub fn RealmDestroyed.from_json(v: std.json.Value) -> RealmDestroyed fails { Error } {
+    let ctx: str = "script.realmDestroyed"
+    req_obj(v, ctx)?
+    RealmDestroyed {
+        realm: RealmId.new(req_str(v, "realm", ctx)?),
+    }
+}
+
+/// `script.message` event.
+@derive(std.Eq)
+pub struct ScriptMessage {
+    pub channel: ChannelId,
+    pub data: std.json.Value,
+    pub source: std.json.Value,
+}
+
+pub fn ScriptMessage.method() -> str {
+    "script.message"
+}
+
+pub fn ScriptMessage.from_json(v: std.json.Value) -> ScriptMessage fails { Error } {
+    let ctx: str = "script.message"
+    req_obj(v, ctx)?
+    ScriptMessage {
+        channel: ChannelId.new(req_str(v, "channel", ctx)?),
+        data: req_val(v, "data", ctx)?,
+        source: req_val(v, "source", ctx)?,
+    }
+}

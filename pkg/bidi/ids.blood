@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// 12 opaque string W3C WebDriver BiDi identifier newtypes
+// ---------------------------------------------------------------------------
+
+/// Identifier for a browsing context (`browsingContext.BrowsingContext`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct BrowsingContextId {
+    pub id: str,
+}
+
+pub fn BrowsingContextId.new(id: str) -> BrowsingContextId {
+    BrowsingContextId { id: id.clone() }
+}
+
+pub fn BrowsingContextId.as_str(x: BrowsingContextId) -> view str {
+    x.id
+}
+
+pub fn BrowsingContextId.to_json(x: BrowsingContextId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn BrowsingContextId.from_json(v: std.json.Value) -> BrowsingContextId fails { Error } {
+    match v.as_str() {
+        .Some(s) => BrowsingContextId { id: move s },
+        .None => fail bidi_decode_err("BrowsingContextId", "expected JSON string"),
+    }
+}
+
+impl std.Show for BrowsingContextId {
+    fn show(x: BrowsingContextId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a navigation (`browsingContext.Navigation`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct NavigationId {
+    pub id: str,
+}
+
+pub fn NavigationId.new(id: str) -> NavigationId {
+    NavigationId { id: id.clone() }
+}
+
+pub fn NavigationId.as_str(x: NavigationId) -> view str {
+    x.id
+}
+
+pub fn NavigationId.to_json(x: NavigationId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn NavigationId.from_json(v: std.json.Value) -> NavigationId fails { Error } {
+    match v.as_str() {
+        .Some(s) => NavigationId { id: move s },
+        .None => fail bidi_decode_err("NavigationId", "expected JSON string"),
+    }
+}
+
+impl std.Show for NavigationId {
+    fn show(x: NavigationId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a JavaScript realm (`script.Realm`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct RealmId {
+    pub id: str,
+}
+
+pub fn RealmId.new(id: str) -> RealmId {
+    RealmId { id: id.clone() }
+}
+
+pub fn RealmId.as_str(x: RealmId) -> view str {
+    x.id
+}
+
+pub fn RealmId.to_json(x: RealmId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn RealmId.from_json(v: std.json.Value) -> RealmId fails { Error } {
+    match v.as_str() {
+        .Some(s) => RealmId { id: move s },
+        .None => fail bidi_decode_err("RealmId", "expected JSON string"),
+    }
+}
+
+impl std.Show for RealmId {
+    fn show(x: RealmId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a preload script (`script.PreloadScript`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct PreloadScriptId {
+    pub id: str,
+}
+
+pub fn PreloadScriptId.new(id: str) -> PreloadScriptId {
+    PreloadScriptId { id: id.clone() }
+}
+
+pub fn PreloadScriptId.as_str(x: PreloadScriptId) -> view str {
+    x.id
+}
+
+pub fn PreloadScriptId.to_json(x: PreloadScriptId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn PreloadScriptId.from_json(v: std.json.Value) -> PreloadScriptId fails { Error } {
+    match v.as_str() {
+        .Some(s) => PreloadScriptId { id: move s },
+        .None => fail bidi_decode_err("PreloadScriptId", "expected JSON string"),
+    }
+}
+
+impl std.Show for PreloadScriptId {
+    fn show(x: PreloadScriptId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a network request (`network.Request`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct RequestId {
+    pub id: str,
+}
+
+pub fn RequestId.new(id: str) -> RequestId {
+    RequestId { id: id.clone() }
+}
+
+pub fn RequestId.as_str(x: RequestId) -> view str {
+    x.id
+}
+
+pub fn RequestId.to_json(x: RequestId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn RequestId.from_json(v: std.json.Value) -> RequestId fails { Error } {
+    match v.as_str() {
+        .Some(s) => RequestId { id: move s },
+        .None => fail bidi_decode_err("RequestId", "expected JSON string"),
+    }
+}
+
+impl std.Show for RequestId {
+    fn show(x: RequestId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a network interception (`network.Intercept`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct InterceptId {
+    pub id: str,
+}
+
+pub fn InterceptId.new(id: str) -> InterceptId {
+    InterceptId { id: id.clone() }
+}
+
+pub fn InterceptId.as_str(x: InterceptId) -> view str {
+    x.id
+}
+
+pub fn InterceptId.to_json(x: InterceptId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn InterceptId.from_json(v: std.json.Value) -> InterceptId fails { Error } {
+    match v.as_str() {
+        .Some(s) => InterceptId { id: move s },
+        .None => fail bidi_decode_err("InterceptId", "expected JSON string"),
+    }
+}
+
+impl std.Show for InterceptId {
+    fn show(x: InterceptId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a user context (`browser.UserContext`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct UserContextId {
+    pub id: str,
+}
+
+pub fn UserContextId.new(id: str) -> UserContextId {
+    UserContextId { id: id.clone() }
+}
+
+pub fn UserContextId.as_str(x: UserContextId) -> view str {
+    x.id
+}
+
+pub fn UserContextId.to_json(x: UserContextId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn UserContextId.from_json(v: std.json.Value) -> UserContextId fails { Error } {
+    match v.as_str() {
+        .Some(s) => UserContextId { id: move s },
+        .None => fail bidi_decode_err("UserContextId", "expected JSON string"),
+    }
+}
+
+impl std.Show for UserContextId {
+    fn show(x: UserContextId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Opaque identifier for a script-shared DOM node (`sharedId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct NodeId {
+    pub id: str,
+}
+
+pub fn NodeId.new(id: str) -> NodeId {
+    NodeId { id: id.clone() }
+}
+
+pub fn NodeId.as_str(x: NodeId) -> view str {
+    x.id
+}
+
+pub fn NodeId.to_json(x: NodeId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn NodeId.from_json(v: std.json.Value) -> NodeId fails { Error } {
+    match v.as_str() {
+        .Some(s) => NodeId { id: move s },
+        .None => fail bidi_decode_err("NodeId", "expected JSON string"),
+    }
+}
+
+impl std.Show for NodeId {
+    fn show(x: NodeId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a script message channel (`script.Channel`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct ChannelId {
+    pub id: str,
+}
+
+pub fn ChannelId.new(id: str) -> ChannelId {
+    ChannelId { id: id.clone() }
+}
+
+pub fn ChannelId.as_str(x: ChannelId) -> view str {
+    x.id
+}
+
+pub fn ChannelId.to_json(x: ChannelId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn ChannelId.from_json(v: std.json.Value) -> ChannelId fails { Error } {
+    match v.as_str() {
+        .Some(s) => ChannelId { id: move s },
+        .None => fail bidi_decode_err("ChannelId", "expected JSON string"),
+    }
+}
+
+impl std.Show for ChannelId {
+    fn show(x: ChannelId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for an OS-level browser window (`browser.ClientWindow`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct ClientWindowId {
+    pub id: str,
+}
+
+pub fn ClientWindowId.new(id: str) -> ClientWindowId {
+    ClientWindowId { id: id.clone() }
+}
+
+pub fn ClientWindowId.as_str(x: ClientWindowId) -> view str {
+    x.id
+}
+
+pub fn ClientWindowId.to_json(x: ClientWindowId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn ClientWindowId.from_json(v: std.json.Value) -> ClientWindowId fails { Error } {
+    match v.as_str() {
+        .Some(s) => ClientWindowId { id: move s },
+        .None => fail bidi_decode_err("ClientWindowId", "expected JSON string"),
+    }
+}
+
+impl std.Show for ClientWindowId {
+    fn show(x: ClientWindowId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a network data collector (`network.Collector`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct CollectorId {
+    pub id: str,
+}
+
+pub fn CollectorId.new(id: str) -> CollectorId {
+    CollectorId { id: id.clone() }
+}
+
+pub fn CollectorId.as_str(x: CollectorId) -> view str {
+    x.id
+}
+
+pub fn CollectorId.to_json(x: CollectorId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn CollectorId.from_json(v: std.json.Value) -> CollectorId fails { Error } {
+    match v.as_str() {
+        .Some(s) => CollectorId { id: move s },
+        .None => fail bidi_decode_err("CollectorId", "expected JSON string"),
+    }
+}
+
+impl std.Show for CollectorId {
+    fn show(x: CollectorId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for an installed web extension (`webExtension.Extension`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct ExtensionId {
+    pub id: str,
+}
+
+pub fn ExtensionId.new(id: str) -> ExtensionId {
+    ExtensionId { id: id.clone() }
+}
+
+pub fn ExtensionId.as_str(x: ExtensionId) -> view str {
+    x.id
+}
+
+pub fn ExtensionId.to_json(x: ExtensionId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn ExtensionId.from_json(v: std.json.Value) -> ExtensionId fails { Error } {
+    match v.as_str() {
+        .Some(s) => ExtensionId { id: move s },
+        .None => fail bidi_decode_err("ExtensionId", "expected JSON string"),
+    }
+}
+
+impl std.Show for ExtensionId {
+    fn show(x: ExtensionId, mut s: str) {
+        s.push(x.id)
+    }
+}

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// input.* — performActions, releaseActions, setFiles, fileDialogOpened
+// ---------------------------------------------------------------------------
+
+/// Wrap a `NodeId` in the W3C BiDi `script.SharedReference` JSON shape (`{"sharedId": ...}`).
+pub fn shared_reference(node: NodeId) -> std.json.Value {
+    let b = std.json.object()
+    b.push("sharedId", node.to_json())
+    b.finish()
+}
+
+/// `input.performActions` command.
+@derive(std.Eq)
+pub struct InputPerformActions {
+    pub context: BrowsingContextId,
+    pub actions: Vec<std.json.Value>,
+}
+
+pub fn InputPerformActions.method() -> str {
+    "input.performActions"
+}
+
+pub fn InputPerformActions.to_json(c: InputPerformActions) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    b.push("actions", thirtyfour.protocol.val_list(c.actions.clone()))
+    b.finish()
+}
+
+pub fn InputPerformActions.send(
+    c: InputPerformActions,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(InputPerformActions.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `input.releaseActions` command.
+@derive(std.Eq)
+pub struct InputReleaseActions {
+    pub context: BrowsingContextId,
+}
+
+pub fn InputReleaseActions.method() -> str {
+    "input.releaseActions"
+}
+
+pub fn InputReleaseActions.to_json(c: InputReleaseActions) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    b.finish()
+}
+
+pub fn InputReleaseActions.send(
+    c: InputReleaseActions,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(InputReleaseActions.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `input.setFiles` command.
+@derive(std.Eq)
+pub struct InputSetFiles {
+    pub context: BrowsingContextId,
+    pub element: std.json.Value,
+    pub files: Vec<str>,
+}
+
+pub fn InputSetFiles.method() -> str {
+    "input.setFiles"
+}
+
+pub fn InputSetFiles.to_json(c: InputSetFiles) -> std.json.Value {
+    let b = std.json.object()
+    b.push("context", c.context.to_json())
+    b.push("element", c.element)
+    b.push("files", thirtyfour.protocol.val_str_list(c.files))
+    b.finish()
+}
+
+pub fn InputSetFiles.send(c: InputSetFiles) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(InputSetFiles.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `input.fileDialogOpened` event.
+@derive(std.Eq)
+pub struct InputFileDialogOpened {
+    pub context: BrowsingContextId,
+    pub multiple: bool,
+    pub user_context: Option<UserContextId> = .None,
+    pub element: Option<std.json.Value> = .None,
+}
+
+pub fn InputFileDialogOpened.method() -> str {
+    "input.fileDialogOpened"
+}
+
+pub fn InputFileDialogOpened.from_json(v: std.json.Value) -> InputFileDialogOpened fails { Error } {
+    let ctx: str = "input.fileDialogOpened"
+    req_obj(v, ctx)?
+    let uc: Option<UserContextId> = match opt_str(v, "userContext", ctx)? {
+        .Some(s) => .Some(UserContextId.new(s)),
+        .None => .None,
+    }
+    InputFileDialogOpened {
+        context: BrowsingContextId.new(req_str(v, "context", ctx)?),
+        multiple: req_bool(v, "multiple", ctx)?,
+        user_context: move uc,
+        element: opt_val(v, "element"),
+    }
+}

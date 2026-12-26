@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// network.* enums, auth types, and all 13 W3C BiDi commands
+// ---------------------------------------------------------------------------
+
+/// Interception lifecycle phase (`network.InterceptPhase`).
+@derive(std.Eq)
+pub enum InterceptPhase {
+    BeforeRequestSent,
+    ResponseStarted,
+    AuthRequired,
+    Unknown(str),
+}
+
+pub fn InterceptPhase.as_str(p: InterceptPhase) -> str {
+    match p {
+        .BeforeRequestSent => "beforeRequestSent",
+        .ResponseStarted => "responseStarted",
+        .AuthRequired => "authRequired",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn InterceptPhase.from_str(s: str) -> InterceptPhase {
+    match s {
+        "beforeRequestSent" => .BeforeRequestSent,
+        "responseStarted" => .ResponseStarted,
+        "authRequired" => .AuthRequired,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn InterceptPhase.to_json(p: InterceptPhase) -> std.json.Value {
+    thirtyfour.protocol.val_str(p.as_str())
+}
+
+pub fn InterceptPhase.from_json(v: std.json.Value) -> InterceptPhase fails { Error } {
+    match v.as_str() {
+        .Some(s) => InterceptPhase.from_str(s),
+        .None => fail bidi_decode_err("InterceptPhase", "expected JSON string"),
+    }
+}
+
+/// HTTP cache behavior (`network.setCacheBehavior`).
+@derive(std.Eq)
+pub enum CacheBehavior {
+    Default,
+    Bypass,
+    Unknown(str),
+}
+
+pub fn CacheBehavior.as_str(c: CacheBehavior) -> str {
+    match c {
+        .Default => "default",
+        .Bypass => "bypass",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn CacheBehavior.from_str(s: str) -> CacheBehavior {
+    match s {
+        "default" => .Default,
+        "bypass" => .Bypass,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn CacheBehavior.to_json(c: CacheBehavior) -> std.json.Value {
+    thirtyfour.protocol.val_str(c.as_str())
+}
+
+pub fn CacheBehavior.from_json(v: std.json.Value) -> CacheBehavior fails { Error } {
+    match v.as_str() {
+        .Some(s) => CacheBehavior.from_str(s),
+        .None => fail bidi_decode_err("CacheBehavior", "expected JSON string"),
+    }
+}
+
+/// Captured network body kind (`network.DataType`).
+@derive(std.Eq)
+pub enum DataType {
+    Request,
+    Response,
+    Unknown(str),
+}
+
+pub fn DataType.as_str(d: DataType) -> str {
+    match d {
+        .Request => "request",
+        .Response => "response",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn DataType.from_str(s: str) -> DataType {
+    match s {
+        "request" => .Request,
+        "response" => .Response,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn DataType.to_json(d: DataType) -> std.json.Value {
+    thirtyfour.protocol.val_str(d.as_str())
+}
+
+pub fn DataType.from_json(v: std.json.Value) -> DataType fails { Error } {
+    match v.as_str() {
+        .Some(s) => DataType.from_str(s),
+        .None => fail bidi_decode_err("DataType", "expected JSON string"),
+    }
+}
+
+/// Storage backing for a network data collector (`network.CollectorType`).
+@derive(std.Eq)
+pub enum CollectorType {
+    Blob,
+    Unknown(str),
+}
+
+pub fn CollectorType.as_str(c: CollectorType) -> str {
+    match c {
+        .Blob => "blob",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn CollectorType.from_str(s: str) -> CollectorType {
+    match s {
+        "blob" => .Blob,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn CollectorType.to_json(c: CollectorType) -> std.json.Value {
+    thirtyfour.protocol.val_str(c.as_str())
+}
+
+pub fn CollectorType.from_json(v: std.json.Value) -> CollectorType fails { Error } {
+    match v.as_str() {
+        .Some(s) => CollectorType.from_str(s),
+        .None => fail bidi_decode_err("CollectorType", "expected JSON string"),
+    }
+}
+
+/// Basic-auth credentials (`network.AuthCredentials`).
+@derive(std.Eq)
+pub struct AuthCredentials {
+    pub auth_type: str,
+    pub username: str,
+    pub password: str,
+}
+
+pub fn AuthCredentials.basic(username: str, password: str) -> AuthCredentials {
+    AuthCredentials {
+        auth_type: "password",
+        username: username.clone(),
+        password: password.clone(),
+    }
+}
+
+pub fn AuthCredentials.to_json(c: AuthCredentials) -> std.json.Value {
+    let b = std.json.object()
+    b.push("type", thirtyfour.protocol.val_str(c.auth_type))
+    b.push("username", thirtyfour.protocol.val_str(c.username))
+    b.push("password", thirtyfour.protocol.val_str(c.password))
+    b.finish()
+}
+
+/// Action for `network.continueWithAuth` (`"provideCredentials"`, `"cancel"`, `"default"`).
+@derive(std.Eq)
+pub enum AuthAction {
+    ProvideCredentials { credentials: AuthCredentials },
+    Cancel,
+    Default,
+}
+
+/// `network.addIntercept` command.
+@derive(std.Eq)
+pub struct NetworkAddIntercept {
+    pub phases: Vec<InterceptPhase>,
+    pub contexts: Vec<BrowsingContextId> = Vec.new<BrowsingContextId>(),
+    pub url_patterns: Option<Vec<std.json.Value>> = .None,
+}
+
+pub fn NetworkAddIntercept.method() -> str {
+    "network.addIntercept"
+}
+
+pub fn NetworkAddIntercept.to_json(c: NetworkAddIntercept) -> std.json.Value {
+    let b = std.json.object()
+    let phase_vals: Vec<std.json.Value> = Vec.with_capacity(c.phases.len())
+    for p in c.phases {
+        phase_vals.push(p.to_json())
+    }
+    b.push("phases", thirtyfour.protocol.val_list(move phase_vals))
+    if !c.contexts.is_empty() {
+        b.push("contexts", contexts_to_json(c.contexts))
+    }
+    if c.url_patterns is .Some(pats) {
+        b.push("urlPatterns", thirtyfour.protocol.val_list(pats.clone()))
+    }
+    b.finish()
+}
+
+/// Response for `network.addIntercept`.
+@derive(std.Eq, std.Show)
+pub struct AddInterceptResult {
+    pub intercept: InterceptId,
+}
+
+pub fn AddInterceptResult.from_json(v: std.json.Value) -> AddInterceptResult fails { Error } {
+    let ctx: str = "network.addIntercept"
+    req_obj(v, ctx)?
+    AddInterceptResult {
+        intercept: InterceptId.new(req_str(v, "intercept", ctx)?),
+    }
+}
+
+pub fn NetworkAddIntercept.send(
+    c: NetworkAddIntercept,
+) -> AddInterceptResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkAddIntercept.method(), c.to_json())?
+    AddInterceptResult.from_json(raw)?
+}
+
+/// `network.removeIntercept` command.
+@derive(std.Eq)
+pub struct NetworkRemoveIntercept {
+    pub intercept: InterceptId,
+}
+
+pub fn NetworkRemoveIntercept.method() -> str {
+    "network.removeIntercept"
+}
+
+pub fn NetworkRemoveIntercept.to_json(c: NetworkRemoveIntercept) -> std.json.Value {
+    let b = std.json.object()
+    b.push("intercept", c.intercept.to_json())
+    b.finish()
+}
+
+pub fn NetworkRemoveIntercept.send(
+    c: NetworkRemoveIntercept,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkRemoveIntercept.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.continueRequest` command.
+@derive(std.Eq)
+pub struct NetworkContinueRequest {
+    pub request: RequestId,
+    pub body: Option<std.json.Value> = .None,
+    pub cookies: Option<Vec<std.json.Value>> = .None,
+    pub headers: Option<Vec<std.json.Value>> = .None,
+    pub method: Option<str> = .None,
+    pub url: Option<str> = .None,
+}
+
+pub fn NetworkContinueRequest.method() -> str {
+    "network.continueRequest"
+}
+
+pub fn NetworkContinueRequest.to_json(c: NetworkContinueRequest) -> std.json.Value {
+    let b = std.json.object()
+    b.push("request", c.request.to_json())
+    if c.body is .Some(v) {
+        b.push("body", v)
+    }
+    if c.cookies is .Some(v) {
+        b.push("cookies", thirtyfour.protocol.val_list(v.clone()))
+    }
+    if c.headers is .Some(v) {
+        b.push("headers", thirtyfour.protocol.val_list(v.clone()))
+    }
+    if c.method is .Some(v) {
+        b.push("method", thirtyfour.protocol.val_str(v))
+    }
+    if c.url is .Some(v) {
+        b.push("url", thirtyfour.protocol.val_str(v))
+    }
+    b.finish()
+}
+
+pub fn NetworkContinueRequest.send(
+    c: NetworkContinueRequest,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkContinueRequest.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.continueResponse` command.
+@derive(std.Eq)
+pub struct NetworkContinueResponse {
+    pub request: RequestId,
+    pub cookies: Option<Vec<std.json.Value>> = .None,
+    pub credentials: Option<std.json.Value> = .None,
+    pub headers: Option<Vec<std.json.Value>> = .None,
+    pub reason_phrase: Option<str> = .None,
+    pub status_code: Option<u16> = .None,
+}
+
+pub fn NetworkContinueResponse.method() -> str {
+    "network.continueResponse"
+}
+
+pub fn NetworkContinueResponse.to_json(c: NetworkContinueResponse) -> std.json.Value {
+    let b = std.json.object()
+    b.push("request", c.request.to_json())
+    if c.cookies is .Some(v) {
+        b.push("cookies", thirtyfour.protocol.val_list(v.clone()))
+    }
+    if c.credentials is .Some(v) {
+        b.push("credentials", v)
+    }
+    if c.headers is .Some(v) {
+        b.push("headers", thirtyfour.protocol.val_list(v.clone()))
+    }
+    if c.reason_phrase is .Some(v) {
+        b.push("reasonPhrase", thirtyfour.protocol.val_str(v))
+    }
+    if c.status_code is .Some(v) {
+        b.push("statusCode", thirtyfour.protocol.val_u64(v.to_u64()))
+    }
+    b.finish()
+}
+
+pub fn NetworkContinueResponse.send(
+    c: NetworkContinueResponse,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkContinueResponse.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.continueWithAuth` command.
+@derive(std.Eq)
+pub struct NetworkContinueWithAuth {
+    pub request: RequestId,
+    pub action: AuthAction,
+}
+
+pub fn NetworkContinueWithAuth.method() -> str {
+    "network.continueWithAuth"
+}
+
+pub fn NetworkContinueWithAuth.to_json(c: NetworkContinueWithAuth) -> std.json.Value {
+    let b = std.json.object()
+    b.push("request", c.request.to_json())
+    match c.action {
+        .ProvideCredentials { credentials } => {
+            b.push("action", thirtyfour.protocol.val_str("provideCredentials"))
+            b.push("credentials", credentials.to_json())
+        },
+        .Cancel => {
+            b.push("action", thirtyfour.protocol.val_str("cancel"))
+        },
+        .Default => {
+            b.push("action", thirtyfour.protocol.val_str("default"))
+        },
+    }
+    b.finish()
+}
+
+pub fn NetworkContinueWithAuth.send(
+    c: NetworkContinueWithAuth,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkContinueWithAuth.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.failRequest` command.
+@derive(std.Eq)
+pub struct NetworkFailRequest {
+    pub request: RequestId,
+}
+
+pub fn NetworkFailRequest.method() -> str {
+    "network.failRequest"
+}
+
+pub fn NetworkFailRequest.to_json(c: NetworkFailRequest) -> std.json.Value {
+    let b = std.json.object()
+    b.push("request", c.request.to_json())
+    b.finish()
+}
+
+pub fn NetworkFailRequest.send(
+    c: NetworkFailRequest,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkFailRequest.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.provideResponse` command.
+@derive(std.Eq)
+pub struct NetworkProvideResponse {
+    pub request: RequestId,
+    pub body: Option<std.json.Value> = .None,
+    pub cookies: Option<Vec<std.json.Value>> = .None,
+    pub headers: Option<Vec<std.json.Value>> = .None,
+    pub reason_phrase: Option<str> = .None,
+    pub status_code: Option<u16> = .None,
+}
+
+pub fn NetworkProvideResponse.method() -> str {
+    "network.provideResponse"
+}
+
+pub fn NetworkProvideResponse.to_json(c: NetworkProvideResponse) -> std.json.Value {
+    let b = std.json.object()
+    b.push("request", c.request.to_json())
+    if c.body is .Some(v) {
+        b.push("body", v)
+    }
+    if c.cookies is .Some(v) {
+        b.push("cookies", thirtyfour.protocol.val_list(v.clone()))
+    }
+    if c.headers is .Some(v) {
+        b.push("headers", thirtyfour.protocol.val_list(v.clone()))
+    }
+    if c.reason_phrase is .Some(v) {
+        b.push("reasonPhrase", thirtyfour.protocol.val_str(v))
+    }
+    if c.status_code is .Some(v) {
+        b.push("statusCode", thirtyfour.protocol.val_u64(v.to_u64()))
+    }
+    b.finish()
+}
+
+pub fn NetworkProvideResponse.send(
+    c: NetworkProvideResponse,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkProvideResponse.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.setCacheBehavior` command.
+/// Per W3C WebDriver BiDi, accepts `cacheBehavior` and optional `contexts` scoping only.
+@derive(std.Eq)
+pub struct NetworkSetCacheBehavior {
+    pub cache_behavior: CacheBehavior,
+    pub contexts: Vec<BrowsingContextId> = Vec.new<BrowsingContextId>(),
+}
+
+pub fn NetworkSetCacheBehavior.method() -> str {
+    "network.setCacheBehavior"
+}
+
+pub fn NetworkSetCacheBehavior.to_json(c: NetworkSetCacheBehavior) -> std.json.Value {
+    let b = std.json.object()
+    b.push("cacheBehavior", c.cache_behavior.to_json())
+    if !c.contexts.is_empty() {
+        b.push("contexts", contexts_to_json(c.contexts))
+    }
+    b.finish()
+}
+
+pub fn NetworkSetCacheBehavior.send(
+    c: NetworkSetCacheBehavior,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkSetCacheBehavior.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.addDataCollector` command.
+@derive(std.Eq)
+pub struct NetworkAddDataCollector {
+    pub data_types: Vec<DataType>,
+    pub max_encoded_data_size: u64,
+    pub collector_type: Option<CollectorType> = .None,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn NetworkAddDataCollector.method() -> str {
+    "network.addDataCollector"
+}
+
+pub fn NetworkAddDataCollector.to_json(c: NetworkAddDataCollector) -> std.json.Value {
+    let b = std.json.object()
+    let dt_vals: Vec<std.json.Value> = Vec.with_capacity(c.data_types.len())
+    for dt in c.data_types {
+        dt_vals.push(dt.to_json())
+    }
+    b.push("dataTypes", thirtyfour.protocol.val_list(move dt_vals))
+    b.push("maxEncodedDataSize", thirtyfour.protocol.val_u64(c.max_encoded_data_size))
+    if c.collector_type is .Some(ct) {
+        b.push("collectorType", ct.to_json())
+    }
+    if c.contexts is .Some(ctxs) {
+        b.push("contexts", contexts_to_json(ctxs))
+    }
+    if c.user_contexts is .Some(ucs) {
+        b.push("userContexts", user_contexts_to_json(ucs))
+    }
+    b.finish()
+}
+
+/// Response for `network.addDataCollector`.
+@derive(std.Eq, std.Show)
+pub struct AddDataCollectorResult {
+    pub collector: CollectorId,
+}
+
+pub fn AddDataCollectorResult.from_json(
+    v: std.json.Value,
+) -> AddDataCollectorResult fails { Error } {
+    let ctx: str = "network.addDataCollector"
+    req_obj(v, ctx)?
+    AddDataCollectorResult {
+        collector: CollectorId.new(req_str(v, "collector", ctx)?),
+    }
+}
+
+pub fn NetworkAddDataCollector.send(
+    c: NetworkAddDataCollector,
+) -> AddDataCollectorResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkAddDataCollector.method(), c.to_json())?
+    AddDataCollectorResult.from_json(raw)?
+}
+
+/// `network.removeDataCollector` command.
+@derive(std.Eq)
+pub struct NetworkRemoveDataCollector {
+    pub collector: CollectorId,
+}
+
+pub fn NetworkRemoveDataCollector.method() -> str {
+    "network.removeDataCollector"
+}
+
+pub fn NetworkRemoveDataCollector.to_json(c: NetworkRemoveDataCollector) -> std.json.Value {
+    let b = std.json.object()
+    b.push("collector", c.collector.to_json())
+    b.finish()
+}
+
+pub fn NetworkRemoveDataCollector.send(
+    c: NetworkRemoveDataCollector,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        NetworkRemoveDataCollector.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `network.getData` command.
+@derive(std.Eq)
+pub struct NetworkGetData {
+    pub data_type: DataType,
+    pub request: RequestId,
+    pub collector: Option<CollectorId> = .None,
+    pub disown: Option<bool> = .None,
+}
+
+pub fn NetworkGetData.method() -> str {
+    "network.getData"
+}
+
+pub fn NetworkGetData.to_json(c: NetworkGetData) -> std.json.Value {
+    let b = std.json.object()
+    b.push("dataType", c.data_type.to_json())
+    b.push("request", c.request.to_json())
+    if c.collector is .Some(col) {
+        b.push("collector", col.to_json())
+    }
+    if c.disown is .Some(d) {
+        b.push("disown", thirtyfour.protocol.val_bool(d))
+    }
+    b.finish()
+}
+
+/// Response for `network.getData`.
+@derive(std.Eq)
+pub struct GetDataResult {
+    pub bytes: std.json.Value,
+}
+
+pub fn GetDataResult.from_json(v: std.json.Value) -> GetDataResult fails { Error } {
+    let ctx: str = "network.getData"
+    req_obj(v, ctx)?
+    GetDataResult {
+        bytes: req_val(v, "bytes", ctx)?,
+    }
+}
+
+pub fn NetworkGetData.send(
+    c: NetworkGetData,
+) -> GetDataResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkGetData.method(), c.to_json())?
+    GetDataResult.from_json(raw)?
+}
+
+/// `network.disownData` command.
+@derive(std.Eq)
+pub struct NetworkDisownData {
+    pub data_type: DataType,
+    pub collector: CollectorId,
+    pub request: RequestId,
+}
+
+pub fn NetworkDisownData.method() -> str {
+    "network.disownData"
+}
+
+pub fn NetworkDisownData.to_json(c: NetworkDisownData) -> std.json.Value {
+    let b = std.json.object()
+    b.push("dataType", c.data_type.to_json())
+    b.push("collector", c.collector.to_json())
+    b.push("request", c.request.to_json())
+    b.finish()
+}
+
+pub fn NetworkDisownData.send(
+    c: NetworkDisownData,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkDisownData.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `network.setExtraHeaders` command.
+@derive(std.Eq)
+pub struct NetworkSetExtraHeaders {
+    pub headers: Vec<std.json.Value>,
+    pub contexts: Option<Vec<BrowsingContextId>> = .None,
+    pub user_contexts: Option<Vec<UserContextId>> = .None,
+}
+
+pub fn NetworkSetExtraHeaders.method() -> str {
+    "network.setExtraHeaders"
+}
+
+pub fn NetworkSetExtraHeaders.to_json(c: NetworkSetExtraHeaders) -> std.json.Value {
+    let b = std.json.object()
+    b.push("headers", thirtyfour.protocol.val_list(c.headers.clone()))
+    if c.contexts is .Some(ctxs) {
+        b.push("contexts", contexts_to_json(ctxs))
+    }
+    if c.user_contexts is .Some(ucs) {
+        b.push("userContexts", user_contexts_to_json(ucs))
+    }
+    b.finish()
+}
+
+pub fn NetworkSetExtraHeaders.send(
+    c: NetworkSetExtraHeaders,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkSetExtraHeaders.method(), c.to_json())?
+    Empty.from_json(raw)?
+}

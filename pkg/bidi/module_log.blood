@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// log.* — LogLevel, log.entryAdded (event-only module)
+// ---------------------------------------------------------------------------
+
+/// Severity level for `log.entryAdded` (`log.LogLevel`).
+@derive(std.Eq)
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Unknown(str),
+}
+
+pub fn LogLevel.as_str(l: LogLevel) -> str {
+    match l {
+        .Debug => "debug",
+        .Info => "info",
+        .Warn => "warn",
+        .Error => "error",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn LogLevel.from_str(s: str) -> LogLevel {
+    match s {
+        "debug" => .Debug,
+        "info" => .Info,
+        "warn" => .Warn,
+        "error" => .Error,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn LogLevel.to_json(l: LogLevel) -> std.json.Value {
+    thirtyfour.protocol.val_str(l.as_str())
+}
+
+pub fn LogLevel.from_json(v: std.json.Value) -> LogLevel fails { Error } {
+    match v.as_str() {
+        .Some(s) => LogLevel.from_str(s),
+        .None => fail bidi_decode_err("LogLevel", "expected JSON string"),
+    }
+}
+
+/// `log.entryAdded` event.
+@derive(std.Eq)
+pub struct LogEntryAdded {
+    pub entry_type: str,
+    pub level: LogLevel,
+    pub source: std.json.Value,
+    pub text: Option<str> = .None,
+    pub timestamp: u64,
+    pub stack_trace: std.json.Value,
+    pub realm: Option<RealmId> = .None,
+    pub extra: std.json.Value,
+}
+
+pub fn LogEntryAdded.method() -> str {
+    "log.entryAdded"
+}
+
+pub fn LogEntryAdded.from_json(v: std.json.Value) -> LogEntryAdded fails { Error } {
+    let ctx: str = "log.entryAdded"
+    req_obj(v, ctx)?
+    let realm: Option<RealmId> = match opt_str(v, "realm", ctx)? {
+        .Some(s) => .Some(RealmId.new(s)),
+        .None => .None,
+    }
+    let excluded: [str; 7] = [
+        "type",
+        "level",
+        "source",
+        "text",
+        "timestamp",
+        "stackTrace",
+        "realm",
+    ]
+    LogEntryAdded {
+        entry_type: req_str(v, "type", ctx)?,
+        level: LogLevel.from_str(req_str(v, "level", ctx)?),
+        source: val_or_null(v, "source"),
+        text: opt_str(v, "text", ctx)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        stack_trace: val_or_null(v, "stackTrace"),
+        realm: move realm,
+        extra: collect_extra_fields(v, excluded),
+    }
+}

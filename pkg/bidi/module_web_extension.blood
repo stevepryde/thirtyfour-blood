@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// webExtension.* — ExtensionData, install, uninstall
+// ---------------------------------------------------------------------------
+
+/// Source of a web extension to install (`webExtension.ExtensionData`).
+@derive(std.Eq)
+pub enum ExtensionData {
+    Path { path: str },
+    ArchivePath { path: str },
+    Base64 { value: str },
+}
+
+pub fn ExtensionData.to_json(d: ExtensionData) -> std.json.Value {
+    let b = std.json.object()
+    match d {
+        .Path { path } => {
+            b.push("type", thirtyfour.protocol.val_str("path"))
+            b.push("path", thirtyfour.protocol.val_str(path))
+        },
+        .ArchivePath { path } => {
+            b.push("type", thirtyfour.protocol.val_str("archivePath"))
+            b.push("path", thirtyfour.protocol.val_str(path))
+        },
+        .Base64 { value } => {
+            b.push("type", thirtyfour.protocol.val_str("base64"))
+            b.push("value", thirtyfour.protocol.val_str(value))
+        },
+    }
+    b.finish()
+}
+
+/// `webExtension.install` command.
+@derive(std.Eq)
+pub struct WebExtensionInstall {
+    pub extension_data: ExtensionData,
+}
+
+pub fn WebExtensionInstall.method() -> str {
+    "webExtension.install"
+}
+
+pub fn WebExtensionInstall.to_json(c: WebExtensionInstall) -> std.json.Value {
+    let b = std.json.object()
+    b.push("extensionData", c.extension_data.to_json())
+    b.finish()
+}
+
+/// Response for `webExtension.install`.
+@derive(std.Eq, std.Show)
+pub struct InstallResult {
+    pub extension: ExtensionId,
+}
+
+pub fn InstallResult.from_json(v: std.json.Value) -> InstallResult fails { Error } {
+    let ctx: str = "webExtension.install"
+    req_obj(v, ctx)?
+    InstallResult {
+        extension: ExtensionId.new(req_str(v, "extension", ctx)?),
+    }
+}
+
+pub fn WebExtensionInstall.send(
+    c: WebExtensionInstall,
+) -> InstallResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(WebExtensionInstall.method(), c.to_json())?
+    InstallResult.from_json(raw)?
+}
+
+/// `webExtension.uninstall` command.
+@derive(std.Eq)
+pub struct WebExtensionUninstall {
+    pub extension: ExtensionId,
+}
+
+pub fn WebExtensionUninstall.method() -> str {
+    "webExtension.uninstall"
+}
+
+pub fn WebExtensionUninstall.to_json(c: WebExtensionUninstall) -> std.json.Value {
+    let b = std.json.object()
+    b.push("extension", c.extension.to_json())
+    b.finish()
+}
+
+pub fn WebExtensionUninstall.send(
+    c: WebExtensionUninstall,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(WebExtensionUninstall.method(), c.to_json())?
+    Empty.from_json(raw)?
+}

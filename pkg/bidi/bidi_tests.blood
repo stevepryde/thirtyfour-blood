@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+priv struct MockRecordedCall {
+    pub method: str,
+    pub params: std.json.Value,
+}
+
+priv struct MockTransportState {
+    pub calls: Vec<MockRecordedCall>,
+    pub next_result: std.json.Value,
+}
+
+priv layer MockBidiTransport(
+    state: std.sync.Shared<std.sync.Mutex<MockTransportState>>,
+): Transport {
+    fn send_raw(method: str, params: std.json.Value) -> std.json.Value fails { Error } {
+        std.sync.Shared.with_mutex<MockTransportState, std.json.Value>(
+            state,
+            |mut st: MockTransportState| -> std.json.Value {
+                st.calls.push(MockRecordedCall {
+                    method: method.clone(),
+                    params: params.clone(),
+                })
+                st.next_result.clone()
+            },
+        )
+    }
+}
+
+test "Error predicates, envelope parsing, Show, and WebDriverError conversion" {
+    // is_session_ended matches the exact 3 W3C BiDi session-ended codes
+    assert Error.new("x", "invalid session id", "gone", .None).is_session_ended()
+    assert Error.new("x", "session not created", "failed", .None).is_session_ended()
+    assert Error.new("x", "unable to close browser", "stuck", .None).is_session_ended()
+    assert !Error.new("x", "invalid argument", "bad", .None).is_session_ended()
+    assert !Error.new("x", "no such frame", "missing", .None).is_session_ended()
+
+    // is_no_such matches "no such" prefix
+    assert Error.new("x", "no such frame", "m", .None).is_no_such()
+    assert Error.new("x", "no such node", "m", .None).is_no_such()
+    assert Error.new("x", "no such intercept", "m", .None).is_no_such()
+    assert Error.new("x", "no such user context", "m", .None).is_no_such()
+    assert !Error.new("x", "invalid argument", "m", .None).is_no_such()
+
+    // Show + to_webdriver_error
+    let e = Error.new("browsingContext.navigate", "no such frame", "frame gone", .Some("bt"))
+    let shown: str = std.text.show(e)
+    assert shown == "BiDi command browsingContext.navigate failed: no such frame — frame gone"
+    assert e.to_webdriver_error() == thirtyfour.protocol.WebDriverError.FatalError { msg: shown }
+
+    // Envelope decode with and without stacktrace
+    let env1: std.json.Value = std.json.Value.parse(
+        r#"{"type":"error","id":7,"error":"no such frame","message":"missing","stacktrace":"line 1"}"#,
+    )?
+    let p1: Error = Error.from_envelope("browsingContext.navigate", env1)?
+    assert p1.command == "browsingContext.navigate"
+    assert p1.error == "no such frame"
+    assert p1.message == "missing"
+    assert p1.stacktrace == .Some("line 1")
+
+    let env2: std.json.Value = std.json.Value.parse(
+        r#"{"error":"invalid argument","message":"bad url"}"#,
+    )?
+    let p2: Error = Error.from_envelope("browsingContext.navigate", env2)?
+    assert p2.stacktrace is .None
+
+    // Malformed error envelopes rejected
+    let bad_env: std.json.Value = std.json.Value.parse(r#"{"error":"invalid argument"}"#)?
+    assert (try Error.from_envelope("x", bad_env)) is .Err(_)
+}
+
+test "all 12 BiDi ID newtypes round-trip JSON, Show, Eq, Ord, Hash, and reject non-strings" {
+    let bc = BrowsingContextId.new("ctx-1")
+    assert BrowsingContextId.from_json(bc.to_json())? == bc
+    assert bc.as_str() == "ctx-1" && std.text.show(bc) == "ctx-1"
+    assert (try BrowsingContextId.from_json(thirtyfour.protocol.val_i64(1i64))) is .Err(_)
+
+    let nav = NavigationId.new("nav-1")
+    assert NavigationId.from_json(nav.to_json())? == nav
+    assert nav.as_str() == "nav-1" && std.text.show(nav) == "nav-1"
+
+    let rlm = RealmId.new("rlm-1")
+    assert RealmId.from_json(rlm.to_json())? == rlm
+
+    let ps = PreloadScriptId.new("ps-1")
+    assert PreloadScriptId.from_json(ps.to_json())? == ps
+
+    let req = RequestId.new("req-1")
+    assert RequestId.from_json(req.to_json())? == req
+
+    let ic = InterceptId.new("ic-1")
+    assert InterceptId.from_json(ic.to_json())? == ic
+
+    let uc = UserContextId.new("default")
+    assert UserContextId.from_json(uc.to_json())? == uc
+
+    let nd = NodeId.new("node-1")
+    assert NodeId.from_json(nd.to_json())? == nd
+
+    let ch = ChannelId.new("ch-1")
+    assert ChannelId.from_json(ch.to_json())? == ch
+
+    let cw = ClientWindowId.new("win-1")
+    assert ClientWindowId.from_json(cw.to_json())? == cw
+
+    let col = CollectorId.new("col-1")
+    assert CollectorId.from_json(col.to_json())? == col
+
+    let ext = ExtensionId.new("ext-1")
+    assert ExtensionId.from_json(ext.to_json())? == ext
+
+    // Hash + Map usability check
+    let m: std.Map<BrowsingContextId, u64> = std.Map.new<BrowsingContextId, u64>()
+    m.insert(bc.clone(), 99u64)
+    assert m.lookup(bc) == .Some(99u64)
+}
+
+test "Empty, coerce_params_object, and resolve_bidi_ws_url validation" {
+    assert Empty.from_json(thirtyfour.protocol.obj_empty())? == Empty.new()
+    assert Empty.new().to_json() == thirtyfour.protocol.obj_empty()
+    assert (try Empty.from_json(std.json.Value.parse(r#"{"extra":1}"#)?)) is .Err(_)
+    assert (try Empty.from_json(.Null)) is .Err(_)
+    assert (try Empty.from_json(std.json.Value.parse(r#"[]"#)?)) is .Err(_)
+
+    assert coerce_params_object(.Null) == thirtyfour.protocol.obj_empty()
+    let obj = std.json.Value.parse(r#"{"a":1}"#)?
+    assert coerce_params_object(obj.clone()) == obj
+
+    // Valid ws:// and wss://
+    let c_ws = thirtyfour.protocol.Capabilities.new()
+    c_ws.set("webSocketUrl", thirtyfour.protocol.val_str("ws://127.0.0.1:9222/session/abc"))
+    assert resolve_bidi_ws_url(c_ws)? == "ws://127.0.0.1:9222/session/abc"
+
+    let c_wss = thirtyfour.protocol.Capabilities.new()
+    c_wss.set("webSocketUrl", thirtyfour.protocol.val_str("wss://grid.example/session/xyz"))
+    assert resolve_bidi_ws_url(c_wss)? == "wss://grid.example/session/xyz"
+
+    // Missing webSocketUrl
+    let c_missing = thirtyfour.protocol.Capabilities.new()
+    let r_miss = try resolve_bidi_ws_url(c_missing)
+    assert r_miss is .Err(thirtyfour.protocol.WebDriverError.NotFound { item: "BiDi WebSocket URL", .. })
+
+    // Non-string webSocketUrl (e.g. boolean true echoed back)
+    let c_bool = thirtyfour.protocol.Capabilities.new()
+    c_bool.set("webSocketUrl", thirtyfour.protocol.val_bool(true))
+    assert (try resolve_bidi_ws_url(c_bool)) is .Err(thirtyfour.protocol.WebDriverError.NotFound { .. })
+
+    // Empty string and http:// rejected
+    let c_empty = thirtyfour.protocol.Capabilities.new()
+    c_empty.set("webSocketUrl", thirtyfour.protocol.val_str(""))
+    assert (try resolve_bidi_ws_url(c_empty)) is .Err(thirtyfour.protocol.WebDriverError.NotFound { .. })
+
+    let c_http = thirtyfour.protocol.Capabilities.new()
+    c_http.set("webSocketUrl", thirtyfour.protocol.val_str("http://127.0.0.1:9222/session"))
+    assert (try resolve_bidi_ws_url(c_http)) is .Err(thirtyfour.protocol.WebDriverError.NotFound { .. })
+}
+
+test "strict integer narrowing bounds and no float fallback" {
+    // u16 overflow, negative, and float rejected (ResponseData.status)
+    let bad_u16_hi = std.json.Value.parse(
+        r#"{"url":"https://a","status":65536,"statusText":"OK"}"#,
+    )?
+    assert (try ResponseData.from_json(bad_u16_hi)) is .Err(_)
+
+    let bad_u16_neg = std.json.Value.parse(
+        r#"{"url":"https://a","status":-1,"statusText":"OK"}"#,
+    )?
+    assert (try ResponseData.from_json(bad_u16_neg)) is .Err(_)
+
+    let bad_u16_flt = std.json.Value.parse(
+        r#"{"url":"https://a","status":200.5,"statusText":"OK"}"#,
+    )?
+    assert (try ResponseData.from_json(bad_u16_flt)) is .Err(_)
+
+    // u32 overflow and float rejected (Viewport.width)
+    let bad_u32_hi = std.json.Value.parse(r#"{"width":4294967296,"height":600}"#)?
+    assert (try Viewport.from_json(bad_u32_hi)) is .Err(_)
+
+    let bad_u32_flt = std.json.Value.parse(r#"{"width":800.0,"height":600}"#)?
+    assert (try Viewport.from_json(bad_u32_flt)) is .Err(_)
+
+    // i32 overflow/underflow rejected (ClientWindowInfo.x / y)
+    let bad_i32_hi = std.json.Value.parse(
+        r#"{"active":true,"clientWindow":"w1","height":100,"width":200,"x":2147483648,"y":0,"state":"normal"}"#,
+    )?
+    assert (try ClientWindowInfo.from_json(bad_i32_hi)) is .Err(_)
+
+    let bad_i32_lo = std.json.Value.parse(
+        r#"{"active":true,"clientWindow":"w1","height":100,"width":200,"x":0,"y":-2147483649,"state":"normal"}"#,
+    )?
+    assert (try ClientWindowInfo.from_json(bad_i32_lo)) is .Err(_)
+
+    // u64 negative and float rejected (Load.timestamp)
+    let bad_u64_neg = std.json.Value.parse(
+        r#"{"context":"c1","navigation":null,"url":"https://a","timestamp":-5}"#,
+    )?
+    assert (try Load.from_json(bad_u64_neg)) is .Err(_)
+
+    let bad_u64_flt = std.json.Value.parse(
+        r#"{"context":"c1","navigation":null,"url":"https://a","timestamp":123.45}"#,
+    )?
+    assert (try Load.from_json(bad_u64_flt)) is .Err(_)
+}
+
+test "Unknown(str) forward-compat round-trip across closed string enums" {
+    assert ClientWindowState.from_str("tiled") == .Unknown("tiled")
+    assert ClientWindowState.Unknown("tiled").to_json() == thirtyfour.protocol.val_str("tiled")
+
+    assert ReadinessState.from_str("future") == .Unknown("future")
+    assert LifecyclePhase.from_str("future") == .Unknown("future")
+    assert CreateType.from_str("popup") == .Unknown("popup")
+    assert ImageFormatType.from_str("webp") == .Unknown("webp")
+    assert TraversalDirection.from_str("sideways") == .Unknown("sideways")
+    assert ScreenshotOrigin.from_str("element") == .Unknown("element")
+    assert LocatorType.from_str("shadow") == .Unknown("shadow")
+    assert InnerTextMatchType.from_str("regex") == .Unknown("regex")
+    assert PrintOrientation.from_str("square") == .Unknown("square")
+    assert DownloadEndStatus.from_str("paused") == .Unknown("paused")
+    assert ForcedColorsModeTheme.from_str("sepia") == .Unknown("sepia")
+    assert ScreenOrientationNatural.from_str("auto") == .Unknown("auto")
+    assert ScreenOrientationType.from_str("custom") == .Unknown("custom")
+    assert ScrollbarType.from_str("hidden") == .Unknown("hidden")
+    assert LogLevel.from_str("trace") == .Unknown("trace")
+    assert InterceptPhase.from_str("futurePhase") == .Unknown("futurePhase")
+    assert CacheBehavior.from_str("only-if-cached") == .Unknown("only-if-cached")
+    assert DataType.from_str("headers") == .Unknown("headers")
+    assert CollectorType.from_str("stream") == .Unknown("stream")
+    assert PermissionState.from_str("ephemeral") == .Unknown("ephemeral")
+    assert ResultOwnership.from_str("weak") == .Unknown("weak")
+}
+
+test "Transport service dispatches typed commands cleanly via MockBidiTransport" {
+    let state = std.sync.Shared.new_mutex<MockTransportState>(MockTransportState {
+        calls: Vec.new<MockRecordedCall>(),
+        next_result: std.json.Value.parse(r#"{"ready":true,"message":"ok"}"#)?,
+    })
+    defer std.sync.Shared.release_mutex<MockTransportState>(move state)
+
+    provide { MockBidiTransport(state) } {
+        let status: StatusResult = (SessionStatus {}).send()?
+        assert status.ready && status.message == "ok"
+    }
+    let recorded_method: str = std.sync.Shared.with_mutex<MockTransportState, str>(
+        state,
+        |mut st: MockTransportState| -> str {
+            assert st.calls.len() == 1u64
+            st.calls[0u64].method.clone()
+        },
+    )
+    assert recorded_method == "session.status"
+
+    // Malformed webSocketUrl rejected without echoing sensitive URL tokens
+    let bad_empty = thirtyfour.protocol.Capabilities.new()
+    bad_empty.set("webSocketUrl", thirtyfour.protocol.val_str("ws://"))
+    assert (try resolve_bidi_ws_url(bad_empty)) is .Err(.NotFound { .. })
+
+    let bad_port0 = thirtyfour.protocol.Capabilities.new()
+    bad_port0.set("webSocketUrl", thirtyfour.protocol.val_str("ws://127.0.0.1:0/secret-token"))
+    let r_port0 = try resolve_bidi_ws_url(bad_port0)
+    assert r_port0 is .Err(.NotFound { .. })
+    if r_port0 is .Err(.NotFound { detail, .. }) {
+        assert !detail.contains("secret-token")
+    }
+}

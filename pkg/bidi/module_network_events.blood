@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// network.* event data types and all 5 W3C BiDi network events
+// ---------------------------------------------------------------------------
+
+/// Typed subset of `network.RequestData` (wire key `"request"` mapped to `.id`).
+@derive(std.Eq)
+pub struct RequestData {
+    pub id: RequestId,
+    pub method: str,
+    pub url: str,
+    pub headers: Vec<std.json.Value> = Vec.new<std.json.Value>(),
+    pub cookies: Vec<std.json.Value> = Vec.new<std.json.Value>(),
+    pub extra: std.json.Value,
+}
+
+pub fn RequestData.from_json(v: std.json.Value) -> RequestData fails { Error } {
+    let ctx: str = "network.RequestData"
+    req_obj(v, ctx)?
+    let excluded: [str; 5] = ["request", "method", "url", "headers", "cookies"]
+    RequestData {
+        id: RequestId.new(req_str(v, "request", ctx)?),
+        method: req_str(v, "method", ctx)?,
+        url: req_str(v, "url", ctx)?,
+        headers: opt_val_list_default(v, "headers", ctx)?,
+        cookies: opt_val_list_default(v, "cookies", ctx)?,
+        extra: collect_extra_fields(v, excluded),
+    }
+}
+
+/// Typed subset of `network.ResponseData`.
+@derive(std.Eq)
+pub struct ResponseData {
+    pub url: str,
+    pub protocol: Option<str> = .None,
+    pub status: u16,
+    pub status_text: str,
+    pub headers: Vec<std.json.Value> = Vec.new<std.json.Value>(),
+    pub extra: std.json.Value,
+}
+
+pub fn ResponseData.from_json(v: std.json.Value) -> ResponseData fails { Error } {
+    let ctx: str = "network.ResponseData"
+    req_obj(v, ctx)?
+    let excluded: [str; 5] = ["url", "protocol", "status", "statusText", "headers"]
+    ResponseData {
+        url: req_str(v, "url", ctx)?,
+        protocol: opt_str(v, "protocol", ctx)?,
+        status: req_u16(v, "status", ctx)?,
+        status_text: req_str(v, "statusText", ctx)?,
+        headers: opt_val_list_default(v, "headers", ctx)?,
+        extra: collect_extra_fields(v, excluded),
+    }
+}
+
+priv fn opt_browsing_ctx_id(v: std.json.Value, ctx: str) -> Option<BrowsingContextId> fails { Error } {
+    match opt_str(v, "context", ctx)? {
+        .Some(s) => .Some(BrowsingContextId.new(s)),
+        .None => .None,
+    }
+}
+
+priv fn opt_intercept_ids(v: std.json.Value, ctx: str) -> Vec<InterceptId> fails { Error } {
+    let raw: Vec<std.json.Value> = opt_val_list_default(v, "intercepts", ctx)?
+    let out: Vec<InterceptId> = Vec.with_capacity(raw.len())
+    for item in raw {
+        out.push(InterceptId.from_json(item)?)
+    }
+    out
+}
+
+/// `network.beforeRequestSent` event.
+@derive(std.Eq)
+pub struct BeforeRequestSent {
+    pub context: Option<BrowsingContextId> = .None,
+    pub request: RequestData,
+    pub timestamp: u64,
+    pub initiator: Option<std.json.Value> = .None,
+    pub is_blocked: bool = false,
+    pub intercepts: Vec<InterceptId> = Vec.new<InterceptId>(),
+}
+
+pub fn BeforeRequestSent.method() -> str {
+    "network.beforeRequestSent"
+}
+
+pub fn BeforeRequestSent.from_json(v: std.json.Value) -> BeforeRequestSent fails { Error } {
+    let ctx: str = "network.beforeRequestSent"
+    req_obj(v, ctx)?
+    BeforeRequestSent {
+        context: opt_browsing_ctx_id(v, ctx)?,
+        request: RequestData.from_json(req_val(v, "request", ctx)?)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        initiator: opt_val(v, "initiator"),
+        is_blocked: opt_bool(v, "isBlocked", ctx)? ?? false,
+        intercepts: opt_intercept_ids(v, ctx)?,
+    }
+}
+
+/// `network.responseStarted` event.
+@derive(std.Eq)
+pub struct ResponseStarted {
+    pub context: Option<BrowsingContextId> = .None,
+    pub request: RequestData,
+    pub response: ResponseData,
+    pub timestamp: u64,
+    pub is_blocked: bool = false,
+    pub intercepts: Vec<InterceptId> = Vec.new<InterceptId>(),
+}
+
+pub fn ResponseStarted.method() -> str {
+    "network.responseStarted"
+}
+
+pub fn ResponseStarted.from_json(v: std.json.Value) -> ResponseStarted fails { Error } {
+    let ctx: str = "network.responseStarted"
+    req_obj(v, ctx)?
+    ResponseStarted {
+        context: opt_browsing_ctx_id(v, ctx)?,
+        request: RequestData.from_json(req_val(v, "request", ctx)?)?,
+        response: ResponseData.from_json(req_val(v, "response", ctx)?)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        is_blocked: opt_bool(v, "isBlocked", ctx)? ?? false,
+        intercepts: opt_intercept_ids(v, ctx)?,
+    }
+}
+
+/// `network.responseCompleted` event.
+@derive(std.Eq)
+pub struct ResponseCompleted {
+    pub context: Option<BrowsingContextId> = .None,
+    pub request: RequestData,
+    pub response: ResponseData,
+    pub timestamp: u64,
+}
+
+pub fn ResponseCompleted.method() -> str {
+    "network.responseCompleted"
+}
+
+pub fn ResponseCompleted.from_json(v: std.json.Value) -> ResponseCompleted fails { Error } {
+    let ctx: str = "network.responseCompleted"
+    req_obj(v, ctx)?
+    ResponseCompleted {
+        context: opt_browsing_ctx_id(v, ctx)?,
+        request: RequestData.from_json(req_val(v, "request", ctx)?)?,
+        response: ResponseData.from_json(req_val(v, "response", ctx)?)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+    }
+}
+
+/// `network.fetchError` event.
+@derive(std.Eq)
+pub struct FetchError {
+    pub context: Option<BrowsingContextId> = .None,
+    pub request: RequestData,
+    pub timestamp: u64,
+    pub error_text: str,
+}
+
+pub fn FetchError.method() -> str {
+    "network.fetchError"
+}
+
+pub fn FetchError.from_json(v: std.json.Value) -> FetchError fails { Error } {
+    let ctx: str = "network.fetchError"
+    req_obj(v, ctx)?
+    FetchError {
+        context: opt_browsing_ctx_id(v, ctx)?,
+        request: RequestData.from_json(req_val(v, "request", ctx)?)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        error_text: req_str(v, "errorText", ctx)?,
+    }
+}
+
+/// `network.authRequired` event.
+@derive(std.Eq)
+pub struct AuthRequired {
+    pub context: Option<BrowsingContextId> = .None,
+    pub request: RequestData,
+    pub response: ResponseData,
+    pub timestamp: u64,
+    pub is_blocked: bool = false,
+}
+
+pub fn AuthRequired.method() -> str {
+    "network.authRequired"
+}
+
+pub fn AuthRequired.from_json(v: std.json.Value) -> AuthRequired fails { Error } {
+    let ctx: str = "network.authRequired"
+    req_obj(v, ctx)?
+    AuthRequired {
+        context: opt_browsing_ctx_id(v, ctx)?,
+        request: RequestData.from_json(req_val(v, "request", ctx)?)?,
+        response: ResponseData.from_json(req_val(v, "response", ctx)?)?,
+        timestamp: req_u64(v, "timestamp", ctx)?,
+        is_blocked: opt_bool(v, "isBlocked", ctx)? ?? false,
+    }
+}

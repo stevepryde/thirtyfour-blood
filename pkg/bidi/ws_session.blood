@@ -1,0 +1,689 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+priv const BIDI_CLOSE_TIMEOUT_MS: u64 = 5_000u64
+
+/// Configuration knobs for `Session` WebSocket transport.
+@derive(Copy, std.Eq, std.Show)
+pub struct SessionConfig {
+    pub connect_timeout_ms: u64 = 10_000u64,
+    pub command_timeout_ms: u64 = 30_000u64,
+    pub max_frame_bytes: u64 = 16_777_216u64,
+    pub max_message_bytes: u64 = 33_554_432u64,
+    pub max_buffered_events: u64 = 1_024u64,
+}
+
+pub fn SessionConfig.default() -> SessionConfig {
+    SessionConfig {}
+}
+
+priv fn ws_err_to_bidi(command: str, err: http.WsConnError) -> Error {
+    Error {
+        command: command.clone(),
+        error: "unknown error",
+        message: std.text.show(err),
+        stacktrace: .None,
+    }
+}
+
+priv fn ws_is_timeout(err: http.WsConnError) -> bool {
+    err is http.WsConnError.Transport(http.FetchError.Timeout {})
+}
+
+priv fn parse_bidi_event_frame(command: str, frame: std.json.Value) -> RawEvent fails { Error } {
+    let method: str = match frame.get_view("method") {
+        .Some(mv) => match mv.as_str() {
+            .Some(m) => move m,
+            .None => fail bidi_decode_err(command, "malformed BiDi event frame: 'method' must be a string"),
+        },
+        .None => fail bidi_decode_err(command, "malformed BiDi event frame: missing 'method'"),
+    }
+    let params: std.json.Value = match frame.get_view("params") {
+        .Some(pv) => {
+            if !pv.is_object() {
+                fail bidi_decode_err(command, "malformed BiDi event frame: 'params' must be a JSON object")
+            }
+            pv.to_owned()
+        },
+        .None => fail bidi_decode_err(command, "malformed BiDi event frame: missing 'params'"),
+    }
+    RawEvent {
+        method: move method,
+        params: move params,
+    }
+}
+
+priv struct ManagedSubscription {
+    count: u64,
+    subscription_id: Option<str>,
+}
+
+priv fn event_matches_unsub_name(managed_event: str, unsub_name: str) -> bool {
+    if managed_event == unsub_name {
+        return true
+    }
+    let prefix: str = "${unsub_name}."
+    managed_event.starts_with(prefix)
+}
+
+/// WebSocket multiplexed W3C WebDriver BiDi session (`ARCH-3`, `D-9`).
+///
+/// Linear type owning a live `http.WsConn`: callers MUST consume it via
+/// `Session.close(move s)` or `Session.abort(move s)`.
+pub linear struct Session {
+    priv ws: http.WsConn,
+    priv next_id: u64,
+    priv subscriptions: std.Map<str, ManagedSubscription>,
+    priv event_queue: Vec<RawEvent>,
+    priv event_head: u64,
+    priv command_timeout_ms: u64,
+    priv max_buffered_events: u64,
+}
+
+/// Dial a W3C WebDriver BiDi WebSocket URL directly (`ws://` or `wss://`).
+pub fn Session.connect_ws(
+    ws_url: str,
+    config: SessionConfig,
+) -> Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let dial_cfg = http.WsDialConfig {
+        allow_insecure: true,
+        allow_private_ips: true,
+        connect_timeout_ms: config.connect_timeout_ms,
+        client: http.WsClientConfig {
+            max_frame_bytes: config.max_frame_bytes,
+            max_message_bytes: config.max_message_bytes,
+            auto_pong: false,
+        },
+    }
+    let ws: http.WsConn = provide { http.DnsLookup } {
+        try {
+            http.WsConn.connect(ws_url, [], .None, dial_cfg)?
+        } catch {
+            err => fail ws_err_to_bidi("Session.connect_ws", err),
+        }
+    }
+    Session {
+        ws: move ws,
+        next_id: 1u64,
+        subscriptions: std.Map.new<str, ManagedSubscription>(),
+        event_queue: Vec.new<RawEvent>(),
+        event_head: 0u64,
+        command_timeout_ms: config.command_timeout_ms,
+        max_buffered_events: config.max_buffered_events,
+    }
+}
+
+/// Resolve the BiDi WebSocket URL from session capabilities and connect.
+pub fn Session.connect(
+    caps: thirtyfour.protocol.Capabilities,
+    config: SessionConfig,
+) -> Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let ws_url: str = resolve_bidi_ws_url(caps)?
+    try {
+        Session.connect_ws(ws_url, config)?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+}
+
+/// Number of buffered unsolicited BiDi events waiting in the FIFO queue.
+pub fn Session.buffered_event_count(s: Session) -> u64 {
+    if s.event_head >= s.event_queue.len() {
+        0u64
+    } else {
+        s.event_queue.len() - s.event_head
+    }
+}
+
+/// Current local reference count for an event method subscription.
+pub fn Session.subscription_count(s: Session, event_method: str) -> u64 {
+    match s.subscriptions.get_view(event_method) {
+        .Some(entry) => entry.count,
+        .None => 0u64,
+    }
+}
+
+priv fn Session.reconcile_direct_unsubscribe(mut s: Session, params: std.json.Value) {
+    let to_remove: Vec<str> = Vec.new<str>()
+    if params.get_view("subscriptions") is .Some(sv) {
+        if sv.is_array() {
+            let sub_ids: Vec<str> = Vec.new<str>()
+            for i in 0u64..sv.len() {
+                if sv.at_view(i) is .Some(item) {
+                    if item.as_str() is .Some(sid) {
+                        sub_ids.push(move sid)
+                    }
+                }
+            }
+            let keys: [str] = s.subscriptions.keys_view()
+            for ki in 0u64..keys.len() {
+                let k: str = keys[ki].clone()
+                if s.subscriptions.get_view(k) is .Some(entry) {
+                    if entry.subscription_id is .Some(esid) {
+                        if sub_ids.contains(esid) {
+                            to_remove.push(move k)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if params.get_view("events") is .Some(ev_list) {
+        if ev_list.is_array() {
+            let ev_names: Vec<str> = Vec.new<str>()
+            for i in 0u64..ev_list.len() {
+                if ev_list.at_view(i) is .Some(item) {
+                    if item.as_str() is .Some(name) {
+                        ev_names.push(move name)
+                    }
+                }
+            }
+            let keys: [str] = s.subscriptions.keys_view()
+            for ki in 0u64..keys.len() {
+                let k: str = keys[ki].clone()
+                let matched: bool = for j in 0u64..ev_names.len() {
+                    if event_matches_unsub_name(k, ev_names[j]) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if matched {
+                    to_remove.push(move k)
+                }
+            }
+        }
+    }
+    for k in to_remove {
+        let _ = s.subscriptions.remove(k)
+    }
+}
+
+priv fn Session.compact_events(mut s: Session) {
+    let len: u64 = s.event_queue.len()
+    if s.event_head >= len {
+        s.event_queue.clear()
+        s.event_head = 0u64
+        return
+    }
+    if s.event_head > 0u64 && s.event_head * 2u64 >= len {
+        let kept: Vec<RawEvent> = Vec.with_capacity(len - s.event_head)
+        for i in s.event_head..len {
+            kept.push(s.event_queue[i].clone())
+        }
+        s.event_queue = move kept
+        s.event_head = 0u64
+    }
+}
+
+priv fn Session.push_event(mut s: Session, move ev: RawEvent) {
+    if s.max_buffered_events == 0u64 {
+        return
+    }
+    let active: u64 = s.buffered_event_count()
+    if active >= s.max_buffered_events {
+        s.event_head += (active - s.max_buffered_events) + 1u64
+    }
+    s.event_queue.push(move ev)
+    s.compact_events()
+}
+
+priv fn Session.pop_front_event(mut s: Session) -> Option<RawEvent> {
+    if s.event_head >= s.event_queue.len() {
+        s.event_queue.clear()
+        s.event_head = 0u64
+        return .None
+    }
+    let ev: RawEvent = s.event_queue[s.event_head].clone()
+    s.event_head += 1u64
+    s.compact_events()
+    .Some(move ev)
+}
+
+priv fn Session.pop_matching_event(mut s: Session, method: str) -> Option<RawEvent> {
+    let n: u64 = s.event_queue.len()
+    for i in s.event_head..n {
+        if s.event_queue[i].method == method {
+            let found: Option<RawEvent> = try {
+                .Some(s.event_queue.remove(i)?)
+            } catch {
+                std.NotFound {} => .None,
+            }
+            s.compact_events()
+            return found
+        }
+    }
+    .None
+}
+
+/// Send a raw W3C BiDi command `{"id": u64, "method": str, "params": {...}}`
+/// and wait for its correlated `"type": "success"` or `"type": "error"` response.
+/// Any `"type": "event"` frames arriving before the response are buffered in FIFO order.
+///
+/// `Value.Null` is coerced to `{}`; non-object params are rejected per `ARCH-4`.
+pub fn Session.send_raw(
+    mut s: Session,
+    method: str,
+    params: std.json.Value,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    let normalized_params: std.json.Value = coerce_params_object(params.clone())
+    if !normalized_params.is_object() {
+        fail bidi_decode_err(method, "BiDi command params must be a JSON object")
+    }
+    let id: u64 = s.next_id
+    s.next_id += 1u64
+    let req_obj = std.json.object()
+    req_obj.push("id", thirtyfour.protocol.val_u64(id))
+    req_obj.push("method", thirtyfour.protocol.val_str(method))
+    req_obj.push("params", normalized_params)
+    let wire: str = req_obj.finish().encode()
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), s.command_timeout_ms)
+    try {
+        s.ws.send_text(wire, deadline)?
+    } catch {
+        err => fail ws_err_to_bidi(method, err),
+    }
+
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            fail Error {
+                command: method.clone(),
+                error: "unknown error",
+                message: "BiDi command timed out after ${s.command_timeout_ms}ms",
+                stacktrace: .None,
+            }
+        }
+        let ev_opt: Option<http.WsEvent> = try {
+            s.ws.next_event(deadline)?
+        } catch {
+            err => {
+                if ws_is_timeout(err) {
+                    fail Error {
+                        command: method.clone(),
+                        error: "unknown error",
+                        message: "BiDi command timed out after ${s.command_timeout_ms}ms",
+                        stacktrace: .None,
+                    }
+                }
+                fail ws_err_to_bidi(method, err)
+            },
+        }
+        let ws_ev: http.WsEvent = match move ev_opt {
+            .Some(ev) => move ev,
+            .None => fail Error {
+                command: method.clone(),
+                error: "unknown error",
+                message: "BiDi WebSocket closed",
+                stacktrace: .None,
+            },
+        }
+        match move ws_ev {
+            .Message(.Text(text)) => {
+                let frame: std.json.Value = try {
+                    std.json.Value.parse(text)?
+                } catch {
+                    err => fail bidi_decode_err(
+                        method,
+                        "invalid BiDi JSON frame: ${std.text.show(err)}",
+                    ),
+                }
+                if !frame.is_object() {
+                    continue
+                }
+                let frame_type: str = match frame.get_view("type") {
+                    .Some(tv) => match tv.as_str() {
+                        .Some(t) => move t,
+                        .None => continue,
+                    },
+                    .None => continue,
+                }
+                if frame_type == "success" {
+                    let resp_id: u64 = match frame.get_view("id") {
+                        .Some(iv) => match iv.as_u64() {
+                            .Some(n) => n,
+                            .None => fail bidi_decode_err(
+                                method,
+                                "malformed BiDi success frame: 'id' must be a non-negative integer",
+                            ),
+                        },
+                        .None => fail bidi_decode_err(
+                            method,
+                            "malformed BiDi success frame: missing 'id'",
+                        ),
+                    }
+                    if resp_id == id {
+                        if frame.get_view("result") is .Some(res_v) {
+                            if !res_v.is_object() {
+                                fail bidi_decode_err(
+                                    method,
+                                    "malformed BiDi success frame: 'result' must be a JSON object",
+                                )
+                            }
+                            if method == "session.unsubscribe" {
+                                s.reconcile_direct_unsubscribe(normalized_params)
+                            }
+                            return res_v.to_owned()
+                        }
+                        fail bidi_decode_err(
+                            method,
+                            "malformed BiDi success frame: missing 'result'",
+                        )
+                    }
+                } else if frame_type == "error" {
+                    let resp_id_opt: Option<u64> = match frame.get_view("id") {
+                        .None => .None,
+                        .Some(iv) => {
+                            if iv.is_null() {
+                                .None
+                            } else if iv.as_u64() is .Some(n) {
+                                .Some(n)
+                            } else {
+                                fail bidi_decode_err(
+                                    method,
+                                    "malformed BiDi error frame: 'id' must be a non-negative integer or null",
+                                )
+                            }
+                        },
+                    }
+                    if resp_id_opt == .Some(id) {
+                        let err: Error = Error.from_envelope(method, frame)?
+                        fail err
+                    }
+                } else if frame_type == "event" {
+                    let raw_ev: RawEvent = parse_bidi_event_frame(method, frame)?
+                    s.push_event(move raw_ev)
+                }
+            },
+            .Ping(payload) => {
+                if std.sys.Clock.now() < deadline {
+                    try {
+                        s.ws.send_pong(payload.view_of(), deadline)?
+                    } catch {
+                        err => {
+                            if !ws_is_timeout(err) {
+                                fail ws_err_to_bidi(method, err)
+                            }
+                        },
+                    }
+                }
+            },
+            .Closed(_) => {
+                fail Error {
+                    command: method.clone(),
+                    error: "unknown error",
+                    message: "BiDi WebSocket closed",
+                    stacktrace: .None,
+                }
+            },
+            .Message(.Binary(_)) | .Pong(_) | .Opened { .. } => (),
+        }
+    }
+}
+
+/// Refcounted subscription for an event method (e.g. `"browsingContext.load"`).
+/// Sends `session.subscribe` only when transitioning `0 -> 1` and retains the
+/// returned subscription ID so later unsubscription does not disturb overlapping
+/// subscriptions.
+pub fn Session.subscribe(
+    mut s: Session,
+    event_method: str,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let existing: Option<ManagedSubscription> = s.subscriptions.lookup(event_method)
+    match move existing {
+        .Some(entry) => {
+            s.subscriptions.insert(
+                event_method.clone(),
+                ManagedSubscription {
+                    count: entry.count + 1u64,
+                    subscription_id: move entry.subscription_id,
+                },
+            )
+        },
+        .None => {
+            let events: Vec<str> = Vec.new<str>()
+            events.push(event_method.clone())
+            let cmd = SessionSubscribe { events: move events }
+            let raw: std.json.Value = s.send_raw(SessionSubscribe.method(), cmd.to_json())?
+            let res: SubscribeResult = SubscribeResult.from_json(raw)?
+            s.subscriptions.insert(
+                event_method.clone(),
+                ManagedSubscription {
+                    count: 1u64,
+                    subscription_id: move res.subscription,
+                },
+            )
+        },
+    }
+}
+
+/// Refcounted unsubscription for an event method.
+/// Decrements the refcount; on `1 -> 0`, unsubscribes by subscription ID when
+/// available (falling back to event name only if the driver omitted an ID) and
+/// removes the local entry ONLY after the remote acknowledgement succeeds.
+pub fn Session.unsubscribe(
+    mut s: Session,
+    event_method: str,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let existing: Option<ManagedSubscription> = s.subscriptions.lookup(event_method)
+    let entry: ManagedSubscription = match move existing {
+        .Some(e) => move e,
+        .None => return,
+    }
+    if entry.count <= 1u64 {
+        let cmd: SessionUnsubscribe = match entry.subscription_id {
+            .Some(sid) => {
+                let subs: Vec<str> = Vec.new<str>()
+                subs.push(sid.clone())
+                SessionUnsubscribe { subscriptions: move subs }
+            },
+            .None => {
+                let events: Vec<str> = Vec.new<str>()
+                events.push(event_method.clone())
+                SessionUnsubscribe { events: move events }
+            },
+        }
+        let raw: std.json.Value = s.send_raw(SessionUnsubscribe.method(), cmd.to_json())?
+        let _ = Empty.from_json(raw)?
+        let _ = s.subscriptions.remove(event_method)
+        return
+    }
+    s.subscriptions.insert(
+        event_method.clone(),
+        ManagedSubscription {
+            count: entry.count - 1u64,
+            subscription_id: move entry.subscription_id,
+        },
+    )
+}
+
+/// Wait for the next unsolicited BiDi event (draining buffered FIFO events first).
+/// Returns `.None` on timeout or clean WebSocket close.
+pub fn Session.next_event(
+    mut s: Session,
+    timeout_ms: u64,
+) -> Option<RawEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    if s.pop_front_event() is .Some(ev) {
+        return .Some(move ev)
+    }
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            return .None
+        }
+        let ws_ev_opt: Option<http.WsEvent> = try {
+            s.ws.next_event(deadline)?
+        } catch {
+            err => {
+                if ws_is_timeout(err) {
+                    return .None
+                }
+                fail ws_err_to_bidi("Session.next_event", err)
+            },
+        }
+        let ws_ev: http.WsEvent = match move ws_ev_opt {
+            .Some(ev) => move ev,
+            .None => return .None,
+        }
+        match move ws_ev {
+            .Message(.Text(text)) => {
+                let frame: std.json.Value = try {
+                    std.json.Value.parse(text)?
+                } catch {
+                    err => fail bidi_decode_err(
+                        "Session.next_event",
+                        "invalid BiDi JSON frame: ${std.text.show(err)}",
+                    ),
+                }
+                if !frame.is_object() {
+                    continue
+                }
+                if frame.get_view("type") is .Some(tv) {
+                    if tv.as_str() == .Some("event") {
+                        return .Some(parse_bidi_event_frame("Session.next_event", frame)?)
+                    }
+                }
+            },
+            .Ping(payload) => {
+                if std.sys.Clock.now() < deadline {
+                    try {
+                        s.ws.send_pong(payload.view_of(), deadline)?
+                    } catch {
+                        err => {
+                            if !ws_is_timeout(err) {
+                                fail ws_err_to_bidi("Session.next_event", err)
+                            }
+                        },
+                    }
+                }
+            },
+            .Closed(.Clean(_)) => return .None,
+            .Closed(.Abnormal) => fail Error {
+                command: "Session.next_event",
+                error: "unknown error",
+                message: "BiDi WebSocket closed abnormally",
+                stacktrace: .None,
+            },
+            .Message(.Binary(_)) | .Pong(_) | .Opened { .. } => (),
+        }
+    }
+}
+
+/// Wait for the next BiDi event matching `method`, scanning the buffered FIFO queue first.
+/// Any non-matching events received while waiting are preserved in FIFO order.
+/// Returns `.None` on timeout or clean close; fails on abnormal socket closure.
+pub fn Session.next_event_for(
+    mut s: Session,
+    method: str,
+    timeout_ms: u64,
+) -> Option<RawEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    if s.pop_matching_event(method) is .Some(ev) {
+        return .Some(move ev)
+    }
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            return .None
+        }
+        let ws_ev_opt: Option<http.WsEvent> = try {
+            s.ws.next_event(deadline)?
+        } catch {
+            err => {
+                if ws_is_timeout(err) {
+                    return .None
+                }
+                fail ws_err_to_bidi(method, err)
+            },
+        }
+        let ws_ev: http.WsEvent = match move ws_ev_opt {
+            .Some(ev) => move ev,
+            .None => return .None,
+        }
+        match move ws_ev {
+            .Message(.Text(text)) => {
+                let frame: std.json.Value = try {
+                    std.json.Value.parse(text)?
+                } catch {
+                    err => fail bidi_decode_err(
+                        method,
+                        "invalid BiDi JSON frame: ${std.text.show(err)}",
+                    ),
+                }
+                if !frame.is_object() {
+                    continue
+                }
+                if frame.get_view("type") is .Some(tv) {
+                    if tv.as_str() == .Some("event") {
+                        let raw_ev: RawEvent = parse_bidi_event_frame(method, frame)?
+                        if raw_ev.method == method {
+                            return .Some(move raw_ev)
+                        }
+                        s.push_event(move raw_ev)
+                    }
+                }
+            },
+            .Ping(payload) => {
+                if std.sys.Clock.now() < deadline {
+                    try {
+                        s.ws.send_pong(payload.view_of(), deadline)?
+                    } catch {
+                        err => {
+                            if !ws_is_timeout(err) {
+                                fail ws_err_to_bidi(method, err)
+                            }
+                        },
+                    }
+                }
+            },
+            .Closed(.Clean(_)) => return .None,
+            .Closed(.Abnormal) => fail Error {
+                command: method.clone(),
+                error: "unknown error",
+                message: "BiDi WebSocket closed abnormally",
+                stacktrace: .None,
+            },
+            .Message(.Binary(_)) | .Pong(_) | .Opened { .. } => (),
+        }
+    }
+}
+
+/// Close the underlying WebSocket cleanly.
+pub fn Session.close(
+    move s: Session,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Session {
+        ws,
+        next_id: _,
+        subscriptions: _,
+        event_queue: _,
+        event_head: _,
+        command_timeout_ms: _,
+        max_buffered_events: _,
+    } = move s
+    ws.close(http.WsClose.normal(), BIDI_CLOSE_TIMEOUT_MS)
+}
+
+/// Abort the underlying WebSocket immediately without waiting for a closing handshake.
+pub fn Session.abort(
+    move s: Session,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Session {
+        ws,
+        next_id: _,
+        subscriptions: _,
+        event_queue: _,
+        event_head: _,
+        command_timeout_ms: _,
+        max_buffered_events: _,
+    } = move s
+    ws.abort()
+}

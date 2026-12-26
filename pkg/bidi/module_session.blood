@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.bidi
+
+// ---------------------------------------------------------------------------
+// session.* — status, subscribe, unsubscribe, end
+// ---------------------------------------------------------------------------
+
+/// `session.status` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct SessionStatus {}
+
+pub fn SessionStatus.method() -> str {
+    "session.status"
+}
+
+pub fn SessionStatus.to_json(_c: SessionStatus) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `session.status`.
+@derive(std.Eq, std.Show)
+pub struct StatusResult {
+    pub ready: bool,
+    pub message: str,
+}
+
+pub fn StatusResult.from_json(v: std.json.Value) -> StatusResult fails { Error } {
+    let ctx: str = "session.status"
+    req_obj(v, ctx)?
+    StatusResult {
+        ready: req_bool(v, "ready", ctx)?,
+        message: req_str(v, "message", ctx)?,
+    }
+}
+
+pub fn SessionStatus.send(c: SessionStatus) -> StatusResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(SessionStatus.method(), c.to_json())?
+    StatusResult.from_json(raw)?
+}
+
+/// `session.subscribe` command.
+@derive(std.Eq)
+pub struct SessionSubscribe {
+    pub events: Vec<str>,
+    pub contexts: Vec<BrowsingContextId> = Vec.new<BrowsingContextId>(),
+    pub user_contexts: Vec<UserContextId> = Vec.new<UserContextId>(),
+}
+
+pub fn SessionSubscribe.method() -> str {
+    "session.subscribe"
+}
+
+pub fn SessionSubscribe.to_json(c: SessionSubscribe) -> std.json.Value {
+    let b = std.json.object()
+    b.push("events", thirtyfour.protocol.val_str_list(c.events))
+    if !c.contexts.is_empty() {
+        b.push("contexts", contexts_to_json(c.contexts))
+    }
+    if !c.user_contexts.is_empty() {
+        b.push("userContexts", user_contexts_to_json(c.user_contexts))
+    }
+    b.finish()
+}
+
+/// Response for `session.subscribe`.
+@derive(std.Eq, std.Show)
+pub struct SubscribeResult {
+    pub subscription: Option<str> = .None,
+}
+
+pub fn SubscribeResult.from_json(v: std.json.Value) -> SubscribeResult fails { Error } {
+    let ctx: str = "session.subscribe"
+    req_obj(v, ctx)?
+    SubscribeResult {
+        subscription: opt_str(v, "subscription", ctx)?,
+    }
+}
+
+pub fn SessionSubscribe.send(
+    c: SessionSubscribe,
+) -> SubscribeResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(SessionSubscribe.method(), c.to_json())?
+    SubscribeResult.from_json(raw)?
+}
+
+/// `session.unsubscribe` command.
+/// Per W3C WebDriver BiDi, supports global event names or subscription IDs.
+@derive(std.Eq)
+pub struct SessionUnsubscribe {
+    pub events: Vec<str> = Vec.new<str>(),
+    pub subscriptions: Vec<str> = Vec.new<str>(),
+}
+
+pub fn SessionUnsubscribe.method() -> str {
+    "session.unsubscribe"
+}
+
+pub fn SessionUnsubscribe.to_json(c: SessionUnsubscribe) -> std.json.Value {
+    let b = std.json.object()
+    if !c.events.is_empty() {
+        b.push("events", thirtyfour.protocol.val_str_list(c.events))
+    }
+    if !c.subscriptions.is_empty() {
+        b.push("subscriptions", thirtyfour.protocol.val_str_list(c.subscriptions))
+    }
+    b.finish()
+}
+
+pub fn SessionUnsubscribe.send(
+    c: SessionUnsubscribe,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(SessionUnsubscribe.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `session.end` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct SessionEnd {}
+
+pub fn SessionEnd.method() -> str {
+    "session.end"
+}
+
+pub fn SessionEnd.to_json(_c: SessionEnd) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn SessionEnd.send(c: SessionEnd) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(SessionEnd.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
