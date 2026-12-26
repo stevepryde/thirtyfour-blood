@@ -1,0 +1,43 @@
+# Agent Instructions — Thirtyfour for Blood
+
+Thirtyfour for Blood is a full port of the Rust [thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) W3C WebDriver, CDP, WebDriver BiDi, driver-manager, testing, and component-tooling ecosystem to [Blood `0.0.22`](https://github.com/anomalyco/blood).
+
+## Non-Negotiable Invariants
+
+1. **100% Pure Blood (Zero Custom C FFI):** All HTTP, HTTPS/TLS, WebSockets, JSON, regex, ZIP/TAR/GZIP archive extraction, process supervision, and CLI tooling use Blood `0.0.22`'s `std` and first-party `.Blood` packages (`http`, `regex`, `zip`, `tar`). Never introduce custom C FFI or `allow_ffi`.
+2. **Strict Capability Isolation (`ARCH-1`, `ARCH-2`):**
+   - `thirtyfour.protocol` (`pkg/protocol`) has `caps: []` (zero I/O, zero network, zero clock, zero filesystem). It owns all wire types, W3C commands, capabilities, errors, actions, cookies, keys, print params, `StringMatch`, JS snippets, and config.
+   - `thirtyfour.cdp` (`pkg/cdp`) owns typed Chrome DevTools Protocol commands/events (12 curated domains + raw escape hatch), HTTP `goog/cdp/execute` bridge helpers, and WebSocket flat-mode `CdpSession` (`caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler]`).
+   - `thirtyfour.bidi` (`pkg/bidi`) owns typed W3C WebDriver BiDi commands/events (11 modules + raw escape hatch) and WebSocket request/event multiplexer (`caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler]`).
+   - `thirtyfour.manager` (`pkg/manager`) owns browser version detection, Chrome for Testing / geckodriver / msedgedriver archive download/extraction/cache, process spawning, `/status` readiness, Chromium startup retry, graceful shutdown, and process log ring capture.
+   - `thirtyfour` (`pkg/thirtyfour`) owns `SessionHandle`, pluggable `WebDriverHttp` service (live `http.Client` + in-memory mock layer for deterministic tests), `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementPoller`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `run_browser_test`, and `FailureArtifactCollector`.
+   - `thirtyfour.cli` (`pkg/cli`) owns the `thirtyfour` CLI (`driver`, `doctor`, `probe`, and `component-gen` — the Blood equivalent of `thirtyfour-macros` `#[derive(Component)]`).
+3. **Explicit Resource Ownership (`ARCH-3`):** `WebDriver`, `CdpSession`, `BiDi`, `ManagedProcess` / `DriverLease`, and WebSocket transports own live resources. Always provide explicit cleanup (`WebDriver.quit(move driver)`, `WebDriver.leak(move driver)`, `CdpSession.close(move session)`, `BiDi.close(move bidi)`, `DriverLease.release(move lease)`). Never silently swallow cleanup errors.
+4. **Wire-Shape Fidelity (`ARCH-4`):**
+   - W3C WebDriver Classic uses exact W3C element reference key `"element-6066-11e4-a52e-4f735466cecf"` and shadow root key `"shadow-6066-11e4-a52e-4f735466cecf"`, and `{"value": ...}` envelopes.
+   - CDP wire field names preserve exact CDP casing including SCREAMING acronyms (`documentURL`, `baseURL`, `requestURL`, `outerHTML`, `printToPDF`, `setBlockedURLs`, `setExtraHTTPHeaders`).
+   - CDP commands with empty params serialize as JSON object `{}`, never `null`.
+   - Closed protocol string enums provide a forward-compatible `Unknown(str)` variant.
+5. **Localhost HTTP/WS Opt-In (`ARCH-5`):** Blood's `http.ClientFetchConfig` and `http.WsDialConfig` default to blocking cleartext HTTP and private IPs. Local/WebDriver transport layers explicitly set `allow_http: true` / `allow_insecure: true` and `allow_private_ips: true` while keeping download clients (`thirtyfour.manager`) HTTPS-only by default.
+6. **Reliable AI-Friendly Defaults (`AI-AUTO-*`, `AI-RUN-*`, `AI-ART-*`):**
+   - Prefer `WebDriver.managed(...)`, polling `query(...)` with `.desc(...)` and deliberate cardinality (`single()` / `first()`), stable `By.Testid(...)` selectors, `run_browser_test(...)` cleanup guarantees, and bounded UTF-8-safe `FailureArtifactCollector` reports that never dump screenshot bytes/base64.
+
+## Verification Commands
+
+Run from the repository root (`/Users/steve/Projects/thirtyfour-blood`):
+
+```sh
+blood check                                     # Type-check & ownership verify workspace
+blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour thirtyfour.cli
+blood test                                      # Run all unit/mock tests across workspace
+blood test thirtyfour.protocol                  # Run a single package's tests
+BLOOD_NO_VERDICT_CACHE=1 blood test <pkg>       # Bypass verdict cache when debugging
+blood build thirtyfour.cli.main -o out/thirtyfour
+```
+
+## Blood `0.0.22` Engineering Discipline
+
+- Prefer `blood guide <topic>` and `blood map --sig` over guessing stdlib or `http`/`zip`/`tar`/`regex` signatures.
+- Keep modules cohesive (split before ~600 LoC where distinct concerns emerge).
+- Follow Blood `0.0.22` idioms: `pub`/`priv` visibility, dot paths (no `::`), `let` mutable by default, `mut`/`move` at call sites, `.len()` method, `@derive(Copy)` only on <= 64-byte value structs, `get_view`/`at_view` to avoid hidden clones, `defer`/`errdefer` for cleanup.
+- Never commit `.blood/`, `.local/`, or `out/`.

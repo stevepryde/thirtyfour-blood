@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+Package {
+    name: "thirtyfour.bidi"
+    caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "thirtyfour.protocol", source: .Path { path: "../protocol" } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

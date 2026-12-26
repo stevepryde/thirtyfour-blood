@@ -1,0 +1,80 @@
+# Architecture — Thirtyfour for Blood
+
+## Package DAG (`ARCH-1`)
+
+```
+thirtyfour.protocol  (caps: [], deps: [regex])
+       ▲
+       ├── thirtyfour.cdp      (deps: [thirtyfour.protocol, http])
+       ├── thirtyfour.bidi     (deps: [thirtyfour.protocol, http])
+       ├── thirtyfour.manager  (deps: [thirtyfour.protocol, http, zip, tar])
+       │
+       └── thirtyfour          (deps: [protocol, cdp, bidi, manager, http])
+                 ▲
+                 └── thirtyfour.cli  (entry: thirtyfour.cli.main)
+```
+
+No circular dependencies. Pure protocol serialization, W3C commands, capability builders, actions, error models, and regex matching live in `thirtyfour.protocol` with `caps: []` so downstream libraries and deterministic unit tests need zero I/O capabilities.
+
+## Capability & Purity Boundaries (`ARCH-2`)
+
+| Package | Path | Capabilities | External Deps | Responsibility |
+| --- | --- | --- | --- | --- |
+| `thirtyfour.protocol` | `pkg/protocol` | `[]` | `regex` | W3C WebDriver Classic wire types, commands, capabilities, actions, cookies, keys, print, errors, `StringMatch`, JS snippets, config |
+| `thirtyfour.cdp` | `pkg/cdp` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http` | Typed CDP commands & events (12 curated domains), `CdpError`, `CdpIds`, HTTP `goog/cdp/execute` helpers, WebSocket `CdpSession` |
+| `thirtyfour.bidi` | `pkg/bidi` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http` | Typed W3C WebDriver BiDi commands & events (11 modules), `BidiError`, `BidiIds`, WebSocket request/event multiplexer |
+| `thirtyfour.manager` | `pkg/manager` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `zip`, `tar` | Browser detection, driver download/extraction/cache, process lifecycle, `/status` readiness, Chromium startup retry, graceful shutdown, log ring |
+| `thirtyfour` | `pkg/thirtyfour` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | `WebDriverHttp` service, `SessionHandle`, `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `testing` runner & failure artifacts |
+| `thirtyfour.cli` | `pkg/cli` | `[.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]` | — | CLI tooling: `driver`, `doctor`, `probe`, `component-gen` (Blood equivalent of `thirtyfour-macros`) |
+
+## Ownership & Lifecycle (`ARCH-3`)
+
+- `WebDriver` owns session state (`SessionHandle`) and optional managed `DriverLease` / cached `BiDi` or `CdpSession` connections.
+- `WebDriver.quit(move driver)` sends `DELETE /session/{id}`, releases the managed driver lease cleanly (waiting for temporary profile cleanup on Chromium/Edge before shutdown), and propagates errors.
+- `WebDriver.leak(move driver)` drops the handle without sending `DELETE /session/{id}` (matching Rust `thirtyfour::WebDriver::leak`).
+- `run_browser_test` owns session creation, test body execution, and guaranteed `WebDriver.quit`, preserving both body and cleanup failures (`BrowserTestError.BodyAndCleanup`).
+
+## Wire-Shape Fidelity (`ARCH-4`)
+
+1. **WebDriver Classic:**
+   - Element reference JSON key: `"element-6066-11e4-a52e-4f735466cecf"` (with legacy `"ELEMENT"` fallback on decode).
+   - Shadow root JSON key: `"shadow-6066-11e4-a52e-4f735466cecf"`.
+   - Response envelope: `{"value": ...}` and W3C error payload `{"value": {"error": "...", "message": "...", "stacktrace": "...", "data": ...}}`.
+   - `By.Testid(id)` translates to CSS selector `[data-testid="..."]` with safe CSS string escaping.
+2. **CDP:**
+   - Empty command params ALWAYS serialize as `{}`, never `null`.
+   - Exact CDP field names preserved, including SCREAMING acronyms (`documentURL`, `baseURL`, `requestURL`, `outerHTML`, `printToPDF`, `setBlockedURLs`, `setExtraHTTPHeaders`, `backendNodeId`, `objectId`).
+   - Closed protocol string enums include `Unknown(str)` for forward compatibility.
+3. **BiDi:**
+   - Command envelope: `{"id": u64, "method": "module.command", "params": {...}}`.
+   - Response envelopes: `{"type": "success", "id": u64, "result": {...}}` and `{"type": "error", "id": u64?, "error": "...", "message": "...", "stacktrace": "..."}`.
+   - Event envelope: `{"type": "event", "method": "module.event", "params": {...}}`.
+
+## Transport Service Abstraction (`ARCH-5`)
+
+`thirtyfour` defines a `service WebDriverHttp` with a single effectful operation `send(req: WireRequest) -> WireResponse fails { WebDriverError }`.
+- `layer WebDriverHttp.Live` uses Blood's `http.ClientFetch` configured with `allow_http: true, allow_private_ips: true` for WebDriver loopback/LAN endpoints.
+- `layer WebDriverHttp.Mock` (in tests) records outgoing requests and replays scripted responses deterministically without opening sockets.
+- `thirtyfour.manager` download HTTP calls use HTTPS-enforced `http.ClientFetchConfig` (private IPs blocked unless explicitly configured for test endpoints).
+
+## Concurrency & Polling (`ARCH-6`)
+
+- `ElementQuery` and `ElementWaiter` poll using `std.sys.Clock` (`monotonic_ns`) and `std.tasks.sleep` (or injected clock/sleeper in tests), supporting `NoWait`, `TimeoutWithInterval`, `TimeoutWithIntervalAndBackoff`, and `NumTriesWithInterval`.
+- WebSocket transports (`CdpSession` and `BiDi`) use `http.WsConn` with bounded timeouts and clean request-ID correlation; incoming events arriving while awaiting a command response are buffered in FIFO order so no events are lost.
+
+## Startup Retry & Graceful Shutdown (`ARCH-7`)
+
+- `thirtyfour.manager` restarts Chrome/Chromium and Edge drivers once if `/status` readiness times out, reaping the failed process before retrying.
+- Session creation retries once on transient Selenium HTTP 500 or Chromium missing `DevToolsActivePort` startup errors.
+- Graceful shutdown waits up to `shutdown_timeout` (default 10 s) for temporary profile directory removal and clean driver exit before force-killing and reaping.
+
+## Component Tooling (`ARCH-8`)
+
+- `thirtyfour` provides runtime `Component` trait, `SelectElement`, and `ElementResolverSingle` / `ElementResolverMulti` with lazy resolution, caching, `resolve()`, `resolve_present()`, and `invalidate()`.
+- `thirtyfour.cli component-gen` provides the compile-time codegen equivalent of Rust `thirtyfour-macros` (`#[derive(Component)]`), enforcing the exact same selector & option validation rules (`single`/`first`, `not_empty`/`allow_empty`, `wait`/`nowait`, `custom`, `description`, `ignore_errors`, single base element).
+
+## Testing Strategy (`ARCH-9`)
+
+- Every package includes fast deterministic unit tests (`blood test <pkg>`).
+- `thirtyfour` includes deterministic mock-HTTP tests covering Classic WebDriver, `WebElement`, `ActionChain`, `Alert`, `SwitchTo`, `ElementQuery` (including `.or()`, `.not_exists()`, `.wait_until_gone()`, `.nowait()`), `ElementWaiter`, `SelectElement`, `ElementResolver`, `run_browser_test` (all error/cleanup matrix cases), and `FailureArtifactCollector`.
+- End-to-end integration tests exercise real local Chrome (`chromedriver`) and Firefox (`geckodriver`) via `WebDriver.managed`, verifying Classic WebDriver, Queries, Actions, Components, Failure Artifacts, CDP (HTTP + WebSocket events), and BiDi!
