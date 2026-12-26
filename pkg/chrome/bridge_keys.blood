@@ -1,0 +1,1099 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+/// CDP modifier bitmask flags (`Input.dispatchKeyEvent` `modifiers` field).
+pub const MOD_ALT: u32 = 1u32
+pub const MOD_CONTROL: u32 = 2u32
+pub const MOD_META: u32 = 4u32
+pub const MOD_SHIFT: u32 = 8u32
+
+priv const MAX_ACTION_DURATION_MS: u64 = 3_600_000u64
+priv const DOUBLE_CLICK_WINDOW_NS: u64 = 500_000_000u64
+priv const DOUBLE_CLICK_RADIUS_PX: f64 = 4.0f64
+
+/// CDP keyboard event mapping for a single W3C key or printable character.
+@derive(std.Eq)
+pub struct CdpKeyDef {
+    pub key: str,
+    pub code: str,
+    pub windows_virtual_key_code: i32,
+    pub text: str,
+    pub is_keypad: bool = false,
+    pub modifier_bit: u32 = 0u32,
+}
+
+/// Map a W3C WebDriver PUA key code point (`U+E000`..`U+E03D`) to its CDP key definition.
+/// Returns `.None` if `cp` is not a known W3C special key code point.
+pub fn lookup_w3c_key(cp: u32) -> Option<CdpKeyDef> {
+    match cp {
+        0xE000u32 => .Some(CdpKeyDef { key: "Unidentified", code: "", windows_virtual_key_code: 0i32, text: "" }),
+        0xE001u32 => .Some(CdpKeyDef { key: "Cancel", code: "Cancel", windows_virtual_key_code: 3i32, text: "" }),
+        0xE002u32 => .Some(CdpKeyDef { key: "Help", code: "Help", windows_virtual_key_code: 6i32, text: "" }),
+        0xE003u32 => .Some(CdpKeyDef { key: "Backspace", code: "Backspace", windows_virtual_key_code: 8i32, text: "" }),
+        0xE004u32 => .Some(CdpKeyDef { key: "Tab", code: "Tab", windows_virtual_key_code: 9i32, text: "" }),
+        0xE005u32 => .Some(CdpKeyDef { key: "Clear", code: "Numpad5", windows_virtual_key_code: 12i32, text: "" }),
+        0xE006u32 => .Some(CdpKeyDef { key: "Enter", code: "Enter", windows_virtual_key_code: 13i32, text: "\r" }),
+        0xE007u32 => .Some(CdpKeyDef { key: "Enter", code: "NumpadEnter", windows_virtual_key_code: 13i32, text: "\r", is_keypad: true }),
+        0xE008u32 => .Some(CdpKeyDef { key: "Shift", code: "ShiftLeft", windows_virtual_key_code: 16i32, text: "", modifier_bit: MOD_SHIFT }),
+        0xE009u32 => .Some(CdpKeyDef { key: "Control", code: "ControlLeft", windows_virtual_key_code: 17i32, text: "", modifier_bit: MOD_CONTROL }),
+        0xE00Au32 => .Some(CdpKeyDef { key: "Alt", code: "AltLeft", windows_virtual_key_code: 18i32, text: "", modifier_bit: MOD_ALT }),
+        0xE00Bu32 => .Some(CdpKeyDef { key: "Pause", code: "Pause", windows_virtual_key_code: 19i32, text: "" }),
+        0xE00Cu32 => .Some(CdpKeyDef { key: "Escape", code: "Escape", windows_virtual_key_code: 27i32, text: "" }),
+        0xE00Du32 => .Some(CdpKeyDef { key: " ", code: "Space", windows_virtual_key_code: 32i32, text: " " }),
+        0xE00Eu32 => .Some(CdpKeyDef { key: "PageUp", code: "PageUp", windows_virtual_key_code: 33i32, text: "" }),
+        0xE00Fu32 => .Some(CdpKeyDef { key: "PageDown", code: "PageDown", windows_virtual_key_code: 34i32, text: "" }),
+        0xE010u32 => .Some(CdpKeyDef { key: "End", code: "End", windows_virtual_key_code: 35i32, text: "" }),
+        0xE011u32 => .Some(CdpKeyDef { key: "Home", code: "Home", windows_virtual_key_code: 36i32, text: "" }),
+        0xE012u32 => .Some(CdpKeyDef { key: "ArrowLeft", code: "ArrowLeft", windows_virtual_key_code: 37i32, text: "" }),
+        0xE013u32 => .Some(CdpKeyDef { key: "ArrowUp", code: "ArrowUp", windows_virtual_key_code: 38i32, text: "" }),
+        0xE014u32 => .Some(CdpKeyDef { key: "ArrowRight", code: "ArrowRight", windows_virtual_key_code: 39i32, text: "" }),
+        0xE015u32 => .Some(CdpKeyDef { key: "ArrowDown", code: "ArrowDown", windows_virtual_key_code: 40i32, text: "" }),
+        0xE016u32 => .Some(CdpKeyDef { key: "Insert", code: "Insert", windows_virtual_key_code: 45i32, text: "" }),
+        0xE017u32 => .Some(CdpKeyDef { key: "Delete", code: "Delete", windows_virtual_key_code: 46i32, text: "" }),
+        0xE018u32 => .Some(CdpKeyDef { key: ";", code: "Semicolon", windows_virtual_key_code: 186i32, text: ";" }),
+        0xE019u32 => .Some(CdpKeyDef { key: "=", code: "Equal", windows_virtual_key_code: 187i32, text: "=" }),
+        0xE01Au32 => .Some(CdpKeyDef { key: "0", code: "Numpad0", windows_virtual_key_code: 96i32, text: "0", is_keypad: true }),
+        0xE01Bu32 => .Some(CdpKeyDef { key: "1", code: "Numpad1", windows_virtual_key_code: 97i32, text: "1", is_keypad: true }),
+        0xE01Cu32 => .Some(CdpKeyDef { key: "2", code: "Numpad2", windows_virtual_key_code: 98i32, text: "2", is_keypad: true }),
+        0xE01Du32 => .Some(CdpKeyDef { key: "3", code: "Numpad3", windows_virtual_key_code: 99i32, text: "3", is_keypad: true }),
+        0xE01Eu32 => .Some(CdpKeyDef { key: "4", code: "Numpad4", windows_virtual_key_code: 100i32, text: "4", is_keypad: true }),
+        0xE01Fu32 => .Some(CdpKeyDef { key: "5", code: "Numpad5", windows_virtual_key_code: 101i32, text: "5", is_keypad: true }),
+        0xE020u32 => .Some(CdpKeyDef { key: "6", code: "Numpad6", windows_virtual_key_code: 102i32, text: "6", is_keypad: true }),
+        0xE021u32 => .Some(CdpKeyDef { key: "7", code: "Numpad7", windows_virtual_key_code: 103i32, text: "7", is_keypad: true }),
+        0xE022u32 => .Some(CdpKeyDef { key: "8", code: "Numpad8", windows_virtual_key_code: 104i32, text: "8", is_keypad: true }),
+        0xE023u32 => .Some(CdpKeyDef { key: "9", code: "Numpad9", windows_virtual_key_code: 105i32, text: "9", is_keypad: true }),
+        0xE024u32 => .Some(CdpKeyDef { key: "*", code: "NumpadMultiply", windows_virtual_key_code: 106i32, text: "*", is_keypad: true }),
+        0xE025u32 => .Some(CdpKeyDef { key: "+", code: "NumpadAdd", windows_virtual_key_code: 107i32, text: "+", is_keypad: true }),
+        0xE026u32 => .Some(CdpKeyDef { key: ",", code: "NumpadComma", windows_virtual_key_code: 108i32, text: ",", is_keypad: true }),
+        0xE027u32 => .Some(CdpKeyDef { key: "-", code: "NumpadSubtract", windows_virtual_key_code: 109i32, text: "-", is_keypad: true }),
+        0xE028u32 => .Some(CdpKeyDef { key: ".", code: "NumpadDecimal", windows_virtual_key_code: 110i32, text: ".", is_keypad: true }),
+        0xE029u32 => .Some(CdpKeyDef { key: "/", code: "NumpadDivide", windows_virtual_key_code: 111i32, text: "/", is_keypad: true }),
+        0xE031u32 => .Some(CdpKeyDef { key: "F1", code: "F1", windows_virtual_key_code: 112i32, text: "" }),
+        0xE032u32 => .Some(CdpKeyDef { key: "F2", code: "F2", windows_virtual_key_code: 113i32, text: "" }),
+        0xE033u32 => .Some(CdpKeyDef { key: "F3", code: "F3", windows_virtual_key_code: 114i32, text: "" }),
+        0xE034u32 => .Some(CdpKeyDef { key: "F4", code: "F4", windows_virtual_key_code: 115i32, text: "" }),
+        0xE035u32 => .Some(CdpKeyDef { key: "F5", code: "F5", windows_virtual_key_code: 116i32, text: "" }),
+        0xE036u32 => .Some(CdpKeyDef { key: "F6", code: "F6", windows_virtual_key_code: 117i32, text: "" }),
+        0xE037u32 => .Some(CdpKeyDef { key: "F7", code: "F7", windows_virtual_key_code: 118i32, text: "" }),
+        0xE038u32 => .Some(CdpKeyDef { key: "F8", code: "F8", windows_virtual_key_code: 119i32, text: "" }),
+        0xE039u32 => .Some(CdpKeyDef { key: "F9", code: "F9", windows_virtual_key_code: 120i32, text: "" }),
+        0xE03Au32 => .Some(CdpKeyDef { key: "F10", code: "F10", windows_virtual_key_code: 121i32, text: "" }),
+        0xE03Bu32 => .Some(CdpKeyDef { key: "F11", code: "F11", windows_virtual_key_code: 122i32, text: "" }),
+        0xE03Cu32 => .Some(CdpKeyDef { key: "F12", code: "F12", windows_virtual_key_code: 123i32, text: "" }),
+        0xE03Du32 => .Some(CdpKeyDef { key: "Meta", code: "MetaLeft", windows_virtual_key_code: 91i32, text: "", modifier_bit: MOD_META }),
+        _ => .None,
+    }
+}
+
+priv fn scalar_str(cp: u32) -> str {
+    let b = std.text.Builder.with_capacity(4u64)
+    let _ = b.push_scalar(cp)
+    b.finish()
+}
+
+/// Transform a printable ASCII scalar when Shift is held (`'a' -> 'A'`, `'1' -> '!'`, etc.).
+pub fn shift_ascii_scalar(cp: u32) -> u32 {
+    if cp >= 97u32 && cp <= 122u32 {
+        return cp - 32u32
+    }
+    match cp {
+        49u32 => 33u32,  // '1' -> '!'
+        50u32 => 64u32,  // '2' -> '@'
+        51u32 => 35u32,  // '3' -> '#'
+        52u32 => 36u32,  // '4' -> '$'
+        53u32 => 37u32,  // '5' -> '%'
+        54u32 => 94u32,  // '6' -> '^'
+        55u32 => 38u32,  // '7' -> '&'
+        56u32 => 42u32,  // '8' -> '*'
+        57u32 => 40u32,  // '9' -> '('
+        48u32 => 41u32,  // '0' -> ')'
+        45u32 => 95u32,  // '-' -> '_'
+        61u32 => 43u32,  // '=' -> '+'
+        91u32 => 123u32, // '[' -> '{'
+        93u32 => 125u32, // ']' -> '}'
+        92u32 => 124u32, // '\' -> '|'
+        59u32 => 58u32,  // ';' -> ':'
+        39u32 => 34u32,  // '\'' -> '"'
+        96u32 => 126u32, // '`' -> '~'
+        44u32 => 60u32,  // ',' -> '<'
+        46u32 => 62u32,  // '.' -> '>'
+        47u32 => 63u32,  // '/' -> '?'
+        _ => cp,
+    }
+}
+
+/// Build a `CdpKeyDef` for a printable ASCII or Unicode scalar.
+pub fn printable_key_def(cp: u32) -> CdpKeyDef {
+    if cp == 10u32 || cp == 13u32 {
+        return CdpKeyDef { key: "Enter", code: "Enter", windows_virtual_key_code: 13i32, text: "\r" }
+    }
+    if cp == 9u32 {
+        return CdpKeyDef { key: "Tab", code: "Tab", windows_virtual_key_code: 9i32, text: "\t" }
+    }
+    if cp == 32u32 {
+        return CdpKeyDef { key: " ", code: "Space", windows_virtual_key_code: 32i32, text: " " }
+    }
+    let ch: str = scalar_str(cp)
+    if cp >= 97u32 && cp <= 122u32 {
+        let upper_cp: u32 = cp - 32u32
+        let upper_ch: str = scalar_str(upper_cp)
+        return CdpKeyDef {
+            key: ch.clone(),
+            code: "Key${upper_ch}",
+            windows_virtual_key_code: upper_cp.to_i32(),
+            text: ch,
+        }
+    }
+    if cp >= 65u32 && cp <= 90u32 {
+        return CdpKeyDef {
+            key: ch.clone(),
+            code: "Key${ch}",
+            windows_virtual_key_code: cp.to_i32(),
+            text: ch,
+        }
+    }
+    if cp >= 48u32 && cp <= 57u32 {
+        return CdpKeyDef {
+            key: ch.clone(),
+            code: "Digit${ch}",
+            windows_virtual_key_code: cp.to_i32(),
+            text: ch,
+        }
+    }
+    let (code, vk): (str, i32) = match cp {
+        45u32 | 95u32 => ("Minus", 189i32),
+        61u32 | 43u32 => ("Equal", 187i32),
+        91u32 | 123u32 => ("BracketLeft", 219i32),
+        93u32 | 125u32 => ("BracketRight", 221i32),
+        92u32 | 124u32 => ("Backslash", 220i32),
+        59u32 | 58u32 => ("Semicolon", 186i32),
+        39u32 | 34u32 => ("Quote", 222i32),
+        96u32 | 126u32 => ("Backquote", 192i32),
+        44u32 | 60u32 => ("Comma", 188i32),
+        46u32 | 62u32 => ("Period", 190i32),
+        47u32 | 63u32 => ("Slash", 191i32),
+        33u32 => ("Digit1", 49i32),
+        64u32 => ("Digit2", 50i32),
+        35u32 => ("Digit3", 51i32),
+        36u32 => ("Digit4", 52i32),
+        37u32 => ("Digit5", 53i32),
+        94u32 => ("Digit6", 54i32),
+        38u32 => ("Digit7", 55i32),
+        42u32 => ("Digit8", 56i32),
+        40u32 => ("Digit9", 57i32),
+        41u32 => ("Digit0", 48i32),
+        _ => ("", 0i32),
+    }
+    CdpKeyDef {
+        key: ch.clone(),
+        code: move code,
+        windows_virtual_key_code: vk,
+        text: ch,
+    }
+}
+
+/// Resolve either a W3C PUA special key or a printable Unicode scalar to `CdpKeyDef`.
+pub fn resolve_key_def(cp: u32) -> CdpKeyDef {
+    match lookup_w3c_key(cp) {
+        .Some(def) => move def,
+        .None => printable_key_def(cp),
+    }
+}
+
+/// Resolve a key definition taking the active `modifiers` bitmask into account
+/// (shifting printable ASCII characters when `MOD_SHIFT` is held).
+pub fn resolve_key_def_with_mods(cp: u32, modifiers: u32) -> (CdpKeyDef, str) {
+    if lookup_w3c_key(cp) is .Some(def) {
+        let unmod: str = def.text.clone()
+        return (move def, move unmod)
+    }
+    let base: CdpKeyDef = printable_key_def(cp)
+    if (modifiers & MOD_SHIFT) != 0u32 {
+        let shifted_cp: u32 = shift_ascii_scalar(cp)
+        if shifted_cp != cp {
+            let shifted_str: str = scalar_str(shifted_cp)
+            let unmod: str = base.text.clone()
+            let shifted_def = CdpKeyDef {
+                key: shifted_str.clone(),
+                text: move shifted_str,
+                ..base
+            }
+            return (move shifted_def, move unmod)
+        }
+    }
+    let unmod: str = base.text.clone()
+    (move base, move unmod)
+}
+
+/// Return the CDP modifier bit for `cp` (`MOD_ALT`, `MOD_CONTROL`, `MOD_META`, `MOD_SHIFT`, or `0`).
+pub fn key_modifier_bit(cp: u32) -> u32 {
+    match lookup_w3c_key(cp) {
+        .Some(def) => def.modifier_bit,
+        .None => 0u32,
+    }
+}
+
+priv fn dispatch_key_down_session(
+    mut s: DirectSession,
+    def: CdpKeyDef,
+    unmodified_text: str,
+    modifiers: u32,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let suppress_text: bool = (modifiers & (MOD_CONTROL | MOD_ALT | MOD_META)) != 0u32
+    let has_text: bool = !def.text.is_empty() && !suppress_text
+    let kind: thirtyfour.cdp.KeyEventType = if has_text { .KeyDown } else { .RawKeyDown }
+    let cmd = thirtyfour.cdp.InputDispatchKeyEvent {
+        kind,
+        modifiers: .Some(modifiers),
+        text: if has_text { .Some(def.text.clone()) } else { .None },
+        unmodified_text: if has_text { .Some(unmodified_text.clone()) } else { .None },
+        key: .Some(def.key.clone()),
+        code: if !def.code.is_empty() { .Some(def.code.clone()) } else { .None },
+        native_virtual_key_code: if def.windows_virtual_key_code != 0i32 { .Some(def.windows_virtual_key_code) } else { .None },
+        windows_virtual_key_code: if def.windows_virtual_key_code != 0i32 { .Some(def.windows_virtual_key_code) } else { .None },
+        is_keypad: if def.is_keypad { .Some(true) } else { .None },
+    }
+    s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchKeyEvent.method(), cmd.to_json(), 15_000u64)? is .Some(_)
+}
+
+priv fn dispatch_key_up_session(
+    mut s: DirectSession,
+    def: CdpKeyDef,
+    modifiers: u32,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let cmd = thirtyfour.cdp.InputDispatchKeyEvent {
+        kind: .KeyUp,
+        modifiers: .Some(modifiers),
+        key: .Some(def.key.clone()),
+        code: if !def.code.is_empty() { .Some(def.code.clone()) } else { .None },
+        native_virtual_key_code: if def.windows_virtual_key_code != 0i32 { .Some(def.windows_virtual_key_code) } else { .None },
+        windows_virtual_key_code: if def.windows_virtual_key_code != 0i32 { .Some(def.windows_virtual_key_code) } else { .None },
+        is_keypad: if def.is_keypad { .Some(true) } else { .None },
+    }
+    s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchKeyEvent.method(), cmd.to_json(), 15_000u64)? is .Some(_)
+}
+
+priv fn release_modifier_mask_session(
+    mut s: DirectSession,
+    mut mods: u32,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    if (mods & MOD_SHIFT) != 0u32 {
+        mods = mods & (~MOD_SHIFT)
+        if lookup_w3c_key(0xE008u32) is .Some(d) {
+            if !dispatch_key_up_session(mut s, d, mods)? { return false }
+        }
+    }
+    if (mods & MOD_CONTROL) != 0u32 {
+        mods = mods & (~MOD_CONTROL)
+        if lookup_w3c_key(0xE009u32) is .Some(d) {
+            if !dispatch_key_up_session(mut s, d, mods)? { return false }
+        }
+    }
+    if (mods & MOD_ALT) != 0u32 {
+        mods = mods & (~MOD_ALT)
+        if lookup_w3c_key(0xE00Au32) is .Some(d) {
+            if !dispatch_key_up_session(mut s, d, mods)? { return false }
+        }
+    }
+    if (mods & MOD_META) != 0u32 {
+        mods = mods & (~MOD_META)
+        if lookup_w3c_key(0xE03Du32) is .Some(d) {
+            if !dispatch_key_up_session(mut s, d, mods)? { return false }
+        }
+    }
+    true
+}
+
+/// Type a W3C `Element Send Keys` string on `DirectSession`, supporting printable
+/// Unicode text, shifted ASCII characters when Shift is held, all 56 W3C PUA
+/// special keys, `Key.Null` modifier release, and dialog-interruptible dispatch.
+pub fn send_typing_text_on(
+    mut s: DirectSession,
+    text: str,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let mods: u32 = 0u32
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        let dec = std.text.decode_char(text, i)
+        let cp: u32 = dec.c
+        i += dec.len
+        if cp == 0xE000u32 {
+            if !release_modifier_mask_session(mut s, mut mods)? { return }
+            continue
+        }
+        if lookup_w3c_key(cp) is .Some(def) {
+            if def.modifier_bit != 0u32 {
+                if (mods & def.modifier_bit) == 0u32 {
+                    mods = mods | def.modifier_bit
+                    if !dispatch_key_down_session(mut s, def, def.text, mods)? { return }
+                } else {
+                    mods = mods & (~def.modifier_bit)
+                    if !dispatch_key_up_session(mut s, def, mods)? { return }
+                }
+            } else {
+                if !dispatch_key_down_session(mut s, def, def.text, mods)? { return }
+                if !dispatch_key_up_session(mut s, def, mods)? { return }
+            }
+            continue
+        }
+        if cp >= 0x80u32 && mods == 0u32 {
+            let cmd = thirtyfour.cdp.InputInsertText { text: scalar_str(cp) }
+            if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputInsertText.method(), cmd.to_json(), 15_000u64)? is .None {
+                return
+            }
+            continue
+        }
+        let (def, unmod): (CdpKeyDef, str) = resolve_key_def_with_mods(cp, mods)
+        if !dispatch_key_down_session(mut s, def, unmod, mods)? { return }
+        if !dispatch_key_up_session(mut s, def, mods)? { return }
+    }
+    if mods != 0u32 {
+        let _ = release_modifier_mask_session(mut s, mut mods)?
+    }
+}
+
+priv fn w3c_mouse_button(code: u64) -> thirtyfour.cdp.MouseButton {
+    match code {
+        0u64 => .Left,
+        1u64 => .Middle,
+        2u64 => .Right,
+        3u64 => .Back,
+        4u64 => .Forward,
+        _ => .Left,
+    }
+}
+
+/// Convert W3C pointer button code to W3C/CDP `buttons` bitmask flag
+/// (left=1, right=2, middle=4, back=8, forward=16).
+pub fn w3c_button_mask(code: u64) -> u32 {
+    match code {
+        0u64 => 1u32,
+        2u64 => 2u32,
+        1u64 => 4u32,
+        3u64 => 8u32,
+        4u64 => 16u32,
+        _ => 1u32,
+    }
+}
+
+priv fn pointer_buttons_bitmask(buttons: Vec<u64>) -> u32 {
+    let mask: u32 = 0u32
+    for b in buttons {
+        mask = mask | w3c_button_mask(b)
+    }
+    mask
+}
+
+priv fn combined_modifiers(s: DirectSession) -> u32 {
+    let mask: u32 = 0u32
+    for k in s.key_states.keys() {
+        if s.key_states.lookup(k) is .Some(ks) {
+            mask = mask | ks.modifiers
+        }
+    }
+    mask
+}
+
+priv fn remove_u32_last(mut list: Vec<u32>, target: u32) {
+    let n: u64 = list.len()
+    let drop_idx: Option<u64> = .None
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        if list[i] == target {
+            drop_idx = .Some(i)
+            break
+        }
+    }
+    if drop_idx is .Some(di) {
+        let kept: Vec<u32> = Vec.with_capacity<u32>(n - 1u64)
+        for j in 0u64..n {
+            if j != di {
+                kept.push(list[j])
+            }
+        }
+        list = move kept
+    }
+}
+
+priv fn remove_u64_last(mut list: Vec<u64>, target: u64) {
+    let n: u64 = list.len()
+    let drop_idx: Option<u64> = .None
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        if list[i] == target {
+            drop_idx = .Some(i)
+            break
+        }
+    }
+    if drop_idx is .Some(di) {
+        let kept: Vec<u64> = Vec.with_capacity<u64>(n - 1u64)
+        for j in 0u64..n {
+            if j != di {
+                kept.push(list[j])
+            }
+        }
+        list = move kept
+    }
+}
+
+priv fn remove_pressed_input_last(mut list: Vec<PressedInput>, target: PressedInput) {
+    let n: u64 = list.len()
+    let drop_idx: Option<u64> = .None
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        if list[i] == target {
+            drop_idx = .Some(i)
+            break
+        }
+    }
+    if drop_idx is .Some(di) {
+        let kept: Vec<PressedInput> = Vec.with_capacity<PressedInput>(n - 1u64)
+        for j in 0u64..n {
+            if j != di {
+                kept.push(list[j].clone())
+            }
+        }
+        list = move kept
+    }
+}
+
+priv fn parse_non_neg_duration_ms(v: view std.json.Value) -> u64 fails { BridgeError } {
+    let enc: str = v.encode()
+    if enc.contains(".") || enc.contains("e") || enc.contains("E") {
+        fail bridge_err(400u16, "invalid argument", "action duration must be a non-negative integer")
+    }
+    let ms: u64 = match v.as_u64() {
+        .Some(d) => d,
+        .None => fail bridge_err(400u16, "invalid argument", "action duration must be a non-negative integer"),
+    }
+    if ms > MAX_ACTION_DURATION_MS {
+        fail bridge_err(
+            400u16,
+            "invalid argument",
+            "action duration ${ms}ms exceeds maximum allowed (${MAX_ACTION_DURATION_MS}ms)",
+        )
+    }
+    ms
+}
+
+priv fn abs_f64(v: f64) -> f64 {
+    if v < 0.0f64 { -v } else { v }
+}
+
+priv fn clear_source_modifiers_on_null(
+    mut s: DirectSession,
+    src_id: str,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let ks: KeySourceState = s.key_states.lookup(src_id) ?? KeySourceState {}
+    let mod_cps: Vec<u32> = Vec.new<u32>()
+    let remaining_keys: Vec<u32> = Vec.new<u32>()
+    for cp in ks.pressed_keys {
+        if key_modifier_bit(cp) != 0u32 {
+            mod_cps.push(cp)
+        } else {
+            remaining_keys.push(cp)
+        }
+    }
+    let old_mods: u32 = ks.modifiers
+    ks.pressed_keys = move remaining_keys
+    ks.modifiers = 0u32
+    s.key_states.insert(src_id.clone(), move ks)
+
+    // Remove matching modifier entries from pressed_inputs and dispatch keyUp for each.
+    let i: u64 = mod_cps.len()
+    while i > 0u64 {
+        i -= 1u64
+        let cp: u32 = mod_cps[i]
+        remove_pressed_input_last(
+            mut s.pressed_inputs,
+            PressedInput.Key { source_id: src_id.clone(), code_point: cp },
+        )
+        let def: CdpKeyDef = resolve_key_def(cp)
+        if !dispatch_key_up_session(mut s, def, combined_modifiers(s))? {
+            return false
+        }
+    }
+    // Also release any modifier bit set without a matching key in pressed_keys.
+    let leftover: u32 = old_mods
+    if mod_cps.is_empty() && leftover != 0u32 {
+        let m: u32 = leftover
+        if !release_modifier_mask_session(mut s, mut m)? {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_valid_button_code(v: view std.json.Value) -> u64 fails { BridgeError } {
+    let enc: str = v.encode()
+    if enc.contains(".") || enc.contains("e") || enc.contains("E") {
+        fail bridge_err(400u16, "invalid argument", "pointer 'button' must be a non-negative integer")
+    }
+    let code: u64 = match v.as_u64() {
+        .Some(b) => b,
+        .None => fail bridge_err(400u16, "invalid argument", "pointer 'button' must be a non-negative integer"),
+    }
+    if code > 4u64 {
+        fail bridge_err(400u16, "invalid argument", "pointer 'button' value $code is out of supported range 0..=4")
+    }
+    code
+}
+
+priv fn validate_required_int(act: view std.json.Value, field: str) fails { BridgeError } {
+    match act.get_view(field) {
+        .None => fail bridge_err(400u16, "invalid argument", "action missing required integer '$field'"),
+        .Some(v) => {
+            if v.as_i64() is .None {
+                fail bridge_err(400u16, "invalid argument", "action '$field' must be an integer")
+            }
+        },
+    }
+}
+
+priv fn validate_w3c_actions(actions_json: std.json.Value) -> u64 fails { BridgeError } {
+    if !actions_json.is_array() {
+        fail bridge_err(400u16, "invalid argument", "'actions' must be a JSON array")
+    }
+    let src_count: u64 = actions_json.len()
+    let max_ticks: u64 = 0u64
+    for si in 0u64..src_count {
+        let src = match actions_json.at_view(si) {
+            .Some(sv) => sv,
+            .None => fail bridge_err(400u16, "invalid argument", "missing action source at index $si"),
+        }
+        if !src.is_object() {
+            fail bridge_err(400u16, "invalid argument", "action source at index $si must be a JSON object")
+        }
+        let src_type: str = match src.get_view("type") {
+            .Some(tv) => match tv.as_str() {
+                .Some(t) => move t,
+                .None => fail bridge_err(400u16, "invalid argument", "action source 'type' must be a string"),
+            },
+            .None => fail bridge_err(400u16, "invalid argument", "action source missing 'type'"),
+        }
+        if src_type != "key" && src_type != "pointer" && src_type != "wheel" && src_type != "none" {
+            fail bridge_err(400u16, "invalid argument", "unsupported action source type '$src_type'")
+        }
+        match src.get_view("id") {
+            .Some(iv) => {
+                if iv.as_str() is .None {
+                    fail bridge_err(400u16, "invalid argument", "action source 'id' must be a string")
+                }
+            },
+            .None => fail bridge_err(400u16, "invalid argument", "action source missing required 'id'"),
+        }
+        let act_arr = match src.get_view("actions") {
+            .Some(av) => av,
+            .None => fail bridge_err(400u16, "invalid argument", "action source missing 'actions' array"),
+        }
+        if !act_arr.is_array() {
+            fail bridge_err(400u16, "invalid argument", "action source 'actions' must be a JSON array")
+        }
+        if act_arr.len() > max_ticks {
+            max_ticks = act_arr.len()
+        }
+        for ai in 0u64..act_arr.len() {
+            let act = match act_arr.at_view(ai) {
+                .Some(a) => a,
+                .None => fail bridge_err(400u16, "invalid argument", "missing action item"),
+            }
+            if !act.is_object() {
+                fail bridge_err(400u16, "invalid argument", "action item must be a JSON object")
+            }
+            let act_type: str = match act.get_view("type") {
+                .Some(tv) => match tv.as_str() {
+                    .Some(t) => move t,
+                    .None => fail bridge_err(400u16, "invalid argument", "action item 'type' must be a string"),
+                },
+                .None => fail bridge_err(400u16, "invalid argument", "action item missing 'type'"),
+            }
+            if act_type == "pause" {
+                if act.get_view("duration") is .Some(dv) {
+                    if !dv.is_null() {
+                        let _ = parse_non_neg_duration_ms(dv)?
+                    }
+                }
+                continue
+            }
+            if src_type == "none" {
+                fail bridge_err(400u16, "invalid argument", "action type '$act_type' not allowed for 'none' source")
+            }
+            if src_type == "key" {
+                if act_type != "keyDown" && act_type != "keyUp" {
+                    fail bridge_err(400u16, "invalid argument", "unsupported key action type '$act_type'")
+                }
+                let val_str: str = match act.get_view("value") {
+                    .Some(vv) => match vv.as_str() {
+                        .Some(vs) => move vs,
+                        .None => fail bridge_err(400u16, "invalid argument", "key action 'value' must be a string"),
+                    },
+                    .None => fail bridge_err(400u16, "invalid argument", "key action missing string 'value'"),
+                }
+                if val_str.is_empty() {
+                    fail bridge_err(400u16, "invalid argument", "key action 'value' must not be empty")
+                }
+                let dec = std.text.decode_char(val_str, 0u64)
+                if dec.len != val_str.len() {
+                    fail bridge_err(400u16, "invalid argument", "key action 'value' must be a single Unicode scalar value")
+                }
+            } else if src_type == "pointer" {
+                if act_type == "pointerMove" {
+                    validate_required_int(act, "x")?
+                    validate_required_int(act, "y")?
+                    if act.get_view("duration") is .Some(dv) {
+                        if !dv.is_null() {
+                            let _ = parse_non_neg_duration_ms(dv)?
+                        }
+                    }
+                    if act.get_view("origin") is .Some(ov) {
+                        if !ov.is_null() {
+                            if ov.as_str() is .Some(orig_s) {
+                                if orig_s != "viewport" && orig_s != "pointer" {
+                                    fail bridge_err(400u16, "invalid argument", "unsupported pointer origin '$orig_s'")
+                                }
+                            } else if ov.is_object() {
+                                let _ = extract_element_id_from_obj(ov.to_owned())?
+                            } else {
+                                fail bridge_err(400u16, "invalid argument", "pointer 'origin' must be 'viewport', 'pointer', or element reference")
+                            }
+                        }
+                    }
+                } else if act_type == "pointerDown" || act_type == "pointerUp" {
+                    match act.get_view("button") {
+                        .Some(bv) => { let _ = parse_valid_button_code(bv)? },
+                        .None => fail bridge_err(400u16, "invalid argument", "pointer action '$act_type' missing 'button'"),
+                    }
+                } else if act_type != "pointerCancel" {
+                    fail bridge_err(400u16, "invalid argument", "unsupported pointer action type '$act_type'")
+                }
+            } else if src_type == "wheel" {
+                if act_type != "scroll" {
+                    fail bridge_err(400u16, "invalid argument", "unsupported wheel action type '$act_type'")
+                }
+                validate_required_int(act, "x")?
+                validate_required_int(act, "y")?
+                validate_required_int(act, "deltaX")?
+                validate_required_int(act, "deltaY")?
+                if act.get_view("duration") is .Some(dv) {
+                    if !dv.is_null() {
+                        let _ = parse_non_neg_duration_ms(dv)?
+                    }
+                }
+                if act.get_view("origin") is .Some(ov) {
+                    if !ov.is_null() {
+                        if ov.as_str() is .Some(orig_s) {
+                            if orig_s != "viewport" {
+                                fail bridge_err(400u16, "invalid argument", "unsupported wheel origin '$orig_s'")
+                            }
+                        } else if ov.is_object() {
+                            let _ = extract_element_id_from_obj(ov.to_owned())?
+                        } else {
+                            fail bridge_err(400u16, "invalid argument", "wheel 'origin' must be 'viewport' or element reference")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    max_ticks
+}
+
+/// Execute a W3C `POST /session/{id}/actions` payload tick-by-tick over CDP,
+/// pre-validating the entire actions payload before dispatching any input event,
+/// deduplicating already-held keys/buttons, and tracking chronological press order.
+pub fn perform_w3c_actions(
+    mut s: DirectSession,
+    actions_json: std.json.Value,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let max_ticks: u64 = validate_w3c_actions(actions_json)?
+    let src_count: u64 = actions_json.len()
+    for tick in 0u64..max_ticks {
+        let tick_dur_ms: u64 = 0u64
+        for si in 0u64..src_count {
+            let src = match actions_json.at_view(si) {
+                .Some(sv) => sv,
+                .None => continue,
+            }
+            let src_type: str = match src.get_view("type") {
+                .Some(tv) => tv.as_str() ?? "",
+                .None => "",
+            }
+            let src_id: str = match src.get_view("id") {
+                .Some(iv) => iv.as_str() ?? "src-${si}",
+                .None => "src-${si}",
+            }
+            let act_arr = match src.get_view("actions") {
+                .Some(av) => av,
+                .None => continue,
+            }
+            if !act_arr.is_array() || tick >= act_arr.len() {
+                continue
+            }
+            let act = match act_arr.at_view(tick) {
+                .Some(a) => a,
+                .None => continue,
+            }
+            let act_type: str = match act.get_view("type") {
+                .Some(tv) => tv.as_str() ?? "",
+                .None => "",
+            }
+            if act_type == "pause" {
+                if act.get_view("duration") is .Some(dv) {
+                    if !dv.is_null() {
+                        let d: u64 = parse_non_neg_duration_ms(dv)?
+                        if d > tick_dur_ms {
+                            tick_dur_ms = d
+                        }
+                    }
+                }
+                continue
+            }
+            if src_type == "key" {
+                let val_str: str = match act.get_view("value") {
+                    .Some(vv) => vv.as_str() ?? "",
+                    .None => fail bridge_err(400u16, "invalid argument", "key action missing string 'value'"),
+                }
+                if val_str.is_empty() {
+                    fail bridge_err(400u16, "invalid argument", "key action 'value' must not be empty")
+                }
+                let dec = std.text.decode_char(val_str, 0u64)
+                let cp: u32 = dec.c
+                if cp == 0xE000u32 {
+                    if !clear_source_modifiers_on_null(mut s, src_id)? { return }
+                    continue
+                }
+                if act_type == "keyDown" {
+                    let ks: KeySourceState = s.key_states.lookup(src_id) ?? KeySourceState {}
+                    let mbit: u32 = key_modifier_bit(cp)
+                    if mbit != 0u32 {
+                        ks.modifiers = ks.modifiers | mbit
+                    }
+                    let already_held: bool = ks.pressed_keys.contains(cp)
+                    if !already_held {
+                        ks.pressed_keys.push(cp)
+                    }
+                    s.key_states.insert(src_id.clone(), move ks)
+                    let pi = PressedInput.Key {
+                        source_id: src_id.clone(),
+                        code_point: cp,
+                    }
+                    if !already_held && !s.pressed_inputs.contains(pi) {
+                        s.pressed_inputs.push(move pi)
+                    }
+                    let active_mods: u32 = combined_modifiers(s)
+                    let (def, unmod): (CdpKeyDef, str) = resolve_key_def_with_mods(cp, active_mods)
+                    if !dispatch_key_down_session(mut s, def, unmod, active_mods)? { return }
+                } else if act_type == "keyUp" {
+                    let ks: KeySourceState = s.key_states.lookup(src_id) ?? KeySourceState {}
+                    let mbit: u32 = key_modifier_bit(cp)
+                    remove_u32_last(mut ks.pressed_keys, cp)
+                    if mbit != 0u32 {
+                        let still_held: bool = for kcp in ks.pressed_keys {
+                            if key_modifier_bit(kcp) == mbit {
+                                break true
+                            }
+                        } else {
+                            false
+                        }
+                        if !still_held {
+                            ks.modifiers = ks.modifiers & (~mbit)
+                        }
+                    }
+                    s.key_states.insert(src_id.clone(), move ks)
+                    remove_pressed_input_last(
+                        mut s.pressed_inputs,
+                        PressedInput.Key { source_id: src_id.clone(), code_point: cp },
+                    )
+                    let active_mods: u32 = combined_modifiers(s)
+                    let (def, _): (CdpKeyDef, str) = resolve_key_def_with_mods(cp, active_mods)
+                    if !dispatch_key_up_session(mut s, def, active_mods)? { return }
+                }
+            } else if src_type == "pointer" {
+                let ptr: PointerSourceState = s.pointer_states.lookup(src_id) ?? PointerSourceState {}
+                if act_type == "pointerMove" {
+                    let x: f64 = match act.get_view("x") {
+                        .Some(xv) => xv.as_f64() ?? 0.0f64,
+                        .None => 0.0f64,
+                    }
+                    let y: f64 = match act.get_view("y") {
+                        .Some(yv) => yv.as_f64() ?? 0.0f64,
+                        .None => 0.0f64,
+                    }
+                    let (tx, ty): (f64, f64) = match act.get_view("origin") {
+                        .Some(ov) => {
+                            if ov.as_str() is .Some(orig_s) {
+                                if orig_s == "pointer" {
+                                    (ptr.x + x, ptr.y + y)
+                                } else {
+                                    (x, y)
+                                }
+                            } else if ov.is_object() {
+                                let eid: str = extract_element_id_from_obj(ov.to_owned())?
+                                let (cx, cy): (f64, f64) = s.element_click_point(eid)?
+                                (cx + x, cy + y)
+                            } else {
+                                (x, y)
+                            }
+                        },
+                        .None => (x, y),
+                    }
+                    ptr.x = tx
+                    ptr.y = ty
+                    let btn_mask: u32 = pointer_buttons_bitmask(ptr.pressed_buttons)
+                    s.pointer_states.insert(src_id.clone(), move ptr)
+                    let cmd = thirtyfour.cdp.InputDispatchMouseEvent {
+                        kind: .MouseMoved,
+                        x: tx,
+                        y: ty,
+                        modifiers: .Some(combined_modifiers(s)),
+                        buttons: .Some(btn_mask),
+                    }
+                    if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchMouseEvent.method(), cmd.to_json(), 15_000u64)? is .None {
+                        return
+                    }
+                    if act.get_view("duration") is .Some(dv) {
+                        if !dv.is_null() {
+                            let d: u64 = parse_non_neg_duration_ms(dv)?
+                            if d > tick_dur_ms {
+                                tick_dur_ms = d
+                            }
+                        }
+                    }
+                } else if act_type == "pointerDown" {
+                    let btn_code: u64 = match act.get_view("button") {
+                        .Some(bv) => bv.as_u64() ?? 0u64,
+                        .None => 0u64,
+                    }
+                    let now_ns: u64 = std.sys.Clock.now()
+                    let within_time: bool = ptr.last_click_ns > 0u64
+                        && now_ns >= ptr.last_click_ns
+                        && (now_ns - ptr.last_click_ns) <= DOUBLE_CLICK_WINDOW_NS
+                    let within_pos: bool = abs_f64(ptr.x - ptr.last_click_x) <= DOUBLE_CLICK_RADIUS_PX
+                        && abs_f64(ptr.y - ptr.last_click_y) <= DOUBLE_CLICK_RADIUS_PX
+                    if within_time && within_pos {
+                        ptr.click_count += 1u32
+                    } else {
+                        ptr.click_count = 1u32
+                    }
+                    ptr.last_click_x = ptr.x
+                    ptr.last_click_y = ptr.y
+                    ptr.last_click_ns = now_ns
+                    let already_held: bool = ptr.pressed_buttons.contains(btn_code)
+                    if !already_held {
+                        ptr.pressed_buttons.push(btn_code)
+                    }
+                    let px: f64 = ptr.x
+                    let py: f64 = ptr.y
+                    let cc: u32 = ptr.click_count
+                    let btn_mask: u32 = pointer_buttons_bitmask(ptr.pressed_buttons)
+                    s.pointer_states.insert(src_id.clone(), move ptr)
+                    let pi = PressedInput.PointerButton {
+                        source_id: src_id.clone(),
+                        button: btn_code,
+                    }
+                    if !already_held && !s.pressed_inputs.contains(pi) {
+                        s.pressed_inputs.push(move pi)
+                    }
+                    let cmd = thirtyfour.cdp.InputDispatchMouseEvent {
+                        kind: .MousePressed,
+                        x: px,
+                        y: py,
+                        modifiers: .Some(combined_modifiers(s)),
+                        button: .Some(w3c_mouse_button(btn_code)),
+                        buttons: .Some(btn_mask),
+                        click_count: .Some(cc),
+                    }
+                    if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchMouseEvent.method(), cmd.to_json(), 15_000u64)? is .None {
+                        return
+                    }
+                } else if act_type == "pointerUp" {
+                    let btn_code: u64 = match act.get_view("button") {
+                        .Some(bv) => bv.as_u64() ?? 0u64,
+                        .None => 0u64,
+                    }
+                    remove_u64_last(mut ptr.pressed_buttons, btn_code)
+                    let px: f64 = ptr.x
+                    let py: f64 = ptr.y
+                    let cc: u32 = if ptr.click_count == 0u32 { 1u32 } else { ptr.click_count }
+                    let btn_mask: u32 = pointer_buttons_bitmask(ptr.pressed_buttons)
+                    s.pointer_states.insert(src_id.clone(), move ptr)
+                    remove_pressed_input_last(
+                        mut s.pressed_inputs,
+                        PressedInput.PointerButton { source_id: src_id.clone(), button: btn_code },
+                    )
+                    let cmd = thirtyfour.cdp.InputDispatchMouseEvent {
+                        kind: .MouseReleased,
+                        x: px,
+                        y: py,
+                        modifiers: .Some(combined_modifiers(s)),
+                        button: .Some(w3c_mouse_button(btn_code)),
+                        buttons: .Some(btn_mask),
+                        click_count: .Some(cc),
+                    }
+                    if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchMouseEvent.method(), cmd.to_json(), 15_000u64)? is .None {
+                        return
+                    }
+                }
+            } else if src_type == "wheel" {
+                if act_type == "scroll" {
+                    let x: f64 = match act.get_view("x") {
+                        .Some(xv) => xv.as_f64() ?? 0.0f64,
+                        .None => 0.0f64,
+                    }
+                    let y: f64 = match act.get_view("y") {
+                        .Some(yv) => yv.as_f64() ?? 0.0f64,
+                        .None => 0.0f64,
+                    }
+                    let dx: f64 = match act.get_view("deltaX") {
+                        .Some(dv) => dv.as_f64() ?? 0.0f64,
+                        .None => 0.0f64,
+                    }
+                    let dy: f64 = match act.get_view("deltaY") {
+                        .Some(dv) => dv.as_f64() ?? 0.0f64,
+                        .None => 0.0f64,
+                    }
+                    let (tx, ty): (f64, f64) = match act.get_view("origin") {
+                        .Some(ov) => {
+                            if ov.is_object() {
+                                let eid: str = extract_element_id_from_obj(ov.to_owned())?
+                                let (cx, cy): (f64, f64) = s.element_click_point(eid)?
+                                (cx + x, cy + y)
+                            } else {
+                                (x, y)
+                            }
+                        },
+                        .None => (x, y),
+                    }
+                    let cmd = thirtyfour.cdp.InputDispatchMouseEvent {
+                        kind: .MouseWheel,
+                        x: tx,
+                        y: ty,
+                        modifiers: .Some(combined_modifiers(s)),
+                        delta_x: .Some(dx),
+                        delta_y: .Some(dy),
+                    }
+                    if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchMouseEvent.method(), cmd.to_json(), 15_000u64)? is .None {
+                        return
+                    }
+                    // Allow Chromium's compositor to commit the wheel scroll offset.
+                    let raf_cmd = thirtyfour.cdp.RuntimeEvaluate {
+                        expression: "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
+                        await_promise: .Some(true),
+                        return_by_value: .Some(true),
+                    }
+                    let _ = s.send_or_dialog(
+                        s.active_session_id,
+                        thirtyfour.cdp.RuntimeEvaluate.method(),
+                        raf_cmd.to_json(),
+                        1_000u64,
+                    )?
+                    if act.get_view("duration") is .Some(dv) {
+                        if !dv.is_null() {
+                            let d: u64 = parse_non_neg_duration_ms(dv)?
+                            if d > tick_dur_ms {
+                                tick_dur_ms = d
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if tick_dur_ms > 0u64 {
+            std.sys.Clock.sleep(std.time.millis(tick_dur_ms.to_i64()))
+        }
+    }
+}
+
+/// Release all held pointer buttons and keys in exact reverse order of press
+/// (`DELETE /session/{id}/actions`, W3C WebDriver §15.7), popping each item ONLY
+/// after its release dispatch completes so interrupted releases preserve remaining items.
+pub fn release_w3c_actions(
+    mut s: DirectSession,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    while !s.pressed_inputs.is_empty() {
+        let last_idx: u64 = s.pressed_inputs.len() - 1u64
+        match s.pressed_inputs[last_idx].clone() {
+            .PointerButton { source_id, button } => {
+                let ptr: PointerSourceState = s.pointer_states.lookup(source_id) ?? PointerSourceState {}
+                let px: f64 = ptr.x
+                let py: f64 = ptr.y
+                let next_buttons: Vec<u64> = ptr.pressed_buttons.clone()
+                remove_u64_last(mut next_buttons, button)
+                let btn_mask: u32 = pointer_buttons_bitmask(next_buttons)
+                let cmd = thirtyfour.cdp.InputDispatchMouseEvent {
+                    kind: .MouseReleased,
+                    x: px,
+                    y: py,
+                    modifiers: .Some(combined_modifiers(s)),
+                    button: .Some(w3c_mouse_button(button)),
+                    buttons: .Some(btn_mask),
+                    click_count: .Some(1u32),
+                }
+                let disp_res: Option<std.json.Value> = s.send_or_dialog(
+                    s.active_session_id,
+                    thirtyfour.cdp.InputDispatchMouseEvent.method(),
+                    cmd.to_json(),
+                    15_000u64,
+                )?
+                let _popped: bool = try {
+                    let _ = s.pressed_inputs.remove(last_idx)?
+                    true
+                } catch {
+                    std.NotFound {} => false,
+                }
+                ptr.pressed_buttons = move next_buttons
+                s.pointer_states.insert(source_id, move ptr)
+                if disp_res is .None {
+                    return
+                }
+            },
+            .Key { source_id, code_point } => {
+                let ks: KeySourceState = s.key_states.lookup(source_id) ?? KeySourceState {}
+                let next_keys: Vec<u32> = ks.pressed_keys.clone()
+                remove_u32_last(mut next_keys, code_point)
+                let next_mods: u32 = ks.modifiers
+                let mbit: u32 = key_modifier_bit(code_point)
+                if mbit != 0u32 {
+                    let still_held: bool = for kcp in next_keys {
+                        if key_modifier_bit(kcp) == mbit {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !still_held {
+                        next_mods = next_mods & (~mbit)
+                    }
+                }
+                let active_mods: u32 = next_mods
+                for k in s.key_states.keys() {
+                    if k != source_id {
+                        if s.key_states.lookup(k) is .Some(other_ks) {
+                            active_mods = active_mods | other_ks.modifiers
+                        }
+                    }
+                }
+                let (def, _): (CdpKeyDef, str) = resolve_key_def_with_mods(code_point, active_mods)
+                let ok: bool = dispatch_key_up_session(mut s, def, active_mods)?
+                let _popped: bool = try {
+                    let _ = s.pressed_inputs.remove(last_idx)?
+                    true
+                } catch {
+                    std.NotFound {} => false,
+                }
+                ks.pressed_keys = move next_keys
+                ks.modifiers = next_mods
+                s.key_states.insert(source_id, move ks)
+                if !ok {
+                    return
+                }
+            },
+        }
+    }
+    s.pointer_states = std.Map.new<str, PointerSourceState>()
+    s.key_states = std.Map.new<str, KeySourceState>()
+}

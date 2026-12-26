@@ -1,0 +1,771 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const STARTUP_POLL_INTERVAL_MS: u64 = 25u64
+priv const PREFS_MAX_BYTES: u64 = 16_777_216u64
+
+/// Live directly-spawned Chrome/Chromium/Edge browser process (`D-14`, `D-16`).
+///
+/// Linear type owning the OS child process, stderr temp log file, and (when
+/// `owns_profile_dir == true`) an `OwnedTempProfile` temporary `--user-data-dir`.
+/// Always consume via `DirectProcess.shutdown(move p, budget_ms)`.
+pub linear struct DirectProcess {
+    pub browser: thirtyfour.manager.BrowserKind,
+    pub binary: str,
+    pub profile_dir: str,
+    pub owns_profile_dir: bool,
+    pub ws_url: str,
+    pub pid: u32,
+    pub shutdown_timeout_ms: u64,
+    priv child: std.sys.IoChild,
+    priv err_log_path: str,
+    priv err_offset: u64,
+    priv err_buf: std.bytes.Bytes,
+    priv err_truncating: bool,
+    priv owned_profile: Option<OwnedTempProfile>,
+    priv log_sink: Option<thirtyfour.manager.DriverLogSink>,
+}
+
+priv fn cleanup_spawn_failure(
+    move owned_profile: Option<OwnedTempProfile>,
+    err_log_path: Option<str>,
+    move log_sink: Option<thirtyfour.manager.DriverLogSink>,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let errs: Vec<str> = Vec.new<str>()
+    if err_log_path is .Some(lp) {
+        if remove_file_quiet(lp) is .Some(e) {
+            errs.push(std.text.show(e))
+        }
+    }
+    if move owned_profile is .Some(owned) {
+        let rm_dl: u64 = http.read_deadline(std.sys.Clock.now(), 500u64)
+        if safe_remove_owned_profile_dir(owned, rm_dl) is .Some(e) {
+            errs.push(std.text.show(e))
+        }
+    }
+    if move log_sink is .Some(sink) {
+        sink.release()
+    }
+    errs
+}
+
+priv fn append_cleanup_note(base_msg: str, cleanup_errs: Vec<str>) -> str {
+    if cleanup_errs.is_empty() {
+        base_msg.clone()
+    } else {
+        "${base_msg} (cleanup errors: ${std.text.join(cleanup_errs, "; ")})"
+    }
+}
+
+priv fn merge_pref_path(
+    base: std.json.Value,
+    parts: Vec<str>,
+    idx: u64,
+    val: std.json.Value,
+) -> std.json.Value {
+    let key: str = parts[idx].clone()
+    let is_last: bool = idx + 1u64 >= parts.len()
+    let existing_keys: Vec<str> = if base.is_object() {
+        thirtyfour.protocol.obj_keys(base)
+    } else {
+        Vec.new<str>()
+    }
+    let merged_child: std.json.Value = if is_last {
+        if val.is_object() {
+            let prev_child: std.json.Value = if base.is_object() {
+                match base.get_view(key) {
+                    .Some(ev) => if ev.is_object() { ev.to_owned() } else { thirtyfour.protocol.obj_empty() },
+                    .None => thirtyfour.protocol.obj_empty(),
+                }
+            } else {
+                thirtyfour.protocol.obj_empty()
+            }
+            deep_merge_json_obj(prev_child, val)
+        } else {
+            val.clone()
+        }
+    } else {
+        let next_base: std.json.Value = if base.is_object() {
+            match base.get_view(key) {
+                .Some(ev) => if ev.is_object() { ev.to_owned() } else { thirtyfour.protocol.obj_empty() },
+                .None => thirtyfour.protocol.obj_empty(),
+            }
+        } else {
+            thirtyfour.protocol.obj_empty()
+        }
+        merge_pref_path(next_base, parts, idx + 1u64, val)
+    }
+    let out = std.json.object()
+    let replaced: bool = false
+    for ek in existing_keys {
+        if ek == key {
+            out.push(ek, merged_child)
+            replaced = true
+        } else if base.get_view(ek) is .Some(ev) {
+            out.push(ek, ev.to_owned())
+        }
+    }
+    if !replaced {
+        out.push(key, merged_child)
+    }
+    out.finish()
+}
+
+/// Deep-merge Chrome preference overrides into an existing `Preferences` JSON
+/// object, expanding ChromeDriver-style dotted keys (e.g. `"download.default_directory"`)
+/// into nested JSON objects while preserving all unrelated keys.
+pub fn deep_merge_json_obj(
+    base: std.json.Value,
+    overrides: std.json.Value,
+) -> std.json.Value {
+    if !overrides.is_object() {
+        return overrides.clone()
+    }
+    let acc: std.json.Value = if base.is_object() {
+        base.clone()
+    } else {
+        thirtyfour.protocol.obj_empty()
+    }
+    let keys: Vec<str> = thirtyfour.protocol.obj_keys(overrides)
+    for k in keys {
+        if overrides.get_view(k) is .Some(v) {
+            let parts: Vec<str> = if k.contains(".") {
+                std.text.split(k, ".")
+            } else {
+                [k.clone()]
+            }
+            if !parts.is_empty() {
+                acc = merge_pref_path(acc, parts, 0u64, v.to_owned())
+            }
+        }
+    }
+    acc
+}
+
+priv fn write_merged_preferences(
+    profile_dir: str,
+    prefs_val: std.json.Value,
+    owns_profile_dir: bool,
+) needs { std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    if !prefs_val.is_object() {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new("Chrome 'prefs' must be a JSON object"),
+        }
+    }
+    if thirtyfour.protocol.obj_keys(prefs_val).is_empty() {
+        return
+    }
+    let default_dir: str = std.path.join(profile_dir, "Default")
+    let prefs_path: str = std.path.join(default_dir, "Preferences")
+    let existing: std.json.Value = if !owns_profile_dir {
+        let exists_res: bool = try {
+            std.sys.Fs.exists(prefs_path)?
+        } catch {
+            err => fail thirtyfour.protocol.WebDriverError.IoError {
+                msg: "failed inspecting existing Preferences '$prefs_path': ${std.text.show(err)}",
+            },
+        }
+        if exists_res {
+            let raw_bytes: std.bytes.Bytes = try {
+                std.sys.Fs.read_regular_bounded_nofollow(prefs_path, PREFS_MAX_BYTES)?
+            } catch {
+                err => fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "failed reading existing Preferences '$prefs_path': ${std.text.show(err)}",
+                },
+            }
+            let text: str = std.text.from_utf8_lossy(raw_bytes.view_of())
+            let parsed: std.json.Value = try {
+                std.json.Value.parse(text)?
+            } catch {
+                err => fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "existing Chrome Preferences '$prefs_path' is not valid JSON: ${std.text.show(err)}",
+                },
+            }
+            if !parsed.is_object() {
+                fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "existing Chrome Preferences '$prefs_path' must be a JSON object",
+                }
+            }
+            move parsed
+        } else {
+            thirtyfour.protocol.obj_empty()
+        }
+    } else {
+        thirtyfour.protocol.obj_empty()
+    }
+    let merged: std.json.Value = deep_merge_json_obj(existing, prefs_val)
+    try {
+        std.sys.Fs.make_dir_all(default_dir)?
+        let encoded: str = merged.encode()
+        std.sys.Fs.write_atomic(prefs_path, std.bytes.of_str(encoded).view_of())?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.IoError {
+            msg: "failed to write Chrome Preferences: ${std.text.show(err)}",
+        },
+    }
+}
+
+/// Spawn Chrome/Chromium/Edge directly with `--remote-debugging-port=0` and wait
+/// until its browser-level DevTools WebSocket URL is advertised before `deadline_ns`.
+pub fn DirectProcess.spawn_until(
+    move options: LaunchOptions,
+    deadline_ns: u64,
+) -> DirectProcess
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let opt_browser: thirtyfour.manager.BrowserKind = options.browser
+    let opt_binary: Option<str> = options.binary.clone()
+    let opt_user_data_dir: Option<str> = options.user_data_dir.clone()
+    let opt_prefs: Option<std.json.Value> = options.prefs.clone()
+    let opt_startup_timeout_ms: u64 = options.startup_timeout_ms
+    let opt_shutdown_timeout_ms: u64 = options.shutdown_timeout_ms
+    let sink_owned: Option<thirtyfour.manager.DriverLogSink> = match options.log_sink {
+        .Some(s) => .Some(s.share()),
+        .None => .None,
+    }
+
+    // Validate user args & resolve binary BEFORE touching user_data_dir or Preferences.
+    let val_res: Result<str, thirtyfour.protocol.WebDriverError> = try {
+        validate_chrome_user_args(options.extra_args)?
+        .Ok(resolve_browser_binary(opt_browser, opt_binary)?)
+    } catch {
+        err => .Err(err),
+    }
+    let binary: str = match move val_res {
+        .Ok(b) => move b,
+        .Err(err) => {
+            if move sink_owned is .Some(s) { s.release() }
+            options.release()
+            fail err
+        },
+    }
+
+    if std.sys.Clock.now() >= deadline_ns {
+        if move sink_owned is .Some(s) { s.release() }
+        options.release()
+        fail thirtyfour.protocol.WebDriverError.Timeout {
+            msg: "startup deadline (${opt_startup_timeout_ms}ms) expired before spawning browser",
+        }
+    }
+
+    let prof_res: Result<(str, Option<OwnedTempProfile>), thirtyfour.protocol.WebDriverError> =
+        match opt_user_data_dir {
+            .Some(d) => try {
+                std.sys.Fs.make_dir_all(d)?
+                .Ok((d.clone(), .None))
+            } catch {
+                err => .Err(thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "failed to prepare user-data-dir '$d': ${std.text.show(err)}",
+                }),
+            },
+            .None => try {
+                let owned: OwnedTempProfile = create_owned_profile_dir()?
+                let p: str = owned.path.clone()
+                .Ok((move p, .Some(move owned)))
+            } catch {
+                err => .Err(err),
+            },
+        }
+    let (profile_dir, owned_profile): (str, Option<OwnedTempProfile>) = match move prof_res {
+        .Ok(pair) => move pair,
+        .Err(err) => {
+            if move sink_owned is .Some(s) { s.release() }
+            options.release()
+            fail err
+        },
+    }
+    let owns_profile_dir: bool = owned_profile is .Some(_)
+
+    let args_res: Result<Vec<str>, thirtyfour.protocol.WebDriverError> = try {
+        .Ok(build_chrome_args(options, profile_dir)?)
+    } catch {
+        err => .Err(err),
+    }
+    options.release()
+    let chrome_args: Vec<str> = match move args_res {
+        .Ok(a) => move a,
+        .Err(err) => {
+            let cerrs: Vec<str> = cleanup_spawn_failure(move owned_profile, .None, move sink_owned)
+            if !cerrs.is_empty() {
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: append_cleanup_note(std.text.show(err), cerrs),
+                }
+            }
+            fail err
+        },
+    }
+
+    if opt_prefs is .Some(prefs_val) {
+        let prefs_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            write_merged_preferences(profile_dir, prefs_val, owns_profile_dir)?
+            .Ok(())
+        } catch {
+            err => .Err(err),
+        }
+        if move prefs_res is .Err(err) {
+            let cerrs: Vec<str> = cleanup_spawn_failure(move owned_profile, .None, move sink_owned)
+            if !cerrs.is_empty() {
+                fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: append_cleanup_note(std.text.show(err), cerrs),
+                }
+            }
+            fail err
+        }
+    }
+
+    // Snapshot DevToolsActivePort BEFORE spawning so reused caller profiles cannot attach
+    // to a stale endpoint left behind by a pre-existing browser instance.
+    let snap_res: Result<ActivePortSnapshot, thirtyfour.protocol.WebDriverError> = try {
+        .Ok(snapshot_active_port(profile_dir)?)
+    } catch {
+        err => .Err(err),
+    }
+    let pre_port_snap: ActivePortSnapshot = match move snap_res {
+        .Ok(snap) => move snap,
+        .Err(err) => {
+            let cerrs: Vec<str> = cleanup_spawn_failure(move owned_profile, .None, move sink_owned)
+            if !cerrs.is_empty() {
+                fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: append_cleanup_note(std.text.show(err), cerrs),
+                }
+            }
+            fail err
+        },
+    }
+
+    let tmp_base: str = resolve_temp_base_dir()
+    let err_log_res: Result<str, thirtyfour.protocol.WebDriverError> = try {
+        .Ok(create_temp_stderr_file(tmp_base)?)
+    } catch {
+        err => .Err(err),
+    }
+    let err_log_path: str = match move err_log_res {
+        .Ok(p) => move p,
+        .Err(err) => {
+            let cerrs: Vec<str> = cleanup_spawn_failure(move owned_profile, .None, move sink_owned)
+            if !cerrs.is_empty() {
+                fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: append_cleanup_note(std.text.show(err), cerrs),
+                }
+            }
+            fail err
+        },
+    }
+
+    let cmd: std.sys.Command = std.sys.command(binary)
+    for a in chrome_args {
+        std.sys.arg(mut cmd, a)
+    }
+    let spawn_opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: std.sys.Stream.File { path: err_log_path.clone(), append: false },
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, spawn_opts)?)
+    } catch {
+        err => .Err(err),
+    }
+    let child: std.sys.IoChild = match move child_res {
+        .Ok(c) => move c,
+        .Err(err) => {
+            let cerrs: Vec<str> = cleanup_spawn_failure(
+                move owned_profile,
+                .Some(err_log_path),
+                move sink_owned,
+            )
+            fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                msg: append_cleanup_note(
+                    "failed to spawn browser '$binary': ${std.text.show(err)}",
+                    cerrs,
+                ),
+            }
+        },
+    }
+    let pid: u32 = child.pid()
+
+    let err_offset: u64 = 0u64
+    let err_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let err_truncating: bool = false
+    let diag: str = ""
+    let found_ws_url: Option<str> = .None
+    let early_exit: Option<std.sys.Exit> = .None
+    let supervision_err: Option<std.sys.IoError> = .None
+    let active_port_err: Option<thirtyfour.protocol.WebDriverError> = .None
+
+    loop {
+        let wait_before: Result<Option<std.sys.Exit>, std.sys.IoError> = try {
+            .Ok(child.try_wait()?)
+        } catch {
+            err => .Err(err),
+        }
+        match move wait_before {
+            .Ok(.Some(ex)) => {
+                early_exit = .Some(ex)
+                break
+            },
+            .Ok(.None) => (),
+            .Err(io_err) => {
+                supervision_err = .Some(io_err.clone())
+                break
+            },
+        }
+
+        // Primary & strongest endpoint source: this child's own private 0o600 stderr file.
+        drain_stderr_file(
+            err_log_path,
+            mut err_offset,
+            mut err_buf,
+            mut err_truncating,
+            DrainMode { flush_partial: false, collect_diag: true },
+            opt_browser,
+            sink_owned,
+            mut diag,
+            mut found_ws_url,
+        )
+        // Secondary fallback: DevToolsActivePort ONLY if fresh relative to pre-spawn snapshot.
+        // Propagate non-NotFound I/O failures immediately instead of retrying until timeout.
+        if found_ws_url is .None {
+            let ap_res: Result<Option<str>, thirtyfour.protocol.WebDriverError> = try {
+                .Ok(read_fresh_active_port_ws_url(profile_dir, pre_port_snap, !owns_profile_dir)?)
+            } catch {
+                err => .Err(err),
+            }
+            match move ap_res {
+                .Ok(.Some(ws)) => found_ws_url = .Some(move ws),
+                .Ok(.None) => (),
+                .Err(err) => {
+                    active_port_err = .Some(move err)
+                    break
+                },
+            }
+        }
+        if found_ws_url is .Some(_) {
+            let wait_after: Result<Option<std.sys.Exit>, std.sys.IoError> = try {
+                .Ok(child.try_wait()?)
+            } catch {
+                err => .Err(err),
+            }
+            match move wait_after {
+                .Ok(.Some(ex)) => {
+                    early_exit = .Some(ex)
+                    found_ws_url = .None
+                },
+                .Ok(.None) => {
+                    if std.sys.Clock.now() >= deadline_ns {
+                        found_ws_url = .None
+                    }
+                },
+                .Err(io_err) => {
+                    supervision_err = .Some(io_err.clone())
+                    found_ws_url = .None
+                },
+            }
+            break
+        }
+
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline_ns {
+            break
+        }
+        let left_ns: u64 = deadline_ns - now
+        let step_ns: u64 = std.num.min<u64>(STARTUP_POLL_INTERVAL_MS * 1_000_000u64, left_ns)
+        std.sys.Clock.sleep(std.time.nanos(step_ns))
+    }
+
+    match move found_ws_url {
+        .Some(ws_url) => DirectProcess {
+            browser: opt_browser,
+            binary: move binary,
+            profile_dir: move profile_dir,
+            owns_profile_dir,
+            ws_url: move ws_url,
+            pid,
+            shutdown_timeout_ms: opt_shutdown_timeout_ms,
+            child: move child,
+            err_log_path: move err_log_path,
+            err_offset,
+            err_buf,
+            err_truncating,
+            owned_profile: move owned_profile,
+            log_sink: move sink_owned,
+        },
+        .None => {
+            if move active_port_err is .Some(ap_err) {
+                child.abort()
+                let dummy_ws: Option<str> = .None
+                drain_stderr_file(
+                    err_log_path,
+                    mut err_offset,
+                    mut err_buf,
+                    mut err_truncating,
+                    DrainMode { flush_partial: true, collect_diag: true },
+                    opt_browser,
+                    sink_owned,
+                    mut diag,
+                    mut dummy_ws,
+                )
+                let cerrs: Vec<str> = cleanup_spawn_failure(
+                    move owned_profile,
+                    .Some(err_log_path),
+                    move sink_owned,
+                )
+                let clean_diag: str = std.text.trim(sanitize_diagnostic(diag))
+                let base_msg: str = if clean_diag.is_empty() {
+                    "DevToolsActivePort inspection failed during startup: ${std.text.show(ap_err)}"
+                } else {
+                    "DevToolsActivePort inspection failed during startup (${std.text.show(ap_err)}): $clean_diag"
+                }
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: append_cleanup_note(base_msg, cerrs),
+                }
+            }
+            if move supervision_err is .Some(io_err) {
+                child.abort()
+                let dummy_ws: Option<str> = .None
+                drain_stderr_file(
+                    err_log_path,
+                    mut err_offset,
+                    mut err_buf,
+                    mut err_truncating,
+                    DrainMode { flush_partial: true, collect_diag: true },
+                    opt_browser,
+                    sink_owned,
+                    mut diag,
+                    mut dummy_ws,
+                )
+                let cerrs: Vec<str> = cleanup_spawn_failure(
+                    move owned_profile,
+                    .Some(err_log_path),
+                    move sink_owned,
+                )
+                let clean_diag: str = std.text.trim(sanitize_diagnostic(diag))
+                let base_msg: str = if clean_diag.is_empty() {
+                    "process supervision error while polling browser child: ${std.text.show(io_err)}"
+                } else {
+                    "process supervision error while polling browser child (${std.text.show(io_err)}): $clean_diag"
+                }
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: append_cleanup_note(base_msg, cerrs),
+                }
+            }
+            if early_exit is .Some(ex) {
+                let reap_err: Option<str> = try {
+                    let _reaped = child.close_exit()?
+                    .None
+                } catch {
+                    err => .Some(std.text.show(err)),
+                }
+                if move reap_err is .Some(rmsg) {
+                    append_diag_line(mut diag, "reap error: $rmsg")
+                }
+                let dummy_ws: Option<str> = .None
+                drain_stderr_file(
+                    err_log_path,
+                    mut err_offset,
+                    mut err_buf,
+                    mut err_truncating,
+                    DrainMode { flush_partial: true, collect_diag: true },
+                    opt_browser,
+                    sink_owned,
+                    mut diag,
+                    mut dummy_ws,
+                )
+                let cerrs: Vec<str> = cleanup_spawn_failure(
+                    move owned_profile,
+                    .Some(err_log_path),
+                    move sink_owned,
+                )
+                let clean_diag: str = std.text.trim(sanitize_diagnostic(diag))
+                let reuse_hint: str = if !owns_profile_dir {
+                    "; profile may already be in use by another browser instance"
+                } else {
+                    ""
+                }
+                let base_msg: str = if clean_diag.is_empty() {
+                    "Chrome exited early during startup (${std.text.show(ex)})$reuse_hint"
+                } else {
+                    "Chrome exited early during startup (${std.text.show(ex)})$reuse_hint: $clean_diag"
+                }
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: append_cleanup_note(base_msg, cerrs),
+                }
+            }
+            child.abort()
+            let dummy_ws: Option<str> = .None
+            drain_stderr_file(
+                err_log_path,
+                mut err_offset,
+                mut err_buf,
+                mut err_truncating,
+                DrainMode { flush_partial: true, collect_diag: true },
+                opt_browser,
+                sink_owned,
+                mut diag,
+                mut dummy_ws,
+            )
+            let cerrs: Vec<str> = cleanup_spawn_failure(
+                move owned_profile,
+                .Some(err_log_path),
+                move sink_owned,
+            )
+            let clean_diag: str = std.text.trim(sanitize_diagnostic(diag))
+            let base_msg: str = if clean_diag.is_empty() {
+                "timed out after ${opt_startup_timeout_ms}ms waiting for Chrome DevTools WebSocket URL"
+            } else {
+                "timed out after ${opt_startup_timeout_ms}ms waiting for Chrome DevTools WebSocket URL: $clean_diag"
+            }
+            fail thirtyfour.protocol.WebDriverError.Timeout {
+                msg: append_cleanup_note(base_msg, cerrs),
+            }
+        },
+    }
+}
+
+/// Spawn Chrome/Chromium/Edge directly with `--remote-debugging-port=0` and wait
+/// up to `options.startup_timeout_ms` for its browser-level DevTools WebSocket URL.
+pub fn DirectProcess.spawn(
+    move options: LaunchOptions,
+) -> DirectProcess
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let budget_ns: u64 = std.u64.saturating_mul(options.startup_timeout_ms, 1_000_000u64)
+    let deadline_ns: u64 = std.u64.saturating_add(std.sys.Clock.now(), budget_ns)
+    DirectProcess.spawn_until(move options, deadline_ns)?
+}
+
+/// Non-blocking drain of newly written browser stderr lines into `log_sink`.
+pub fn DirectProcess.drain_logs(mut p: DirectProcess) needs { std.sys.Fs } {
+    if p.log_sink is .None {
+        return
+    }
+    let dummy_diag: str = ""
+    let dummy_ws: Option<str> = .None
+    drain_stderr_file(
+        p.err_log_path,
+        mut p.err_offset,
+        mut p.err_buf,
+        mut p.err_truncating,
+        DrainMode { flush_partial: false, collect_diag: false },
+        p.browser,
+        p.log_sink,
+        mut dummy_diag,
+        mut dummy_ws,
+    )
+}
+
+/// Wait until `shutdown_deadline_ns` for graceful browser exit, fall back to
+/// `child.abort()`, drain/remove stderr temp log file, and safely remove the owned
+/// temp profile dir without exceeding `shutdown_deadline_ns`, preserving all cleanup errors.
+pub fn DirectProcess.shutdown_until(
+    move p: DirectProcess,
+    shutdown_deadline_ns: u64,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let DirectProcess {
+        browser,
+        binary: _,
+        profile_dir: _,
+        owns_profile_dir: _,
+        ws_url: _,
+        pid: _,
+        shutdown_timeout_ms,
+        child,
+        err_log_path,
+        err_offset,
+        err_buf,
+        err_truncating,
+        owned_profile,
+        log_sink,
+    } = move p
+    let errs: Vec<str> = Vec.new<str>()
+    let now_ns: u64 = std.sys.Clock.now()
+    let max_wait_ns: u64 = std.u64.saturating_mul(shutdown_timeout_ms, 1_000_000u64)
+    let eff_deadline_ns: u64 = std.num.min<u64>(
+        shutdown_deadline_ns,
+        std.u64.saturating_add(now_ns, max_wait_ns),
+    )
+    let exited: bool = false
+    if now_ns < eff_deadline_ns {
+        let wait_ns: u64 = eff_deadline_ns - now_ns
+        let wait_res: Option<std.sys.Exit> = try {
+            child.wait_within(wait_ns)?
+        } catch {
+            err => {
+                errs.push("failed waiting for browser exit: ${std.text.show(err)}")
+                .None
+            },
+        }
+        if wait_res is .Some(_) {
+            exited = true
+        }
+    } else {
+        let check_res: Option<std.sys.Exit> = try {
+            child.try_wait()?
+        } catch {
+            err => {
+                errs.push("failed polling browser exit status: ${std.text.show(err)}")
+                .None
+            },
+        }
+        if check_res is .Some(_) {
+            exited = true
+        }
+    }
+    if exited {
+        try {
+            let _exit_st = child.close_exit()?
+        } catch {
+            err => {
+                errs.push("failed closing browser child handle: ${std.text.show(err)}")
+            },
+        }
+    } else {
+        child.abort()
+    }
+    let dummy_diag: str = ""
+    let dummy_ws: Option<str> = .None
+    drain_stderr_file(
+        err_log_path,
+        mut err_offset,
+        mut err_buf,
+        mut err_truncating,
+        DrainMode { flush_partial: true, collect_diag: false },
+        browser,
+        log_sink,
+        mut dummy_diag,
+        mut dummy_ws,
+    )
+    if move log_sink is .Some(sink) {
+        sink.release()
+    }
+    if remove_file_quiet(err_log_path) is .Some(rm_err) {
+        errs.push(std.text.show(rm_err))
+    }
+    if move owned_profile is .Some(owned) {
+        if safe_remove_owned_profile_dir(owned, eff_deadline_ns) is .Some(prof_err) {
+            errs.push(std.text.show(prof_err))
+        }
+    }
+    if !errs.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.IoError {
+            msg: std.text.join(errs, "; "),
+        }
+    }
+}
+
+/// Wait up to `budget_ms` for graceful browser exit, fall back to `child.abort()`,
+/// drain/remove stderr temp log file, and safely remove the owned temp profile dir,
+/// preserving and combining all cleanup errors (`ARCH-3`).
+pub fn DirectProcess.shutdown(
+    move p: DirectProcess,
+    budget_ms: u64,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let eff_ms: u64 = std.num.min<u64>(budget_ms, p.shutdown_timeout_ms)
+    let dl_ns: u64 = http.read_deadline(std.sys.Clock.now(), eff_ms)
+    p.shutdown_until(dl_ns)?
+}

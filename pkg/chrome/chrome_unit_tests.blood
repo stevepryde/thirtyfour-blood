@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv fn is_from_caps_invalid_arg(caps: thirtyfour.protocol.Capabilities) -> bool {
+    let res: Result<LaunchOptions, thirtyfour.protocol.WebDriverError> = try {
+        .Ok(LaunchOptions.from_capabilities(caps)?)
+    } catch {
+        err => .Err(err),
+    }
+    match move res {
+        .Ok(opts) => {
+            opts.release()
+            false
+        },
+        .Err(err) => err is .InvalidArgument { .. },
+    }
+}
+
+priv fn is_from_caps_session_err(caps: thirtyfour.protocol.Capabilities) -> bool {
+    let res: Result<LaunchOptions, thirtyfour.protocol.WebDriverError> = try {
+        .Ok(LaunchOptions.from_capabilities(caps)?)
+    } catch {
+        err => .Err(err),
+    }
+    match move res {
+        .Ok(opts) => {
+            opts.release()
+            false
+        },
+        .Err(err) => err is .SessionCreateError { .. },
+    }
+}
+
+test "LaunchOptions.from_capabilities parses Chrome, Chromium, Edge, rejects conflicting args and unsupported caps" {
+    // 1. Chrome with args (--headless=new, --user-data-dir=..., extra args, prefs, acceptInsecureCerts)
+    let caps = thirtyfour.protocol.Capabilities.new()
+    caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    caps.set("acceptInsecureCerts", thirtyfour.protocol.val_bool(true))
+    caps.set_browser_option("goog:chromeOptions", "binary", thirtyfour.protocol.val_str("/opt/chrome"))
+    let prefs_b = std.json.object()
+    prefs_b.push("intl.accept_languages", thirtyfour.protocol.val_str("en-US"))
+    caps.set_browser_option("goog:chromeOptions", "prefs", prefs_b.finish())
+    let raw_args: Vec<str> = [
+        "--headless=new",
+        "--user-data-dir=/tmp/my-custom-profile",
+        "--remote-debugging-port=0",
+        "--window-size=1280,720",
+        "--disable-gpu",
+    ]
+    caps.set_browser_option("goog:chromeOptions", "args", thirtyfour.protocol.val_str_list(raw_args))
+
+    let opts: LaunchOptions = LaunchOptions.from_capabilities(caps)?
+    defer opts.release()
+    assert opts.browser is .Chrome
+    assert opts.binary == .Some("/opt/chrome")
+    assert opts.headless
+    assert opts.user_data_dir == .Some("/tmp/my-custom-profile")
+    assert opts.accept_insecure_certs
+    assert opts.prefs is .Some(_)
+    assert opts.extra_args.len() == 2u64
+    assert opts.extra_args[0u64] == "--window-size=1280,720"
+    assert opts.extra_args[1u64] == "--disable-gpu"
+
+    // 2. Chromium with split `--user-data-dir <next>` and `--headless`
+    let caps2 = thirtyfour.protocol.Capabilities.new()
+    caps2.set("browserName", thirtyfour.protocol.val_str("Chromium"))
+    let raw_args2: Vec<str> = ["--headless", "--user-data-dir", "/tmp/split-dir", "--ignore-certificate-errors"]
+    caps2.set_browser_option("goog:chromeOptions", "args", thirtyfour.protocol.val_str_list(raw_args2))
+    let opts2: LaunchOptions = LaunchOptions.from_capabilities(caps2)?
+    defer opts2.release()
+    assert opts2.browser is .Chrome
+    assert opts2.headless
+    assert opts2.user_data_dir == .Some("/tmp/split-dir")
+    assert opts2.accept_insecure_certs
+    assert opts2.extra_args.is_empty()
+
+    // 3. Edge (`ms:edgeOptions`) with `--headless=old`
+    let edge_caps = thirtyfour.protocol.Capabilities.new()
+    edge_caps.set("browserName", thirtyfour.protocol.val_str("MicrosoftEdge"))
+    edge_caps.set_browser_option("ms:edgeOptions", "args", thirtyfour.protocol.val_str_list(["--headless=old", "--lang=fr"]))
+    let edge_opts: LaunchOptions = LaunchOptions.from_capabilities(edge_caps)?
+    defer edge_opts.release()
+    assert edge_opts.browser is .Edge
+    assert edge_opts.headless
+    assert edge_opts.extra_args.len() == 1u64
+    assert edge_opts.extra_args[0u64] == "--lang=fr"
+
+    // 4. Reject conflicting remote debugging args
+    let pipe_caps = thirtyfour.protocol.Capabilities.new()
+    pipe_caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    pipe_caps.set_browser_option("goog:chromeOptions", "args", thirtyfour.protocol.val_str_list(["--remote-debugging-pipe"]))
+    assert is_from_caps_invalid_arg(pipe_caps)
+
+    let port_caps = thirtyfour.protocol.Capabilities.new()
+    port_caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    port_caps.set_browser_option("goog:chromeOptions", "args", thirtyfour.protocol.val_str_list(["--remote-debugging-port=9222"]))
+    assert is_from_caps_invalid_arg(port_caps)
+
+    let addr_caps = thirtyfour.protocol.Capabilities.new()
+    addr_caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    addr_caps.set_browser_option("goog:chromeOptions", "args", thirtyfour.protocol.val_str_list(["--remote-debugging-address=0.0.0.0"]))
+    assert is_from_caps_invalid_arg(addr_caps)
+
+    // 5. Reject unsupported proxy & extensions capabilities cleanly
+    let proxy_caps = thirtyfour.protocol.Capabilities.new()
+    proxy_caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    let p_obj = std.json.object()
+    p_obj.push("proxyType", thirtyfour.protocol.val_str("manual"))
+    proxy_caps.set("proxy", p_obj.finish())
+    assert is_from_caps_session_err(proxy_caps)
+
+    let ext_caps = thirtyfour.protocol.Capabilities.new()
+    ext_caps.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    ext_caps.set_browser_option("goog:chromeOptions", "extensions", thirtyfour.protocol.val_str_list(["AAAA"]))
+    assert is_from_caps_session_err(ext_caps)
+
+    // 6. Reject Firefox, Safari, and missing browserName
+    let ff_caps = thirtyfour.protocol.Capabilities.new()
+    ff_caps.set("browserName", thirtyfour.protocol.val_str("firefox"))
+    assert is_from_caps_invalid_arg(ff_caps)
+
+    let safari_caps = thirtyfour.protocol.Capabilities.new()
+    safari_caps.set("browserName", thirtyfour.protocol.val_str("safari"))
+    assert is_from_caps_invalid_arg(safari_caps)
+
+    let empty_caps = thirtyfour.protocol.Capabilities.new()
+    assert is_from_caps_invalid_arg(empty_caps)
+}
+
+test "should_use_direct_chrome honors browserName, BiDi, debuggerAddress, and force_webdriver" {
+    let chrome = thirtyfour.protocol.Capabilities.new()
+    chrome.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    assert should_use_direct_chrome(chrome, false)
+    assert !should_use_direct_chrome(chrome, true)
+
+    let chromium = thirtyfour.protocol.Capabilities.new()
+    chromium.set("browserName", thirtyfour.protocol.val_str("chromium"))
+    assert should_use_direct_chrome(chromium, false)
+
+    let edge = thirtyfour.protocol.Capabilities.new()
+    edge.set("browserName", thirtyfour.protocol.val_str("msedge"))
+    assert should_use_direct_chrome(edge, false)
+
+    // BiDi enabled -> false; BiDi explicitly false -> true
+    let bidi_chrome = thirtyfour.protocol.Capabilities.new()
+    bidi_chrome.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    bidi_chrome.enable_bidi()
+    assert !should_use_direct_chrome(bidi_chrome, false)
+
+    let bidi_off = thirtyfour.protocol.Capabilities.new()
+    bidi_off.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    bidi_off.set("webSocketUrl", thirtyfour.protocol.val_bool(false))
+    assert should_use_direct_chrome(bidi_off, false)
+
+    // debuggerAddress -> false
+    let attached = thirtyfour.protocol.Capabilities.new()
+    attached.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    attached.set_browser_option(
+        "goog:chromeOptions",
+        "debuggerAddress",
+        thirtyfour.protocol.val_str("127.0.0.1:9222"),
+    )
+    assert !should_use_direct_chrome(attached, false)
+
+    let edge_attached = thirtyfour.protocol.Capabilities.new()
+    edge_attached.set("browserName", thirtyfour.protocol.val_str("MicrosoftEdge"))
+    edge_attached.set_browser_option(
+        "ms:edgeOptions",
+        "debuggerAddress",
+        thirtyfour.protocol.val_str("127.0.0.1:9333"),
+    )
+    assert !should_use_direct_chrome(edge_attached, false)
+
+    // Firefox / Safari -> false
+    let ff = thirtyfour.protocol.Capabilities.new()
+    ff.set("browserName", thirtyfour.protocol.val_str("firefox"))
+    assert !should_use_direct_chrome(ff, false)
+
+    let sf = thirtyfour.protocol.Capabilities.new()
+    sf.set("browserName", thirtyfour.protocol.val_str("safari"))
+    assert !should_use_direct_chrome(sf, false)
+}
+
+test "DevTools URL validation strictly enforces loopback ws:// and canonical browser path" {
+    let stderr_sample: str = "[1234:5678] INFO: starting\r\nDevTools listening on ws://127.0.0.1:54321/devtools/browser/abc-123\r\nother line"
+    assert parse_devtools_listening_line(stderr_sample)
+        == .Some("ws://127.0.0.1:54321/devtools/browser/abc-123")
+
+    let ipv6_sample: str = "DevTools listening on ws://[::1]:9222/devtools/browser/v6-id"
+    assert parse_devtools_listening_line(ipv6_sample)
+        == .Some("ws://[::1]:9222/devtools/browser/v6-id")
+
+    // Reject non-ws schemes, DNS localhost, non-loopback hosts, userinfo, query, fragment, bad paths
+    assert !is_valid_devtools_ws_url("wss://127.0.0.1:8443/devtools/browser/tls")
+    assert !is_valid_devtools_ws_url("http://127.0.0.1:9222/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://localhost:9222/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://192.168.1.5:9222/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://0.0.0.0:9222/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://evil.com:9222/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://user@127.0.0.1:9222/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:0/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:65536/devtools/browser/abc")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:9222/devtools/browser/abc?x=1")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:9222/devtools/browser/abc#frag")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:9222/devtools/page/abc")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:9222/devtools/browser/")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:9222/devtools/browser/a/b")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:9222/devtools/browser/..")
+    assert !is_valid_devtools_ws_url("ws://127.0.0.1:9222/devtools/browser/a..b")
+    assert parse_devtools_listening_line("DevTools listening on wss://127.0.0.1:8443/devtools/browser/tls") is .None
+    assert parse_devtools_listening_line("DevTools listening on ws://localhost:9222/devtools/browser/abc") is .None
+    assert parse_devtools_listening_line("DevTools listening on http://127.0.0.1:9222/bad") is .None
+    assert parse_devtools_listening_line("DevTools listening on ws://") is .None
+    assert parse_devtools_listening_line("no marker here") is .None
+
+    // DevToolsActivePort valid
+    assert parse_devtools_active_port("51234\n/devtools/browser/dead-beef\n")
+        == .Some("ws://127.0.0.1:51234/devtools/browser/dead-beef")
+    assert parse_devtools_active_port("1\r\n/devtools/browser/min\r\n")
+        == .Some("ws://127.0.0.1:1/devtools/browser/min")
+    assert parse_devtools_active_port("65535\n/devtools/browser/max")
+        == .Some("ws://127.0.0.1:65535/devtools/browser/max")
+
+    // DevToolsActivePort invalid
+    assert parse_devtools_active_port("92\n22/devtools/browser/token") is .None
+    assert parse_devtools_active_port("0\n/devtools/browser/zero") is .None
+    assert parse_devtools_active_port("65536\n/devtools/browser/high") is .None
+    assert parse_devtools_active_port("-1\n/devtools/browser/neg") is .None
+    assert parse_devtools_active_port("abc\n/devtools/browser/nan") is .None
+    assert parse_devtools_active_port("9222\n") is .None
+    assert parse_devtools_active_port("9222\ndevtools/no-leading-slash") is .None
+    assert parse_devtools_active_port("9222\n/devtools/with space") is .None
+    assert parse_devtools_active_port("9222\n/devtools/page/not-browser") is .None
+    assert parse_devtools_active_port("9222\n/devtools/browser/a?q=1") is .None
+    assert parse_devtools_active_port("") is .None
+}
+
+test "build_chrome_args emits required flags and rejects conflicting debug overrides" {
+    let opts = LaunchOptions {
+        headless: true,
+        accept_insecure_certs: true,
+        extra_args: [
+            "--user-data-dir=/ignored",
+            "--headless=old",
+            "--window-size=1024,768",
+            "--no-first-run",
+        ],
+    }
+    defer opts.release()
+    let args: Vec<str> = build_chrome_args(opts, "/tmp/thirtyfour-chrome-1-2")?
+    assert args.contains("--remote-debugging-port=0")
+    assert args.contains("--user-data-dir=/tmp/thirtyfour-chrome-1-2")
+    assert args.contains("--headless=new")
+    assert args.contains("--ignore-certificate-errors")
+    assert args.contains("--window-size=1024,768")
+    assert !args.contains("--user-data-dir=/ignored")
+    assert !args.contains("--headless=old")
+
+    let bad_pipe = LaunchOptions { extra_args: ["--remote-debugging-pipe"] }
+    defer bad_pipe.release()
+    assert (try build_chrome_args(bad_pipe, "/tmp/p")) is .Err(.InvalidArgument { .. })
+
+    let bad_port = LaunchOptions { extra_args: ["--remote-debugging-port=9999"] }
+    defer bad_port.release()
+    assert (try build_chrome_args(bad_port, "/tmp/p")) is .Err(.InvalidArgument { .. })
+
+    let bad_addr = LaunchOptions { extra_args: ["--remote-debugging-address=0.0.0.0"] }
+    defer bad_addr.release()
+    assert (try build_chrome_args(bad_addr, "/tmp/p")) is .Err(.InvalidArgument { .. })
+}
+
+test "lookup_w3c_key, Shift ASCII transformation, and button bitmask" {
+    let all_keys: Vec<thirtyfour.protocol.Key> = [
+        .Null, .Cancel, .Help, .Backspace, .Tab, .Clear, .Return, .Enter,
+        .Shift, .Control, .Alt, .Pause, .Escape, .Space, .PageUp, .PageDown,
+        .End, .Home, .Left, .Up, .Right, .Down, .Insert, .Delete,
+        .Semicolon, .Equals,
+        .NumPad0, .NumPad1, .NumPad2, .NumPad3, .NumPad4,
+        .NumPad5, .NumPad6, .NumPad7, .NumPad8, .NumPad9,
+        .Multiply, .Add, .Separator, .Subtract, .Decimal, .Divide,
+        .F1, .F2, .F3, .F4, .F5, .F6, .F7, .F8, .F9, .F10, .F11, .F12,
+        .Meta, .Command,
+    ]
+    assert all_keys.len() == 56u64
+    for k in all_keys {
+        let cp: u32 = k.code_point()
+        assert lookup_w3c_key(cp) is .Some(_)
+    }
+
+    assert key_modifier_bit(thirtyfour.protocol.Key.Alt.code_point()) == MOD_ALT
+    assert key_modifier_bit(thirtyfour.protocol.Key.Control.code_point()) == MOD_CONTROL
+    assert key_modifier_bit(thirtyfour.protocol.Key.Meta.code_point()) == MOD_META
+    assert key_modifier_bit(thirtyfour.protocol.Key.Command.code_point()) == MOD_META
+    assert key_modifier_bit(thirtyfour.protocol.Key.Shift.code_point()) == MOD_SHIFT
+    assert key_modifier_bit(thirtyfour.protocol.Key.Enter.code_point()) == 0u32
+    assert (MOD_ALT | MOD_CONTROL | MOD_META | MOD_SHIFT) == 15u32
+
+    assert shift_ascii_scalar(97u32) == 65u32  // 'a' -> 'A'
+    assert shift_ascii_scalar(49u32) == 33u32  // '1' -> '!'
+    assert shift_ascii_scalar(47u32) == 63u32  // '/' -> '?'
+    let (shifted_a, unmod_a): (CdpKeyDef, str) = resolve_key_def_with_mods(97u32, MOD_SHIFT)
+    assert shifted_a.key == "A" && shifted_a.text == "A" && unmod_a == "a"
+
+    assert w3c_button_mask(0u64) == 1u32
+    assert w3c_button_mask(2u64) == 2u32
+    assert w3c_button_mask(1u64) == 4u32
+    assert lookup_w3c_key(0x0041u32) is .None
+}
+
+test "W3C path normalization, single percent-decoding, diagnostic redaction, and deep pref merge" {
+    let (ok_st, ok_body): (u16, str) = w3c_ok(thirtyfour.protocol.val_str("hello"))
+    assert ok_st == 200u16
+    assert ok_body == r#"{"value":"hello"}"#
+
+    let (err_st, err_body): (u16, str) = w3c_err(404u16, "stale element reference", "detached")
+    assert err_st == 404u16
+    let parsed_err: thirtyfour.protocol.WebDriverError = thirtyfour.protocol.WebDriverError.parse(err_st, err_body)
+    assert parsed_err.is_stale()
+
+    // Query/fragment stripping + session ID extraction + single percent-decoding
+    let r1: NormalizedRoute = normalize_w3c_path("/session/direct-1/element/elem-3/attribute/data%2Fname?foo=1#bar")
+    assert r1.session_id == .Some("direct-1")
+    assert r1.segments.len() == 4u64
+    assert r1.segments[0u64] == "element"
+    assert r1.segments[3u64] == "data/name"
+
+    // Single decoding only: %2520 -> %20 (not space)
+    let r_once: NormalizedRoute = normalize_w3c_path("/session/sid-1/cookie/a%2520b")
+    assert r_once.segments.len() == 2u64
+    assert r_once.segments[1u64] == "a%20b"
+
+    let r2: NormalizedRoute = normalize_w3c_path("/status?verbose=1")
+    assert r2.session_id is .None
+    assert r2.raw_rel == "status"
+
+    let r3: NormalizedRoute = normalize_w3c_path("session/sid-99/")
+    assert r3.session_id == .Some("sid-99")
+    assert r3.segments.is_empty()
+
+    // Diagnostic redaction (including IPv6 DevTools tokens and data: payloads)
+    let raw_diag: str = "ERR https://alice:s3cr3t@example.com/login?token=xyz&a=1 DevTools ws://127.0.0.1:9222/devtools/browser/super-secret-uuid IPv6 ws://[::1]:9222/devtools/browser/ipv6-secret-tok URI data:text/html;base64,c2VjcmV0LXBheWxvYWQ= Raw data:text/plain,top-secret-val Bearer tok123"
+    let clean: str = sanitize_diagnostic(raw_diag)
+    assert !clean.contains("s3cr3t")
+    assert !clean.contains("alice")
+    assert !clean.contains("token=xyz")
+    assert !clean.contains("super-secret-uuid")
+    assert !clean.contains("ipv6-secret-tok")
+    assert !clean.contains("c2VjcmV0LXBheWxvYWQ")
+    assert !clean.contains("top-secret-val")
+    assert !clean.contains("tok123")
+    assert clean.contains("https://***@example.com/login?***")
+    assert clean.contains("ws://127.0.0.1:9222/devtools/browser/***")
+    assert clean.contains("ws://[::1]:9222/devtools/browser/***")
+    assert clean.contains("URI data:<redacted>")
+    assert clean.contains("Raw data:<redacted>")
+    assert clean.contains("Bearer ***")
+    assert sanitize_url_for_error("data:text/html,secret") == "data:<redacted>"
+
+    // Preferences deep merge with dotted keys
+    let existing: std.json.Value = std.json.Value.parse(
+        r#"{"keep":"yes","download":{"prompt_for_download":false}}"#,
+    )?
+    let overrides: std.json.Value = std.json.Value.parse(
+        r#"{"download.default_directory":"/tmp/dl","new_key":42}"#,
+    )?
+    let merged: std.json.Value = deep_merge_json_obj(existing, overrides)
+    assert merged.get_view("keep") is .Some(kv) && kv.as_str() == .Some("yes")
+    assert merged.get_view("new_key") is .Some(nv) && nv.as_u64() == .Some(42u64)
+    assert merged.get_view("download") is .Some(dl)
+        && dl.get_view("prompt_for_download") is .Some(pv) && pv.as_bool() == .Some(false)
+        && dl.get_view("default_directory") is .Some(dv) && dv.as_str() == .Some("/tmp/dl")
+}
+
+test "OwnedTempProfile enforces 0o700 mode, 0o600 marker, FileId, containment, and safe removal guards" {
+    provide { std.sys.Host } {
+        let dl: u64 = http.read_deadline(std.sys.Clock.now(), 1_000u64)
+        // Guard checks refuse root, empty, unowned basename, outside root, missing FileId/marker
+        assert safe_remove_owned_profile_dir(OwnedTempProfile {
+            canonical_root: "/tmp",
+            path: "/",
+            basename: "",
+            file_id: .None,
+            marker_name: ".thirtyfour-owned-a",
+            marker_nonce: "a",
+        }, dl) is .Some(_)
+        assert safe_remove_owned_profile_dir(OwnedTempProfile {
+            canonical_root: "/tmp",
+            path: "/tmp/not-owned-dir",
+            basename: "not-owned-dir",
+            file_id: .None,
+            marker_name: ".thirtyfour-owned-a",
+            marker_nonce: "a",
+        }, dl) is .Some(_)
+        assert safe_remove_owned_profile_dir(OwnedTempProfile {
+            canonical_root: "/private/tmp/trusted",
+            path: "/private/etc/thirtyfour-chrome-1",
+            basename: "thirtyfour-chrome-1",
+            file_id: .None,
+            marker_name: ".thirtyfour-owned-a",
+            marker_nonce: "a",
+        }, dl) is .Some(_)
+
+        // Real owned profile dir: created 0o700, FileId required, marker 0o600, mismatched nonce refused
+        let owned: OwnedTempProfile = create_owned_profile_dir()?
+        assert owned.file_id is .Some(_)
+        let st: std.sys.Stat = std.sys.Fs.lstat(owned.path)?
+        assert st.kind is .Dir
+        if !(std.os.target() is .Wasm) && st.mode != 0u16 {
+            assert (st.mode & 511u16) == 448u16
+        }
+        let missing_fid = OwnedTempProfile {
+            canonical_root: owned.canonical_root.clone(),
+            path: owned.path.clone(),
+            basename: owned.basename.clone(),
+            file_id: .None,
+            marker_name: owned.marker_name.clone(),
+            marker_nonce: owned.marker_nonce.clone(),
+        }
+        assert safe_remove_owned_profile_dir(missing_fid, dl) is .Some(_)
+        assert (try std.sys.Fs.exists(owned.path)) == .Ok(true)
+
+        let wrong_nonce = OwnedTempProfile {
+            canonical_root: owned.canonical_root.clone(),
+            path: owned.path.clone(),
+            basename: owned.basename.clone(),
+            file_id: owned.file_id,
+            marker_name: owned.marker_name.clone(),
+            marker_nonce: "wrong-nonce",
+        }
+        assert safe_remove_owned_profile_dir(wrong_nonce, dl) is .Some(_)
+        assert (try std.sys.Fs.exists(owned.path)) == .Ok(true)
+
+        // Verify DriverLogSink receives sanitized stderr lines (IPv6 DevTools + data: redacted)
+        // AND oversized data: lines do not leak unredacted continuation chunks past truncation.
+        let sink = thirtyfour.manager.DriverLogSink.new()
+        defer sink.release()
+        let log_file: str = std.path.join(owned.path, "test-stderr.log")
+        let huge_b = std.text.Builder.new()
+        huge_b.push_str("DevTools listening on ws://[::1]:9222/devtools/browser/live-secret-tok\nloaded data:text/html,secret-html\npage data:text/plain,")
+        for _ in 0u64..4200u64 {
+            huge_b.push_str("A")
+        }
+        huge_b.push_str("TAIL_SECRET_LEAK\nafter-huge\n")
+        let sample_log: str = huge_b.finish()
+        std.sys.Fs.write_atomic(log_file, std.bytes.of_str(sample_log).view_of())?
+        let off: u64 = 0u64
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let truncating: bool = false
+        let diag: str = ""
+        let ws_found: Option<str> = .None
+        let sink_opt: Option<thirtyfour.manager.DriverLogSink> = .Some(sink.share())
+        drain_stderr_file(
+            log_file,
+            mut off,
+            mut buf,
+            mut truncating,
+            DrainMode { flush_partial: true, collect_diag: true },
+            .Chrome,
+            sink_opt,
+            mut diag,
+            mut ws_found,
+        )
+        if move sink_opt is .Some(s_rel) {
+            s_rel.release()
+        }
+        assert ws_found == .Some("ws://[::1]:9222/devtools/browser/live-secret-tok")
+        assert !diag.contains("live-secret-tok") && !diag.contains("secret-html") && !diag.contains("TAIL_SECRET_LEAK")
+        let lines: Vec<thirtyfour.manager.DriverLogLine> = sink.snapshot()
+        assert lines.len() == 4u64
+        assert !lines[0u64].line.contains("live-secret-tok")
+        assert lines[0u64].line.contains("ws://[::1]:9222/devtools/browser/***")
+        assert !lines[1u64].line.contains("secret-html")
+        assert lines[1u64].line.contains("data:<redacted>")
+        assert !lines[2u64].line.contains("TAIL_SECRET_LEAK")
+        assert lines[2u64].line.contains("data:<redacted>")
+        assert lines[3u64].line == "after-huge"
+
+        // Verify snapshot_active_port rejects non-regular DevToolsActivePort (e.g. directory)
+        let missing_snap: ActivePortSnapshot = snapshot_active_port(owned.path)?
+        assert !missing_snap.exists
+        let bad_port_dir: str = std.path.join(owned.path, "DevToolsActivePort")
+        std.sys.Fs.make_dir_all(bad_port_dir)?
+        assert (try snapshot_active_port(owned.path)) is .Err(_)
+
+        assert safe_remove_owned_profile_dir(owned, dl) is .None
+        assert (try std.sys.Fs.exists(owned.path)) == .Ok(false)
+    }
+}

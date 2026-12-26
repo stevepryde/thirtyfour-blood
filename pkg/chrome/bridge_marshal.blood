@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const MAX_MARSHAL_DEPTH: u32 = 64u32
+
+/// Recursively transform `args` for `execute/sync` & `execute/async`, replacing
+/// W3C element/shadow references with `{ <sentinel>: k }` using a fresh unforgeable
+/// per-invocation sentinel and appending their CDP `objectId` call arguments to `ref_args`.
+pub fn prepare_script_arg(
+    s: DirectSession,
+    val: std.json.Value,
+    sentinel: str,
+    mut ref_args: Vec<std.json.Value>,
+) -> std.json.Value fails { BridgeError } {
+    if val.is_array() {
+        let items: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(val.len())
+        for i in 0u64..val.len() {
+            if val.at_view(i) is .Some(item) {
+                items.push(prepare_script_arg(s, item.to_owned(), sentinel, mut ref_args)?)
+            }
+        }
+        return thirtyfour.protocol.val_list(move items)
+    }
+    if val.is_object() {
+        let elem_id_opt: Option<str> = match val.get_view(thirtyfour.protocol.MAGIC_ELEMENT_ID) {
+            .Some(v) => v.as_str(),
+            .None => match val.get_view(thirtyfour.protocol.LEGACY_ELEMENT_ID) {
+                .Some(v) => v.as_str(),
+                .None => .None,
+            },
+        }
+        if move elem_id_opt is .Some(eid) {
+            let rec: ElementRecord = s.lookup_element(eid)?
+            let idx: u64 = ref_args.len()
+            ref_args.push(call_arg_object(rec.object_id))
+            let m = std.json.object()
+            m.push(sentinel, thirtyfour.protocol.val_u64(idx))
+            return m.finish()
+        }
+        if val.get_view(thirtyfour.protocol.MAGIC_SHADOW_ROOT_ID) is .Some(sv) {
+            if sv.as_str() is .Some(sid) {
+                let rec: ElementRecord = s.lookup_shadow_record(sid)?
+                let idx: u64 = ref_args.len()
+                ref_args.push(call_arg_object(rec.object_id))
+                let m = std.json.object()
+                m.push(sentinel, thirtyfour.protocol.val_u64(idx))
+                return m.finish()
+            }
+        }
+        let keys: Vec<str> = thirtyfour.protocol.obj_keys(val)
+        let out = std.json.object()
+        for k in keys {
+            if val.get_view(k) is .Some(fv) {
+                out.push(k, prepare_script_arg(s, fv.to_owned(), sentinel, mut ref_args)?)
+            }
+        }
+        return out.finish()
+    }
+    val.clone()
+}
+
+priv fn hydrate_sentinels(
+    val: std.json.Value,
+    sentinel: str,
+    ref_json_table: Vec<std.json.Value>,
+    depth: u32,
+) -> std.json.Value fails { BridgeError } {
+    if depth > MAX_MARSHAL_DEPTH {
+        fail bridge_err(500u16, "javascript error", "maximum serialization depth (64) exceeded")
+    }
+    if val.is_array() {
+        let out: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(val.len())
+        for i in 0u64..val.len() {
+            if val.at_view(i) is .Some(item) {
+                out.push(hydrate_sentinels(item.to_owned(), sentinel, ref_json_table, depth + 1u32)?)
+            }
+        }
+        return thirtyfour.protocol.val_list(move out)
+    }
+    if val.is_object() {
+        if val.get_view(sentinel) is .Some(iv) {
+            if iv.as_u64() is .Some(idx) {
+                if idx < ref_json_table.len() {
+                    return ref_json_table[idx].clone()
+                }
+            }
+        }
+        let keys: Vec<str> = thirtyfour.protocol.obj_keys(val)
+        let out = std.json.object()
+        for k in keys {
+            if val.get_view(k) is .Some(fv) {
+                out.push(k, hydrate_sentinels(fv.to_owned(), sentinel, ref_json_table, depth + 1u32)?)
+            }
+        }
+        return out.finish()
+    }
+    val.clone()
+}
+
+/// Unpack a `{ tree, refs, kinds }` `RemoteObject` produced by `js_execute_sync_src`
+/// / `js_execute_async_src`, registering all returned real DOM Elements & ShadowRoots
+/// and substituting their unforgeable per-invocation sentinel placeholders.
+pub fn marshal_packed_result(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    packed: thirtyfour.cdp.RemoteObject,
+    sentinel: str,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let oid: thirtyfour.cdp.RemoteObjectId = match packed.object_id {
+        .Some(id) => id.clone(),
+        .None => return match packed.value {
+            .Some(v) => v.clone(),
+            .None => .Null,
+        },
+    }
+    let meta_res: Result<std.json.Value, BridgeError> = try {
+        .Ok(s.call_fn_value_on(
+            cdp_sid,
+            oid,
+            "function() { return { tree: this.tree, kinds: this.kinds }; }",
+            Vec.new<std.json.Value>(),
+        )?)
+    } catch {
+        err => .Err(err),
+    }
+    let meta: std.json.Value = match move meta_res {
+        .Ok(v) => move v,
+        .Err(err) => {
+            release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+            fail err
+        },
+    }
+    let tree: std.json.Value = match meta.get_view("tree") {
+        .Some(tv) => tv.to_owned(),
+        .None => .Null,
+    }
+    let kinds_arr: Vec<str> = match meta.get_view("kinds") {
+        .Some(kv) => {
+            let ks: Vec<str> = Vec.new<str>()
+            if kv.is_array() {
+                for i in 0u64..kv.len() {
+                    if kv.at_view(i) is .Some(iv) {
+                        ks.push(iv.as_str() ?? "element")
+                    }
+                }
+            }
+            move ks
+        },
+        .None => Vec.new<str>(),
+    }
+    if kinds_arr.is_empty() {
+        release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+        return move tree
+    }
+    let ref_json_table: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(kinds_arr.len())
+    for i in 0u64..kinds_arr.len() {
+        let iargs: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        iargs.push(call_arg_value(thirtyfour.protocol.val_u64(i)))
+        let sub_res: Result<thirtyfour.cdp.RemoteObject, BridgeError> = try {
+            .Ok(s.call_fn_remote_on(
+                cdp_sid,
+                oid,
+                "function(idx) { return this.refs[idx]; }",
+                iargs,
+                false,
+            )?)
+        } catch {
+            err => .Err(err),
+        }
+        match move sub_res {
+            .Ok(sub) => {
+                let is_shadow: bool = kinds_arr[i] == "shadow"
+                match sub.object_id {
+                    .Some(sub_oid) => {
+                        let reg_res: Result<str, BridgeError> = try {
+                            .Ok(s.register_element_on(cdp_sid, sub_oid, is_shadow)?)
+                        } catch {
+                            err => .Err(err),
+                        }
+                        match move reg_res {
+                            .Ok(reg_id) => ref_json_table.push(elem_ref_json(reg_id, is_shadow)),
+                            .Err(err) => {
+                                release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+                                fail err
+                            },
+                        }
+                    },
+                    .None => ref_json_table.push(.Null),
+                }
+            },
+            .Err(err) => {
+                release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+                fail err
+            },
+        }
+    }
+    release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+    hydrate_sentinels(tree, sentinel, ref_json_table, 0u32)?
+}

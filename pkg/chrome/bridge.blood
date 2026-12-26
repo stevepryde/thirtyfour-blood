@@ -1,0 +1,1176 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const DEFAULT_CDP_CMD_TIMEOUT_MS: u64 = 30_000u64
+priv const MAX_BROWSER_LOGS: u64 = 512u64
+
+/// Internal typed W3C bridge error carrying HTTP status, W3C error code, and message.
+@derive(std.Eq)
+pub struct BridgeError {
+    pub status: u16,
+    pub code: str,
+    pub message: str,
+}
+
+/// Construct a `BridgeError`.
+pub fn bridge_err(status: u16, code: str, message: str) -> BridgeError {
+    BridgeError {
+        status,
+        code: code.clone(),
+        message: message.clone(),
+    }
+}
+
+/// Format a successful W3C WebDriver response envelope `(200, "{\"value\":...}")`.
+pub fn w3c_ok(val: std.json.Value) -> (u16, str) {
+    let b = std.json.object()
+    b.push("value", val)
+    (200u16, b.finish().encode())
+}
+
+/// Format a W3C WebDriver error envelope `(status, "{\"value\":{\"error\":...,\"message\":...,\"stacktrace\":\"\"}}")`.
+pub fn w3c_err(status: u16, code: str, message: str) -> (u16, str) {
+    let inner = std.json.object()
+    inner.push("error", thirtyfour.protocol.val_str(code))
+    inner.push("message", thirtyfour.protocol.val_str(message))
+    inner.push("stacktrace", thirtyfour.protocol.val_str(""))
+    let outer = std.json.object()
+    outer.push("value", inner.finish())
+    (status, outer.finish().encode())
+}
+
+/// Convert a `BridgeError` to a W3C wire `(status, body)` tuple.
+pub fn bridge_err_to_wire(e: BridgeError) -> (u16, str) {
+    w3c_err(e.status, e.code, e.message)
+}
+
+/// Map a CDP error to a W3C `BridgeError` (detecting detached/stale element errors).
+pub fn cdp_to_bridge_err(err: thirtyfour.cdp.Error) -> BridgeError {
+    if err.code == -32000i32
+        && (err.message.contains("Cannot find context")
+            || err.message.contains("Could not find object")
+            || err.message.contains("Node is detached")
+            || err.message.contains("does not belong to the document")
+            || err.message.contains("No node with given id")) {
+        return bridge_err(404u16, "stale element reference", err.message)
+    }
+    if err.code == -32001i32 || err.message.contains("No target with given id") {
+        return bridge_err(404u16, "no such window", err.message)
+    }
+    bridge_err(500u16, "unknown error", "CDP ${err.command} (${err.code}): ${err.message}")
+}
+
+/// Registered DOM `Element` or `ShadowRoot` tracked by `DirectSession`.
+@derive(std.Eq)
+pub struct ElementRecord {
+    pub object_id: thirtyfour.cdp.RemoteObjectId,
+    pub target_id: thirtyfour.cdp.TargetId,
+    pub session_id: thirtyfour.cdp.SessionId,
+    pub frame_id: str,
+    pub backend_node_id: i64,
+    pub is_shadow: bool,
+}
+
+/// Active iframe stack entry (supports both same-process frames and cross-origin OOPIFs,
+/// including nested frames inside OOPIFs).
+@derive(std.Eq)
+pub struct FrameEntry {
+    pub frame_id: str,
+    pub session_id: thirtyfour.cdp.SessionId,
+    pub owns_session: bool = false,
+}
+
+/// Active JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`).
+@derive(std.Eq)
+pub struct ActiveDialog {
+    pub message: str,
+    pub dialog_type: thirtyfour.cdp.DialogType,
+    pub default_prompt: Option<str> = .None,
+    pub prompt_input: Option<str> = .None,
+}
+
+/// Per-pointer-source state for W3C Actions (`POST /actions`).
+@derive(std.Eq)
+pub struct PointerSourceState {
+    pub x: f64 = 0.0f64,
+    pub y: f64 = 0.0f64,
+    pub pressed_buttons: Vec<u64> = Vec.new<u64>(),
+    pub last_click_x: f64 = 0.0f64,
+    pub last_click_y: f64 = 0.0f64,
+    pub last_click_ns: u64 = 0u64,
+    pub click_count: u32 = 0u32,
+}
+
+/// Per-keyboard-source state for W3C Actions (`POST /actions`).
+@derive(std.Eq)
+pub struct KeySourceState {
+    pub modifiers: u32 = 0u32,
+    pub pressed_keys: Vec<u32> = Vec.new<u32>(),
+}
+
+/// Chronological press entry so `DELETE /actions` releases inputs in exact reverse press order.
+@derive(std.Eq)
+pub enum PressedInput {
+    Key { source_id: str, code_point: u32 },
+    PointerButton { source_id: str, button: u64 },
+}
+
+/// Parsed W3C route segments relative to a session root (stripping `/session/{sid}`,
+/// query strings, fragments, and single-decoding each path segment).
+@derive(std.Eq)
+pub struct NormalizedRoute {
+    pub session_id: Option<str>,
+    pub segments: Vec<str>,
+    pub raw_rel: str,
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        .Some(b - 48u8)
+    } else if b >= 65u8 && b <= 70u8 {
+        .Some(b - 55u8)
+    } else if b >= 97u8 && b <= 102u8 {
+        .Some(b - 87u8)
+    } else {
+        .None
+    }
+}
+
+/// Percent-decode a single URL path segment exactly once (preserving `%2F` as `/`
+/// inside the segment without introducing additional path splits).
+pub fn percent_decode_segment(seg: str) -> str {
+    let n: u64 = seg.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = seg.byte(i)
+        if b == 37u8 && i + 2u64 < n {
+            if hex_val(seg.byte(i + 1u64)) is .Some(hi) {
+                if hex_val(seg.byte(i + 2u64)) is .Some(lo) {
+                    out.push((hi << 4u8) | lo)
+                    i += 3u64
+                    continue
+                }
+            }
+        }
+        out.push(b)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Normalize a W3C WebDriver request path by stripping query/fragment, trimming `/`,
+/// extracting optional `/session/{session_id}`, and single percent-decoding each segment.
+pub fn normalize_w3c_path(path: str) -> NormalizedRoute {
+    // Strip query (?...) and fragment (#...) first.
+    let end: u64 = path.len()
+    for i in 0u64..path.len() {
+        let b: u8 = path.byte(i)
+        if b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    let trimmed: str = path[0u64..end].clone()
+    while trimmed.starts_with("/") {
+        trimmed = trimmed[1u64..trimmed.len()].clone()
+    }
+    while trimmed.ends_with("/") && !trimmed.is_empty() {
+        let nl: u64 = trimmed.len() - 1u64
+        trimmed = trimmed[0u64..nl].clone()
+    }
+    if trimmed.is_empty() {
+        return NormalizedRoute {
+            session_id: .None,
+            segments: Vec.new<str>(),
+            raw_rel: "",
+        }
+    }
+    let raw_parts: Vec<str> = std.text.split(trimmed, "/")
+    let parts: Vec<str> = Vec.new<str>()
+    for p in raw_parts {
+        if !p.is_empty() {
+            parts.push(p.clone())
+        }
+    }
+    let start: u64 = 0u64
+    let session_id: Option<str> = .None
+    if parts.len() >= 2u64 && parts[0u64] == "session" {
+        session_id = .Some(percent_decode_segment(parts[1u64]))
+        start = 2u64
+    }
+    let segs: Vec<str> = Vec.new<str>()
+    for i in start..parts.len() {
+        segs.push(percent_decode_segment(parts[i]))
+    }
+    let raw_rel: str = std.text.join(segs, "/")
+    NormalizedRoute {
+        session_id: move session_id,
+        segments: move segs,
+        raw_rel: move raw_rel,
+    }
+}
+
+/// In-process W3C-to-CDP browser session driving Chrome/Chromium/Edge directly
+/// without `chromedriver` (`D-14`, `D-15`, `D-16`).
+///
+/// Linear type owning the live `DirectProcess` and `thirtyfour.cdp.Session`.
+/// Consume via `DirectSession.close(move s)`.
+pub linear struct DirectSession {
+    pub session_id: str,
+    pub ws_url: str,
+    pub browser: thirtyfour.manager.BrowserKind,
+    pub browser_version: str,
+    pub active_target_id: thirtyfour.cdp.TargetId,
+    pub active_session_id: thirtyfour.cdp.SessionId,
+    pub active_window_open: bool,
+    pub timeouts: thirtyfour.protocol.TimeoutConfiguration,
+    pub proc: DirectProcess,
+    pub cdp: thirtyfour.cdp.Session,
+    pub target_sessions: std.Map<str, thirtyfour.cdp.SessionId>,
+    pub frame_stack: Vec<FrameEntry>,
+    pub frame_contexts: std.Map<str, thirtyfour.cdp.ExecutionContextId>,
+    pub context_to_frame: std.Map<str, str>,
+    pub elements: std.Map<str, ElementRecord>,
+    pub node_to_elem: std.Map<str, str>,
+    pub next_elem_seq: u64,
+    pub active_dialog: Option<ActiveDialog>,
+    pub browser_contexts: Vec<thirtyfour.cdp.BrowserContextId>,
+    pub browser_logs: Vec<std.json.Value>,
+    pub pointer_states: std.Map<str, PointerSourceState>,
+    pub key_states: std.Map<str, KeySourceState>,
+    pub pressed_inputs: Vec<PressedInput>,
+}
+
+priv fn extract_browser_version_str(product: str) -> str {
+    match (try std.text.find(product, "/")) {
+        .Ok(idx) => {
+            if idx + 1u64 < product.len() {
+                product[(idx + 1u64)..product.len()].clone()
+            } else {
+                product.clone()
+            }
+        },
+        .Err(_) => product.clone(),
+    }
+}
+
+priv fn remaining_ms_before(deadline_ns: u64) -> Option<u64> needs { std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    if now >= deadline_ns {
+        return .None
+    }
+    let rem_ns: u64 = deadline_ns - now
+    let rem_ms: u64 = rem_ns / 1_000_000u64
+    .Some(if rem_ms == 0u64 { 1u64 } else { rem_ms })
+}
+
+priv fn fail_launch_with_cleanup(
+    move proc: DirectProcess,
+    move cdp_opt: Option<thirtyfour.cdp.Session>,
+    err: thirtyfour.protocol.WebDriverError,
+) -> DirectSession
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock }
+    fails { thirtyfour.protocol.WebDriverError } {
+    if move cdp_opt is .Some(cdp) {
+        cdp.abort()
+    }
+    let shutdown_err: Option<str> = try {
+        proc.shutdown(1_000u64)?
+        .None
+    } catch {
+        se => .Some(std.text.show(se)),
+    }
+    if shutdown_err is .Some(smsg) {
+        fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+            msg: "${std.text.show(err)} (cleanup error: $smsg)",
+        }
+    }
+    fail err.clone()
+}
+
+/// Launch Chrome/Chromium/Edge directly, connect CDP WebSocket, enable core
+/// domains (`Page`, `Runtime`, `DOM`, `Log`), and initialize a `DirectSession`,
+/// enforcing ONE shared monotonic startup deadline across all phases.
+pub fn DirectSession.launch(
+    move options: LaunchOptions,
+) -> DirectSession
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let nonce_res: Result<str, thirtyfour.protocol.WebDriverError> = try {
+        .Ok(random_hex_nonce(8u64)?)
+    } catch {
+        err => .Err(err),
+    }
+    let session_nonce: str = match move nonce_res {
+        .Ok(n) => move n,
+        .Err(err) => {
+            options.release()
+            fail err
+        },
+    }
+    let startup_timeout_ms: u64 = options.startup_timeout_ms
+    let start_ns: u64 = std.sys.Clock.now()
+    let deadline_ns: u64 = std.u64.saturating_add(
+        start_ns,
+        std.u64.saturating_mul(startup_timeout_ms, 1_000_000u64),
+    )
+
+    let proc: DirectProcess = DirectProcess.spawn_until(move options, deadline_ns)?
+    let ws_url: str = proc.ws_url.clone()
+    let browser: thirtyfour.manager.BrowserKind = proc.browser
+    let pid: u32 = proc.pid
+
+    let rem_connect_ms: u64 = match remaining_ms_before(deadline_ns) {
+        .Some(ms) => ms,
+        .None => {
+            return fail_launch_with_cleanup(
+                move proc,
+                .None,
+                thirtyfour.protocol.WebDriverError.Timeout {
+                    msg: "startup deadline (${startup_timeout_ms}ms) expired before CDP connect",
+                },
+            )?
+        },
+    }
+    let cdp_cfg = thirtyfour.cdp.SessionConfig {
+        connect_timeout_ms: rem_connect_ms,
+        command_timeout_ms: rem_connect_ms,
+        ..thirtyfour.cdp.SessionConfig.default()
+    }
+    let cdp_res: Result<thirtyfour.cdp.Session, thirtyfour.cdp.Error> = try {
+        .Ok(thirtyfour.cdp.Session.connect_ws_until(ws_url, cdp_cfg, deadline_ns)?)
+    } catch {
+        err => .Err(err),
+    }
+    let cdp: thirtyfour.cdp.Session = match move cdp_res {
+        .Ok(c) => move c,
+        .Err(err) => {
+            return fail_launch_with_cleanup(move proc, .None, err.to_webdriver_error())?
+        },
+    }
+
+    let init_res: Result<(thirtyfour.cdp.TargetId, thirtyfour.cdp.SessionId, str), thirtyfour.protocol.WebDriverError> = try {
+        let tid: thirtyfour.cdp.TargetId = match cdp.initial_target_id() {
+            .Some(t) => move t,
+            .None => fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                msg: "CDP session missing initial attached TargetId",
+            },
+        }
+        let sid: thirtyfour.cdp.SessionId = match cdp.session_id() {
+            .Some(s) => move s,
+            .None => fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                msg: "CDP session missing initial flat sessionId",
+            },
+        }
+        let enable_methods: Vec<str> = [
+            thirtyfour.cdp.PageEnable.method(),
+            thirtyfour.cdp.RuntimeEnable.method(),
+            thirtyfour.cdp.DomEnable.method(),
+        ]
+        for em in enable_methods {
+            if remaining_ms_before(deadline_ns) is .None {
+                fail thirtyfour.protocol.WebDriverError.Timeout {
+                    msg: "startup deadline (${startup_timeout_ms}ms) expired before $em",
+                }
+            }
+            try {
+                cdp.enable_domain_for_until(.Some(sid.clone()), em, deadline_ns)?
+            } catch {
+                err => fail err.to_webdriver_error(),
+            }
+        }
+        if remaining_ms_before(deadline_ns) is .None {
+            fail thirtyfour.protocol.WebDriverError.Timeout {
+                msg: "startup deadline (${startup_timeout_ms}ms) expired before Log.enable",
+            }
+        }
+        let _log_ok: bool = try {
+            cdp.enable_domain_for_until(
+                .Some(sid.clone()),
+                thirtyfour.cdp.LogEnable.method(),
+                deadline_ns,
+            )?
+            true
+        } catch {
+            thirtyfour.cdp.Error { .. } => false,
+        }
+        let rem_ver: u64 = match remaining_ms_before(deadline_ns) {
+            .Some(ms) => ms,
+            .None => fail thirtyfour.protocol.WebDriverError.Timeout {
+                msg: "startup deadline (${startup_timeout_ms}ms) expired before Browser.getVersion",
+            },
+        }
+        cdp.set_command_timeout_ms(rem_ver)
+        let ver_info: thirtyfour.cdp.VersionInfo = try {
+            cdp.browser_get_version()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+        let ver_str: str = extract_browser_version_str(ver_info.product)
+        if std.sys.Clock.now() >= deadline_ns {
+            fail thirtyfour.protocol.WebDriverError.Timeout {
+                msg: "startup deadline (${startup_timeout_ms}ms) expired before session became ready",
+            }
+        }
+        .Ok((move tid, move sid, move ver_str))
+    } catch {
+        err => .Err(err),
+    }
+    let (active_target_id, active_session_id, browser_version): (thirtyfour.cdp.TargetId, thirtyfour.cdp.SessionId, str) =
+        match move init_res {
+            .Ok(triple) => move triple,
+            .Err(err) => {
+                return fail_launch_with_cleanup(move proc, .Some(move cdp), err)?
+            },
+        }
+
+    // Restore standard post-startup command timeout now that launch succeeded before deadline.
+    cdp.set_command_timeout_ms(DEFAULT_CDP_CMD_TIMEOUT_MS)
+
+    let target_sessions: std.Map<str, thirtyfour.cdp.SessionId> =
+        std.Map.new<str, thirtyfour.cdp.SessionId>()
+    target_sessions.insert(active_target_id.id.clone(), active_session_id.clone())
+    let session_id: str = "direct-${pid}-${session_nonce}"
+
+    let sess = DirectSession {
+        session_id: move session_id,
+        ws_url: move ws_url,
+        browser,
+        browser_version: move browser_version,
+        active_target_id: move active_target_id,
+        active_session_id: move active_session_id,
+        active_window_open: true,
+        timeouts: thirtyfour.protocol.TimeoutConfiguration.default(),
+        proc: move proc,
+        cdp: move cdp,
+        target_sessions: move target_sessions,
+        frame_stack: Vec.new<FrameEntry>(),
+        frame_contexts: std.Map.new<str, thirtyfour.cdp.ExecutionContextId>(),
+        context_to_frame: std.Map.new<str, str>(),
+        elements: std.Map.new<str, ElementRecord>(),
+        node_to_elem: std.Map.new<str, str>(),
+        next_elem_seq: 1u64,
+        active_dialog: .None,
+        browser_contexts: Vec.new<thirtyfour.cdp.BrowserContextId>(),
+        browser_logs: Vec.new<std.json.Value>(),
+        pointer_states: std.Map.new<str, PointerSourceState>(),
+        key_states: std.Map.new<str, KeySourceState>(),
+        pressed_inputs: Vec.new<PressedInput>(),
+    }
+    sess.drain_internal_events()
+    move sess
+}
+
+/// Build the negotiated W3C `Capabilities` for this direct Chrome/Edge session.
+pub fn DirectSession.negotiated_capabilities(s: DirectSession) -> thirtyfour.protocol.Capabilities {
+    let caps = thirtyfour.protocol.Capabilities.new()
+    let bname: str = match s.browser {
+        .Edge => "msedge",
+        _ => "chrome",
+    }
+    caps.set("browserName", thirtyfour.protocol.val_str(bname))
+    caps.set("browserVersion", thirtyfour.protocol.val_str(s.browser_version))
+    caps.set("webSocketDebuggerUrl", thirtyfour.protocol.val_str(s.ws_url))
+    caps.set("thirtyfour:directChrome", thirtyfour.protocol.val_bool(true))
+    caps
+}
+
+/// Return the current frame ID (`""` for the top-level main frame).
+pub fn DirectSession.current_frame_id(s: DirectSession) -> str {
+    let n: u64 = s.frame_stack.len()
+    if n == 0u64 {
+        ""
+    } else {
+        s.frame_stack[n - 1u64].frame_id.clone()
+    }
+}
+
+/// Return the CDP `SessionId` that owns the currently focused frame (either the
+/// top-level page target session or an attached OOPIF iframe session).
+pub fn DirectSession.current_frame_cdp_session(s: DirectSession) -> thirtyfour.cdp.SessionId {
+    let n: u64 = s.frame_stack.len()
+    if n > 0u64 {
+        s.frame_stack[n - 1u64].session_id.clone()
+    } else {
+        s.active_session_id.clone()
+    }
+}
+
+/// Record a JavaScript dialog opening event on `DirectSession`.
+pub fn DirectSession.record_dialog_opening(
+    mut s: DirectSession,
+    d: thirtyfour.cdp.PageJavascriptDialogOpening,
+) {
+    s.active_dialog = .Some(ActiveDialog {
+        message: d.message.clone(),
+        dialog_type: d.dialog_type.clone(),
+        default_prompt: d.default_prompt.clone(),
+        prompt_input: .None,
+    })
+}
+
+priv fn clear_contexts_for_session(mut s: DirectSession, sid_prefix: str) {
+    let fkeys: Vec<str> = Vec.new<str>()
+    for k in s.frame_contexts.keys() {
+        if k.starts_with(sid_prefix) {
+            fkeys.push(k.clone())
+        }
+    }
+    for k in fkeys {
+        let _ = s.frame_contexts.remove(k)
+    }
+    let ckeys: Vec<str> = Vec.new<str>()
+    for k in s.context_to_frame.keys() {
+        if k.starts_with(sid_prefix) {
+            ckeys.push(k.clone())
+        }
+    }
+    for k in ckeys {
+        let _ = s.context_to_frame.remove(k)
+    }
+}
+
+/// Clear all tracked frame/execution-context mappings for a specific CDP session.
+pub fn DirectSession.clear_frame_contexts_for_session(
+    mut s: DirectSession,
+    sid: thirtyfour.cdp.SessionId,
+) {
+    clear_contexts_for_session(mut s, "${sid.id}|")
+}
+
+priv fn push_browser_log_entry(mut s: DirectSession, entry: thirtyfour.cdp.LogEntry) {
+    if s.browser_logs.len() >= MAX_BROWSER_LOGS {
+        let _evicted: bool = try {
+            let _ = s.browser_logs.remove(0u64)?
+            true
+        } catch {
+            std.NotFound {} => false,
+        }
+    }
+    let level_str: str = match entry.level {
+        .Error => "SEVERE",
+        .Warning => "WARNING",
+        .Info => "INFO",
+        .Verbose => "DEBUG",
+        .Unknown(u) => std.text.upper(u),
+    }
+    let b = std.json.object()
+    b.push("level", thirtyfour.protocol.val_str(level_str))
+    b.push("source", thirtyfour.protocol.val_str(entry.source.as_str()))
+    b.push("message", thirtyfour.protocol.val_str(entry.text))
+    b.push("timestamp", thirtyfour.protocol.val_i64(entry.timestamp.to_i64()))
+    s.browser_logs.push(b.finish())
+}
+
+/// Purge cached element/shadow-root handles locally without remote release RPCs.
+pub fn DirectSession.purge_elements_local(
+    mut s: DirectSession,
+    target_id: str,
+    frame_filter: Option<str>,
+) {
+    let drop_ids: Vec<str> = Vec.new<str>()
+    let drop_dedup: Vec<str> = Vec.new<str>()
+    for id in s.elements.keys() {
+        if s.elements.lookup(id) is .Some(rec) {
+            let match_target: bool = rec.target_id.id == target_id
+            let match_frame: bool = match frame_filter {
+                .None => true,
+                .Some(fid) => rec.frame_id == fid,
+            }
+            if match_target && match_frame {
+                drop_ids.push(id.clone())
+                if rec.backend_node_id != 0i64 {
+                    let tag: str = if rec.is_shadow { "s" } else { "e" }
+                    drop_dedup.push("${rec.target_id.id}|${rec.session_id.id}|${rec.backend_node_id}|${tag}")
+                }
+            }
+        }
+    }
+    for id in drop_ids {
+        let _ = s.elements.remove(id)
+    }
+    for dk in drop_dedup {
+        let _ = s.node_to_elem.remove(dk)
+    }
+}
+
+/// Purge cached element/shadow-root handles belonging to `target_id` (and optionally
+/// restricted to a specific `frame_id` when `frame_filter` is `.Some(fid)`).
+pub fn DirectSession.purge_elements(
+    mut s: DirectSession,
+    target_id: str,
+    frame_filter: Option<str>,
+    release_remote: bool,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if !release_remote {
+        s.purge_elements_local(target_id, frame_filter)
+        return
+    }
+    let drop_ids: Vec<str> = Vec.new<str>()
+    let drop_dedup: Vec<str> = Vec.new<str>()
+    let release_oids: Vec<(thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId)> =
+        Vec.new<(thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId)>()
+    for id in s.elements.keys() {
+        if s.elements.lookup(id) is .Some(rec) {
+            let match_target: bool = rec.target_id.id == target_id
+            let match_frame: bool = match frame_filter {
+                .None => true,
+                .Some(fid) => rec.frame_id == fid,
+            }
+            if match_target && match_frame {
+                drop_ids.push(id.clone())
+                if rec.backend_node_id != 0i64 {
+                    let tag: str = if rec.is_shadow { "s" } else { "e" }
+                    drop_dedup.push("${rec.target_id.id}|${rec.session_id.id}|${rec.backend_node_id}|${tag}")
+                }
+                release_oids.push((rec.session_id.clone(), rec.object_id.clone()))
+            }
+        }
+    }
+    for id in drop_ids {
+        let _ = s.elements.remove(id)
+    }
+    for dk in drop_dedup {
+        let _ = s.node_to_elem.remove(dk)
+    }
+    for pair in move release_oids {
+        let (sid, oid): (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId) = move pair
+        let _rel: bool = try {
+            let cmd = thirtyfour.cdp.RuntimeReleaseObject { object_id: oid }
+            let _ = s.cdp.send_to_session_raw_with_timeout(
+                .Some(sid),
+                thirtyfour.cdp.RuntimeReleaseObject.method(),
+                cmd.to_json(),
+                500u64,
+            )?
+            true
+        } catch {
+            thirtyfour.cdp.Error { .. } => false,
+        }
+    }
+}
+
+priv fn target_id_for_session_id(s: DirectSession, sid_str: str) -> Option<str> {
+    if sid_str == s.active_session_id.id {
+        return .Some(s.active_target_id.id.clone())
+    }
+    for tid in s.target_sessions.keys() {
+        if s.target_sessions.lookup(tid) is .Some(tsid) {
+            if tsid.id == sid_str {
+                return .Some(tid.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn process_internal_event(mut s: DirectSession, ev: thirtyfour.cdp.RawEvent) {
+    let sid_str: str = match ev.session_id {
+        .Some(id) => id.id.clone(),
+        .None => s.active_session_id.id.clone(),
+    }
+    if ev.method == "Page.javascriptDialogOpening" {
+        let cur_frame_sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
+        if ev.session_id == .Some(s.active_session_id.clone())
+            || ev.session_id == .Some(cur_frame_sid)
+            || ev.session_id is .None {
+            if (try thirtyfour.cdp.PageJavascriptDialogOpening.from_json(ev.params)) is .Ok(d) {
+                s.record_dialog_opening(d)
+            }
+        }
+        return
+    }
+    if ev.method == "Page.javascriptDialogClosed" {
+        let cur_frame_sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
+        if ev.session_id == .Some(s.active_session_id.clone())
+            || ev.session_id == .Some(cur_frame_sid)
+            || ev.session_id is .None {
+            s.active_dialog = .None
+        }
+        return
+    }
+    if ev.method == "Runtime.executionContextCreated" {
+        if ev.params.get_view("context") is .Some(ctx_v) {
+            let ctx_id_opt: Option<i64> = match ctx_v.get_view("id") {
+                .Some(iv) => iv.as_i64(),
+                .None => .None,
+            }
+            if ctx_id_opt is .Some(cid) {
+                if ctx_v.get_view("auxData") is .Some(aux) {
+                    let is_def: bool = match aux.get_view("isDefault") {
+                        .Some(dv) => dv.as_bool() ?? false,
+                        .None => false,
+                    }
+                    let fid_opt: Option<str> = match aux.get_view("frameId") {
+                        .Some(fv) => fv.as_str(),
+                        .None => .None,
+                    }
+                    if is_def {
+                        if fid_opt is .Some(fid) {
+                            let fkey: str = "${sid_str}|${fid}"
+                            let ckey: str = "${sid_str}|${cid}"
+                            s.frame_contexts.insert(
+                                fkey.clone(),
+                                thirtyfour.cdp.ExecutionContextId.new(cid),
+                            )
+                            s.context_to_frame.insert(move ckey, move fkey)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    if ev.method == "Runtime.executionContextDestroyed" {
+        if ev.params.get_view("executionContextId") is .Some(iv) {
+            if iv.as_i64() is .Some(cid) {
+                let ckey: str = "${sid_str}|${cid}"
+                if s.context_to_frame.remove(ckey) is .Some(fkey) {
+                    let _ = s.frame_contexts.remove(fkey)
+                }
+            }
+        }
+        return
+    }
+    if ev.method == "Runtime.executionContextsCleared" {
+        clear_contexts_for_session(mut s, "${sid_str}|")
+        return
+    }
+    if ev.method == "Page.frameNavigated" {
+        if ev.params.get_view("frame") is .Some(fv) {
+            let has_parent: bool = match fv.get_view("parentId") {
+                .Some(pv) => !pv.is_null() && !(pv.as_str() == .Some("")),
+                .None => false,
+            }
+            if !has_parent {
+                if target_id_for_session_id(s, sid_str) is .Some(tid) {
+                    s.purge_elements_local(tid, .None)
+                }
+                if sid_str == s.active_session_id.id {
+                    s.frame_stack.clear()
+                }
+            } else if fv.get_view("id") is .Some(fid_v) {
+                if fid_v.as_str() is .Some(fid) {
+                    if target_id_for_session_id(s, sid_str) is .Some(tid) {
+                        s.purge_elements_local(tid, .Some(fid))
+                    }
+                }
+            }
+        }
+        return
+    }
+    if ev.method == "Log.entryAdded" {
+        if (try thirtyfour.cdp.LogEntryAdded.from_json(ev.params)) is .Ok(lea) {
+            push_browser_log_entry(mut s, lea.entry)
+        }
+    }
+}
+
+/// Selectively pop and process ONLY the internal CDP lifecycle events owned by
+/// `DirectSession` (`Page.javascriptDialog*`, `Runtime.executionContext*`,
+/// `Page.frameNavigated`, `Log.entryAdded`) in strict FIFO arrival order,
+/// preserving ALL unrelated events (`Network.*`, `Runtime.consoleAPICalled`,
+/// `Page.loadEventFired`, etc.) in `s.cdp`'s FIFO queue for subscribers.
+pub fn DirectSession.drain_internal_events(mut s: DirectSession) {
+    let methods: Vec<str> = [
+        "Page.javascriptDialogOpening",
+        "Page.javascriptDialogClosed",
+        "Runtime.executionContextCreated",
+        "Runtime.executionContextDestroyed",
+        "Runtime.executionContextsCleared",
+        "Page.frameNavigated",
+        "Log.entryAdded",
+    ]
+    let events: Vec<thirtyfour.cdp.RawEvent> = s.cdp.pop_matching_events_fifo(methods, .None)
+    for ev in move events {
+        process_internal_event(mut s, ev)
+    }
+}
+
+/// Backward-compatible alias that selectively drains only internal `DirectSession`
+/// events without discarding unrelated CDP subscriber events.
+pub fn DirectSession.drain_cdp_events(mut s: DirectSession) {
+    s.drain_internal_events()
+}
+
+/// Non-destructively poll the CDP socket for any pending dialog events without
+/// dropping unrelated CDP events in the queue.
+pub fn DirectSession.poll_dialog_events(
+    mut s: DirectSession,
+    wait_ms: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    s.drain_internal_events()
+    if s.active_dialog is .Some(_) {
+        return
+    }
+    if wait_ms == 0u64 {
+        let _polled: u64 = try {
+            s.cdp.poll_events_once(0u64)?
+        } catch {
+            thirtyfour.cdp.Error { .. } => 0u64,
+        }
+        s.drain_internal_events()
+        return
+    }
+    let deadline: u64 = std.u64.saturating_add(
+        std.sys.Clock.now(),
+        std.u64.saturating_mul(wait_ms, 1_000_000u64),
+    )
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline {
+            break
+        }
+        let rem_ms: u64 = (deadline - now) / 1_000_000u64
+        if rem_ms == 0u64 {
+            break
+        }
+        let step_ms: u64 = std.num.min<u64>(25u64, rem_ms)
+        let _got: u64 = try {
+            s.cdp.poll_events_once(step_ms)?
+        } catch {
+            thirtyfour.cdp.Error { .. } => 0u64,
+        }
+        s.drain_internal_events()
+        if s.active_dialog is .Some(_) {
+            break
+        }
+    }
+}
+
+/// Send a CDP command to `sid` using dialog-interruptible transport with an optional
+/// timeout (`None` = wait without expiring on timeout).
+/// Returns `.Some(result)` on normal completion, or `.None` if a synchronous JS
+/// dialog opened (in which case `s.active_dialog` is populated immediately).
+pub fn DirectSession.send_or_dialog_opt(
+    mut s: DirectSession,
+    sid: thirtyfour.cdp.SessionId,
+    method: str,
+    params: std.json.Value,
+    timeout_ms: Option<u64>,
+) -> Option<std.json.Value>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let out: thirtyfour.cdp.SendOrDialog = try {
+        s.cdp.send_to_session_raw_or_dialog_opt(.Some(sid.clone()), method, params, timeout_ms)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    match move out {
+        .Result(v) => .Some(move v),
+        .DialogOpened(dlg) => {
+            s.record_dialog_opening(dlg)
+            .None
+        },
+    }
+}
+
+/// Send a CDP command to `sid` using dialog-interruptible transport.
+/// Returns `.Some(result)` on normal completion, or `.None` if a synchronous JS
+/// dialog opened (in which case `s.active_dialog` is populated immediately).
+pub fn DirectSession.send_or_dialog(
+    mut s: DirectSession,
+    sid: thirtyfour.cdp.SessionId,
+    method: str,
+    params: std.json.Value,
+    timeout_ms: u64,
+) -> Option<std.json.Value>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    s.send_or_dialog_opt(sid, method, params, .Some(timeout_ms))?
+}
+
+/// Dispatch a W3C WebDriver Classic (or extension) request in-process over CDP.
+pub fn DirectSession.dispatch(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    path: str,
+    body_opt: Option<str>,
+) -> (u16, str)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    s.drain_internal_events()
+    let route: NormalizedRoute = normalize_w3c_path(path)
+    if route.session_id is .Some(req_sid) {
+        if req_sid != s.session_id {
+            return w3c_err(
+                404u16,
+                "invalid session id",
+                "session '$req_sid' does not match active session '${s.session_id}'",
+            )
+        }
+    }
+    let res: Result<std.json.Value, BridgeError> = try {
+        .Ok(dispatch_route(mut s, method, route, body_opt)?)
+    } catch {
+        err => .Err(err),
+    }
+    match move res {
+        .Ok(val) => w3c_ok(val),
+        .Err(err) => bridge_err_to_wire(err),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Direct Playwright-style CDP & BrowserContext APIs
+// ---------------------------------------------------------------------------
+
+/// Create an isolated `BrowserContext` (`Target.createBrowserContext`).
+pub fn DirectSession.create_browser_context(
+    mut s: DirectSession,
+) -> thirtyfour.cdp.BrowserContextId
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let bc_id: thirtyfour.cdp.BrowserContextId = try {
+        s.cdp.create_browser_context()?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+    s.browser_contexts.push(bc_id.clone())
+    bc_id
+}
+
+/// Dispose an isolated `BrowserContext` (`Target.disposeBrowserContext`) and purge
+/// all cached target sessions, elements, frame contexts, and active-window state
+/// belonging to targets in that browser context.
+pub fn DirectSession.dispose_browser_context(
+    mut s: DirectSession,
+    id: thirtyfour.cdp.BrowserContextId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let targets_before: Vec<thirtyfour.cdp.TargetInfo> = try {
+        s.cdp.target_get_targets()?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+    let ctx_target_ids: Vec<str> = Vec.new<str>()
+    for i in 0u64..targets_before.len() {
+        if targets_before[i].browser_context_id == .Some(id.clone()) {
+            ctx_target_ids.push(targets_before[i].target_id.id.clone())
+        }
+    }
+    try {
+        s.cdp.dispose_browser_context(id)?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+    let kept: Vec<thirtyfour.cdp.BrowserContextId> = Vec.new<thirtyfour.cdp.BrowserContextId>()
+    let removed_one: bool = false
+    for bc in s.browser_contexts {
+        if !removed_one && bc == id {
+            removed_one = true
+        } else {
+            kept.push(bc.clone())
+        }
+    }
+    s.browser_contexts = move kept
+
+    let active_disposed: bool = false
+    for tid_str in ctx_target_ids {
+        if s.target_sessions.remove(tid_str) is .Some(disposed_sid) {
+            clear_contexts_for_session(mut s, "${disposed_sid.id}|")
+        }
+        s.purge_elements_local(tid_str, .None)
+        if tid_str == s.active_target_id.id {
+            active_disposed = true
+        }
+    }
+    if active_disposed {
+        clear_contexts_for_session(mut s, "${s.active_session_id.id}|")
+        for entry in s.frame_stack {
+            clear_contexts_for_session(mut s, "${entry.session_id.id}|")
+        }
+        s.frame_stack.clear()
+        s.active_dialog = .None
+        s.active_window_open = false
+        s.cdp.set_active_session(.None)
+    }
+}
+
+/// Create a new page tab inside an isolated `BrowserContext`.
+pub fn DirectSession.new_tab_in_context(
+    mut s: DirectSession,
+    context_id: thirtyfour.cdp.BrowserContextId,
+) -> thirtyfour.cdp.TargetId
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    try {
+        s.cdp.create_target_in_context("about:blank", .Some(context_id.clone()))?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+}
+
+/// Set files directly on an `<input type="file">` element by W3C element ID
+/// using dialog-interruptible transport so synchronous `onchange` alerts never stall.
+pub fn DirectSession.set_file_input_files(
+    mut s: DirectSession,
+    element_id: str,
+    files: Vec<str>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let res: Result<(), BridgeError> = try {
+        let rec: ElementRecord = s.lookup_element(element_id)?
+        let cmd = thirtyfour.cdp.DomSetFileInputFiles {
+            files: files.clone(),
+            object_id: .Some(rec.object_id.clone()),
+        }
+        let _ = s.send_or_dialog(
+            rec.session_id,
+            thirtyfour.cdp.DomSetFileInputFiles.method(),
+            cmd.to_json(),
+            15_000u64,
+        )?
+        .Ok(())
+    } catch {
+        err => .Err(err),
+    }
+    if res is .Err(be) {
+        let (st, body): (u16, str) = bridge_err_to_wire(be)
+        fail thirtyfour.protocol.WebDriverError.parse(st, body)
+    }
+}
+
+/// Send a raw CDP command on this session (root-scoped for `Browser.*`/`Target.*`,
+/// active target session for all other domains).
+pub fn DirectSession.cdp_send_raw(
+    mut s: DirectSession,
+    method: str,
+    params: std.json.Value,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    try {
+        if method.starts_with("Browser.") || method.starts_with("Target.") {
+            s.cdp.send_root_raw(method, params)?
+        } else {
+            s.cdp.send_raw(method, params)?
+        }
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+}
+
+/// Wait for the next CDP event matching `method` on the active target session.
+pub fn DirectSession.next_cdp_event_for(
+    mut s: DirectSession,
+    method: str,
+    timeout_ms: u64,
+) -> Option<thirtyfour.cdp.RawEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    try {
+        s.cdp.next_event_for(method, timeout_ms)?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+}
+
+/// Gracefully close the browser, dispose isolated `BrowserContext`s, close the
+/// CDP WebSocket, shut down `DirectProcess`, and clean up the owned temp profile,
+/// sharing one shutdown deadline budget and preserving all cleanup errors (`ARCH-3`).
+pub fn DirectSession.close(
+    move s: DirectSession,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let DirectSession {
+        session_id: _,
+        ws_url: _,
+        browser: _,
+        browser_version: _,
+        active_target_id: _,
+        active_session_id: _,
+        active_window_open: _,
+        timeouts: _,
+        proc,
+        cdp,
+        target_sessions: _,
+        frame_stack: _,
+        frame_contexts: _,
+        context_to_frame: _,
+        elements: _,
+        node_to_elem: _,
+        next_elem_seq: _,
+        active_dialog: _,
+        browser_contexts,
+        browser_logs: _,
+        pointer_states: _,
+        key_states: _,
+        pressed_inputs: _,
+    } = move s
+    let total_budget_ms: u64 = proc.shutdown_timeout_ms
+    let shutdown_deadline_ns: u64 = std.u64.saturating_add(
+        std.sys.Clock.now(),
+        std.u64.saturating_mul(total_budget_ms, 1_000_000u64),
+    )
+    let errs: Vec<str> = Vec.new<str>()
+
+    for bc in browser_contexts {
+        match remaining_ms_before(shutdown_deadline_ns) {
+            .Some(ms) => {
+                let step_ms: u64 = std.num.min<u64>(ms, 2_000u64)
+                try {
+                    let cmd = thirtyfour.cdp.TargetDisposeBrowserContext { browser_context_id: bc.clone() }
+                    let _ = cdp.send_to_session_raw_with_timeout(
+                        .None,
+                        thirtyfour.cdp.TargetDisposeBrowserContext.method(),
+                        cmd.to_json(),
+                        step_ms,
+                    )?
+                } catch {
+                    err => errs.push("disposeBrowserContext failed: ${std.text.show(err.to_webdriver_error())}"),
+                }
+            },
+            .None => {
+                errs.push("disposeBrowserContext(${bc.id}) timed out: shutdown deadline expired")
+            },
+        }
+    }
+
+    let close_cmd_ms: u64 = match remaining_ms_before(shutdown_deadline_ns) {
+        .Some(ms) => std.num.min<u64>(ms, 2_000u64),
+        .None => 0u64,
+    }
+    if close_cmd_ms > 0u64 {
+        try {
+            let _ = cdp.send_to_session_raw_with_timeout(
+                .None,
+                thirtyfour.cdp.BrowserClose.method(),
+                thirtyfour.protocol.obj_empty(),
+                close_cmd_ms,
+            )?
+        } catch {
+            err => {
+                // Closing browser may close the WS immediately; record non-close errors.
+                if !err.message.contains("WebSocket closed") {
+                    errs.push("Browser.close failed: ${std.text.show(err.to_webdriver_error())}")
+                }
+            },
+        }
+    }
+
+    let ws_close_ms: u64 = match remaining_ms_before(shutdown_deadline_ns) {
+        .Some(ms) => std.num.min<u64>(ms, 1_000u64),
+        .None => 0u64,
+    }
+    try {
+        cdp.close_with_timeout(ws_close_ms)?
+    } catch {
+        err => errs.push("CDP WebSocket close failed: ${std.text.show(err.to_webdriver_error())}"),
+    }
+
+    let shutdown_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+        proc.shutdown_until(shutdown_deadline_ns)?
+        .Ok(())
+    } catch {
+        err => .Err(err),
+    }
+    if move shutdown_res is .Err(err) {
+        errs.push(std.text.show(err))
+    }
+    if !errs.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.IoError {
+            msg: std.text.join(errs, "; "),
+        }
+    }
+}

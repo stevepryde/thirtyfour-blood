@@ -12,6 +12,40 @@ pub fn Session.set_active_session(mut s: Session, sid: Option<SessionId>) {
 }
 
 /// Idempotently enable a CDP domain on a specific flat-mode target session
+/// (or the browser root session when `sid` is `.None`), enforcing a shared monotonic
+/// `deadline_ns` and failing immediately if expired.
+pub fn Session.enable_domain_for_until(
+    mut s: Session,
+    sid: Option<SessionId>,
+    enable_method: str,
+    deadline_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let key: str = session_domain_key(sid)
+    if s.enabled_domains.get_view(key) is .Some(existing) {
+        if existing.contains_str(enable_method) {
+            return
+        }
+    }
+    let rem_ms: u64 = match cdp_remaining_ms(deadline_ns) {
+        .Some(ms) => ms,
+        .None => fail cdp_deadline_expired_err(enable_method),
+    }
+    let raw: std.json.Value = s.send_to_session_raw_with_timeout(
+        sid,
+        enable_method,
+        thirtyfour.protocol.obj_empty(),
+        rem_ms,
+    )?
+    let _ = Empty.from_json(raw)?
+    let updated: std.Set<str> = match s.enabled_domains.lookup(key) {
+        .Some(existing_set) => move existing_set,
+        .None => std.Set.new<str>(),
+    }
+    let _ = updated.insert(enable_method.clone())
+    s.enabled_domains.insert(move key, move updated)
+}
+
+/// Idempotently enable a CDP domain on a specific flat-mode target session
 /// (or the browser root session when `sid` is `.None`).
 pub fn Session.enable_domain_for(
     mut s: Session,
@@ -69,6 +103,26 @@ pub fn Session.attach_target(
     AttachToTargetResult.from_json(raw)?.session_id
 }
 
+/// Detach an individual flat-mode `sid` with an explicit timeout (`Option<u64>`).
+pub fn Session.detach_session_with_timeout_opt(
+    mut s: Session,
+    sid: SessionId,
+    timeout_ms: Option<u64>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let cmd = TargetDetachFromTarget { session_id: .Some(sid.clone()) }
+    let raw: std.json.Value = s.send_to_session_raw_with_timeout_opt(
+        .None,
+        TargetDetachFromTarget.method(),
+        cmd.to_json(),
+        timeout_ms,
+    )?
+    let _ = Empty.from_json(raw)?
+    let _ = s.enabled_domains.remove(sid.id)
+    if s.session_id == .Some(sid.clone()) {
+        s.session_id = .None
+    }
+}
+
 /// Detach an individual flat-mode `sid` without closing the WebSocket.
 /// Sends root `Target.detachFromTarget { sessionId }`, validates `Empty`,
 /// clears cached per-session enabled domains for `sid`, and clears `s.session_id`
@@ -77,13 +131,7 @@ pub fn Session.detach_session(
     mut s: Session,
     sid: SessionId,
 ) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
-    let cmd = TargetDetachFromTarget { session_id: .Some(sid.clone()) }
-    let raw: std.json.Value = s.send_root_raw(TargetDetachFromTarget.method(), cmd.to_json())?
-    let _ = Empty.from_json(raw)?
-    let _ = s.enabled_domains.remove(sid.id)
-    if s.session_id == .Some(sid.clone()) {
-        s.session_id = .None
-    }
+    s.detach_session_with_timeout_opt(sid, .Some(s.command_timeout_ms))?
 }
 
 /// Create an isolated browser context (root `Target.createBrowserContext`).
@@ -124,9 +172,21 @@ pub fn Session.create_target_in_context(
     url: str,
     browser_context_id: Option<BrowserContextId>,
 ) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    s.create_target_with_options(url, browser_context_id, .None)?
+}
+
+/// Create a target in an optional `browser_context_id` and `new_window` mode
+/// (root `Target.createTarget`).
+pub fn Session.create_target_with_options(
+    mut s: Session,
+    url: str,
+    browser_context_id: Option<BrowserContextId>,
+    new_window: Option<bool>,
+) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
     let cmd = TargetCreateTarget {
         url: url.clone(),
         browser_context_id: browser_context_id.clone(),
+        new_window,
     }
     let raw: std.json.Value = s.send_root_raw(TargetCreateTarget.method(), cmd.to_json())?
     CreateTargetResult.from_json(raw)?.target_id

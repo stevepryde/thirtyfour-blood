@@ -1,0 +1,1174 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const CM_PER_INCH: f64 = 2.54f64
+
+/// Clear active iframe stack, detaching owned OOPIF iframe sessions within
+/// `deadline_opt` (or default command timeout when `.None`) and purging their
+/// cached element/frame records so detached sessions are never reused.
+pub fn clear_frame_stack_until(
+    mut s: DirectSession,
+    deadline_opt: Option<u64>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let old: Vec<FrameEntry> = std.mem.replace(
+        mut s.frame_stack,
+        Vec.new<FrameEntry>(),
+    )
+    for entry in move old {
+        if entry.owns_session {
+            s.purge_elements_local(s.active_target_id.id, .Some(entry.frame_id))
+            s.clear_frame_contexts_for_session(entry.session_id)
+            let det_timeout: Option<u64> = match deadline_opt {
+                .None => .Some(5_000u64),
+                .Some(dl) => {
+                    let now: u64 = std.sys.Clock.now()
+                    if now >= dl {
+                        .None
+                    } else {
+                        let rem: u64 = (dl - now) / 1_000_000u64
+                        .Some(if rem == 0u64 { 1u64 } else { rem })
+                    }
+                },
+            }
+            if det_timeout is .Some(ms) {
+                let _det: bool = try {
+                    s.cdp.detach_session_with_timeout_opt(entry.session_id, .Some(ms))?
+                    true
+                } catch {
+                    thirtyfour.cdp.Error { .. } => false,
+                }
+            }
+        }
+    }
+}
+
+/// Clear active iframe stack (detaching any owned OOPIF iframe sessions best-effort).
+pub fn clear_frame_stack(mut s: DirectSession)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    clear_frame_stack_until(mut s, .None)
+}
+
+priv fn is_cdp_timeout_err(err: thirtyfour.cdp.Error) -> bool {
+    err.message.contains("CDP command timed out") || err.message.contains("CDP deadline expired")
+}
+
+priv fn nav_timeout_label(timeout_opt: Option<u64>) -> str {
+    match timeout_opt {
+        .Some(ms) => "${ms}ms",
+        .None => "infinite",
+    }
+}
+
+priv fn compute_nav_deadline_opt(
+    timeout_opt: Option<u64>,
+) -> Option<u64> needs { std.sys.Clock } {
+    match timeout_opt {
+        .Some(ms) => .Some(http.read_deadline(std.sys.Clock.now(), ms)),
+        .None => .None,
+    }
+}
+
+priv fn nav_remaining_ms(
+    deadline_opt: Option<u64>,
+    timeout_label: str,
+) -> Option<u64> needs { std.sys.Clock } fails { BridgeError } {
+    match deadline_opt {
+        .None => .None,
+        .Some(dl) => {
+            let now: u64 = std.sys.Clock.now()
+            if now >= dl {
+                fail bridge_err(500u16, "timeout", "page load timed out after $timeout_label")
+            }
+            let rem_ms: u64 = (dl - now) / 1_000_000u64
+            .Some(if rem_ms == 0u64 { 1u64 } else { rem_ms })
+        },
+    }
+}
+
+priv fn send_nav_cmd_or_dialog(
+    mut s: DirectSession,
+    method: str,
+    params: std.json.Value,
+    deadline_opt: Option<u64>,
+    timeout_label: str,
+) -> Option<std.json.Value>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let rem_opt: Option<u64> = nav_remaining_ms(deadline_opt, timeout_label)?
+    let out: thirtyfour.cdp.SendOrDialog = try {
+        s.cdp.send_to_session_raw_or_dialog_opt(
+            .Some(s.active_session_id.clone()),
+            method,
+            params,
+            rem_opt,
+        )?
+    } catch {
+        err => {
+            if is_cdp_timeout_err(err) {
+                fail bridge_err(500u16, "timeout", "page load timed out after $timeout_label")
+            }
+            fail cdp_to_bridge_err(err)
+        },
+    }
+    match move out {
+        .Result(v) => .Some(move v),
+        .DialogOpened(dlg) => {
+            s.record_dialog_opening(dlg)
+            .None
+        },
+    }
+}
+
+priv fn wait_for_page_load(
+    mut s: DirectSession,
+    deadline_opt: Option<u64>,
+    timeout_label: str,
+    main_frame_id: Option<str>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    loop {
+        s.drain_internal_events()
+        if s.active_dialog is .Some(_) {
+            return
+        }
+        // Check already-buffered Page.loadEventFired / Page.frameStoppedLoading immediately
+        // before checking deadline expiry (so 0ms timeout still accepts an already-completed load).
+        if s.cdp.pop_matching_event_for("Page.loadEventFired", .Some(s.active_session_id.clone())) is .Some(_) {
+            s.drain_internal_events()
+            return
+        }
+        while s.cdp.pop_matching_event_for("Page.frameStoppedLoading", .Some(s.active_session_id.clone())) is .Some(stop_ev) {
+            let stop_fid: str = match stop_ev.params.get_view("frameId") {
+                .Some(fv) => fv.as_str() ?? "",
+                .None => "",
+            }
+            let matches_main: bool = match main_frame_id {
+                .Some(mf) => stop_fid == mf,
+                .None => !stop_fid.is_empty(),
+            }
+            if matches_main {
+                s.drain_internal_events()
+                return
+            }
+        }
+        let step_ms: u64 = match deadline_opt {
+            .Some(dl) => {
+                let now: u64 = std.sys.Clock.now()
+                if now >= dl {
+                    fail bridge_err(500u16, "timeout", "page load timed out after $timeout_label")
+                }
+                let rem: u64 = (dl - now) / 1_000_000u64
+                std.num.min<u64>(50u64, if rem == 0u64 { 1u64 } else { rem })
+            },
+            .None => 50u64,
+        }
+        let ev_opt: Option<thirtyfour.cdp.RawEvent> = try {
+            s.cdp.next_event_for("Page.loadEventFired", step_ms)?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        if ev_opt is .Some(_) {
+            s.drain_internal_events()
+            return
+        }
+    }
+}
+
+/// Evaluate a JS expression returning a string on the active target's main frame.
+pub fn eval_page_str(
+    mut s: DirectSession,
+    expr: str,
+) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let cmd = thirtyfour.cdp.RuntimeEvaluate {
+        expression: expr.clone(),
+        return_by_value: .Some(true),
+    }
+    let raw: std.json.Value = try {
+        s.cdp.send_to_session_raw(.Some(s.active_session_id.clone()), thirtyfour.cdp.RuntimeEvaluate.method(), cmd.to_json())?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let ev: thirtyfour.cdp.EvaluationResult = try {
+        thirtyfour.cdp.EvaluationResult.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if ev.exception_details is .Some(ed) {
+        fail js_exception_to_bridge_err(ed)
+    }
+    match ev.result.value {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+/// Navigate to a URL (`POST /url`), sharing one monotonic `pageLoad` deadline
+/// across `Page.navigate` and page-load waiting (and honoring `pageLoad == 0` strictly).
+pub fn handle_navigate(
+    mut s: DirectSession,
+    body_opt: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let url: str = match body.get_view("url") {
+        .Some(uv) => match uv.as_str() {
+            .Some(u) => move u,
+            .None => fail bridge_err(400u16, "invalid argument", "'url' must be a string"),
+        },
+        .None => fail bridge_err(400u16, "invalid argument", "missing 'url'"),
+    }
+    let timeout_label: str = nav_timeout_label(s.timeouts.page_load)
+    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(s.timeouts.page_load)
+    if s.timeouts.page_load == .Some(0u64) {
+        s.drain_internal_events()
+        if s.active_dialog is .Some(_) {
+            return .Null
+        }
+        fail bridge_err(500u16, "timeout", "page load timed out after 0ms")
+    }
+
+    clear_frame_stack_until(mut s, nav_deadline_opt)
+    s.purge_elements(s.active_target_id.id, .None, false)
+    s.active_dialog = .None
+    s.drain_internal_events()
+    // Clear any stale Page.loadEventFired / Page.frameStoppedLoading from prior navigations.
+    while s.cdp.pop_matching_event_for("Page.loadEventFired", .Some(s.active_session_id.clone())) is .Some(_) {}
+    while s.cdp.pop_matching_event_for("Page.frameStoppedLoading", .Some(s.active_session_id.clone())) is .Some(_) {}
+
+    let nav_cmd = thirtyfour.cdp.PageNavigate.new(url)
+    let nav_raw: std.json.Value = match send_nav_cmd_or_dialog(
+        mut s,
+        thirtyfour.cdp.PageNavigate.method(),
+        nav_cmd.to_json(),
+        nav_deadline_opt,
+        timeout_label,
+    )? {
+        .Some(v) => move v,
+        .None => return .Null,
+    }
+    let nav: thirtyfour.cdp.NavigateResult = try {
+        thirtyfour.cdp.NavigateResult.from_json(nav_raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if nav.error_text is .Some(et) {
+        if !et.is_empty() {
+            let safe_url: str = sanitize_url_for_error(url)
+            fail bridge_err(500u16, "unknown error", "navigation to '$safe_url' failed: $et")
+        }
+    }
+    if nav.loader_id is .Some(_) && !url.starts_with("about:") {
+        wait_for_page_load(mut s, nav_deadline_opt, timeout_label, .Some(nav.frame_id.id))?
+    }
+    .Null
+}
+
+/// Navigate backward (`delta = -1`) or forward (`delta = 1`) in session history,
+/// sharing one monotonic `pageLoad` deadline across history lookup, navigation, and load wait.
+pub fn handle_history_step(
+    mut s: DirectSession,
+    delta: i64,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let timeout_label: str = nav_timeout_label(s.timeouts.page_load)
+    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(s.timeouts.page_load)
+    if s.timeouts.page_load == .Some(0u64) {
+        s.drain_internal_events()
+        if s.active_dialog is .Some(_) {
+            return .Null
+        }
+        fail bridge_err(500u16, "timeout", "page load timed out after 0ms")
+    }
+    let hist_rem: Option<u64> = nav_remaining_ms(nav_deadline_opt, timeout_label)?
+    let hist_raw: std.json.Value = try {
+        s.cdp.send_to_session_raw_with_timeout_opt(
+            .Some(s.active_session_id.clone()),
+            thirtyfour.cdp.PageGetNavigationHistory.method(),
+            thirtyfour.protocol.obj_empty(),
+            hist_rem,
+        )?
+    } catch {
+        err => {
+            if is_cdp_timeout_err(err) {
+                fail bridge_err(500u16, "timeout", "page load timed out after $timeout_label")
+            }
+            fail cdp_to_bridge_err(err)
+        },
+    }
+    let hist: thirtyfour.cdp.NavigationHistoryResult = try {
+        thirtyfour.cdp.NavigationHistoryResult.from_json(hist_raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let next_idx: i64 = hist.current_index + delta
+    if next_idx < 0i64 || next_idx.to_u64() >= hist.entries.len() {
+        return .Null
+    }
+    clear_frame_stack_until(mut s, nav_deadline_opt)
+    s.purge_elements(s.active_target_id.id, .None, false)
+    s.active_dialog = .None
+    s.drain_internal_events()
+    while s.cdp.pop_matching_event_for("Page.loadEventFired", .Some(s.active_session_id.clone())) is .Some(_) {}
+    while s.cdp.pop_matching_event_for("Page.frameStoppedLoading", .Some(s.active_session_id.clone())) is .Some(_) {}
+
+    let entry_id: i64 = hist.entries[next_idx.to_u64()].id
+    let cmd = thirtyfour.cdp.PageNavigateToHistoryEntry { entry_id }
+    if send_nav_cmd_or_dialog(
+        mut s,
+        thirtyfour.cdp.PageNavigateToHistoryEntry.method(),
+        cmd.to_json(),
+        nav_deadline_opt,
+        timeout_label,
+    )? is .None {
+        return .Null
+    }
+    wait_for_page_load(mut s, nav_deadline_opt, timeout_label, .None)?
+    .Null
+}
+
+/// Reload the current page (`POST /refresh`), sharing one monotonic `pageLoad`
+/// deadline across `Page.reload` and page-load waiting.
+pub fn handle_refresh(
+    mut s: DirectSession,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let timeout_label: str = nav_timeout_label(s.timeouts.page_load)
+    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(s.timeouts.page_load)
+    if s.timeouts.page_load == .Some(0u64) {
+        s.drain_internal_events()
+        if s.active_dialog is .Some(_) {
+            return .Null
+        }
+        fail bridge_err(500u16, "timeout", "page load timed out after 0ms")
+    }
+    clear_frame_stack_until(mut s, nav_deadline_opt)
+    s.purge_elements(s.active_target_id.id, .None, false)
+    s.active_dialog = .None
+    s.drain_internal_events()
+    while s.cdp.pop_matching_event_for("Page.loadEventFired", .Some(s.active_session_id.clone())) is .Some(_) {}
+    while s.cdp.pop_matching_event_for("Page.frameStoppedLoading", .Some(s.active_session_id.clone())) is .Some(_) {}
+
+    let cmd = thirtyfour.cdp.PageReload {}
+    if send_nav_cmd_or_dialog(
+        mut s,
+        thirtyfour.cdp.PageReload.method(),
+        cmd.to_json(),
+        nav_deadline_opt,
+        timeout_label,
+    )? is .None {
+        return .Null
+    }
+    wait_for_page_load(mut s, nav_deadline_opt, timeout_label, .None)?
+    .Null
+}
+
+/// List all `"page"` target IDs as W3C window handles.
+pub fn list_page_handles(
+    mut s: DirectSession,
+) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let targets: Vec<thirtyfour.cdp.TargetInfo> = try {
+        s.cdp.target_get_targets()?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let handles: Vec<str> = Vec.new<str>()
+    for i in 0u64..targets.len() {
+        if targets[i].kind == "page" {
+            handles.push(targets[i].target_id.id.clone())
+        }
+    }
+    handles
+}
+
+/// Transactionally switch active CDP target session to window `handle`.
+/// Restores the previous active CDP session if attachment, domain enable, or
+/// target activation fails so session state never becomes inconsistent.
+pub fn switch_to_target(
+    mut s: DirectSession,
+    handle: str,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let handles: Vec<str> = list_page_handles(mut s)?
+    if !handles.contains(handle) {
+        fail bridge_err(404u16, "no such window", "window handle '$handle' not found")
+    }
+    let prev_cdp_sid: Option<thirtyfour.cdp.SessionId> = s.cdp.session_id()
+    let tid = thirtyfour.cdp.TargetId.new(handle)
+    let was_cached: bool = s.target_sessions.lookup(handle) is .Some(_)
+    let sid: thirtyfour.cdp.SessionId = match s.target_sessions.lookup(handle) {
+        .Some(existing) => move existing,
+        .None => try {
+            s.cdp.attach_target(tid)?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        },
+    }
+    s.cdp.set_active_session(.Some(sid.clone()))
+    let setup_res: Result<(), thirtyfour.cdp.Error> = try {
+        s.cdp.page_enable()?
+        s.cdp.runtime_enable()?
+        s.cdp.dom_enable()?
+        let _log_ok: bool = try {
+            s.cdp.log_enable()?
+            true
+        } catch {
+            thirtyfour.cdp.Error { .. } => false,
+        }
+        s.cdp.activate_target(tid)?
+        .Ok(())
+    } catch {
+        err => .Err(err),
+    }
+    if move setup_res is .Err(err) {
+        if !was_cached {
+            let _det: bool = try {
+                s.cdp.detach_session(sid)?
+                true
+            } catch {
+                thirtyfour.cdp.Error { .. } => false,
+            }
+            let _ = s.target_sessions.remove(handle)
+        }
+        s.cdp.set_active_session(prev_cdp_sid)
+        fail cdp_to_bridge_err(err)
+    }
+    if !was_cached {
+        s.target_sessions.insert(handle.clone(), sid.clone())
+    }
+    s.active_target_id = move tid
+    s.active_session_id = move sid
+    s.active_window_open = true
+    clear_frame_stack(mut s)
+    s.active_dialog = .None
+    s.drain_internal_events()
+}
+
+priv fn bounds_to_w3c_rect(b: thirtyfour.cdp.WindowBounds) -> std.json.Value {
+    let out = std.json.object()
+    out.push("x", thirtyfour.protocol.val_i64(b.left ?? 0i64))
+    out.push("y", thirtyfour.protocol.val_i64(b.top ?? 0i64))
+    out.push("width", thirtyfour.protocol.val_i64(b.width ?? 0i64))
+    out.push("height", thirtyfour.protocol.val_i64(b.height ?? 0i64))
+    out.finish()
+}
+
+/// Get window rect (`GET /window/rect`).
+pub fn handle_window_rect_get(
+    mut s: DirectSession,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let res: thirtyfour.cdp.WindowForTargetResult = try {
+        s.cdp.browser_get_window_for_target(.Some(s.active_target_id.clone()))?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    bounds_to_w3c_rect(res.bounds)
+}
+
+/// Set window rect (`POST /window/rect`).
+pub fn handle_window_rect_set(
+    mut s: DirectSession,
+    body_opt: Option<str>,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let cur: thirtyfour.cdp.WindowForTargetResult = try {
+        s.cdp.browser_get_window_for_target(.Some(s.active_target_id.clone()))?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let left: Option<i64> = match body.get_view("x") { .Some(v) => v.as_i64(), .None => cur.bounds.left }
+    let top: Option<i64> = match body.get_view("y") { .Some(v) => v.as_i64(), .None => cur.bounds.top }
+    let width: Option<i64> = match body.get_view("width") { .Some(v) => v.as_i64(), .None => cur.bounds.width }
+    let height: Option<i64> = match body.get_view("height") { .Some(v) => v.as_i64(), .None => cur.bounds.height }
+    let new_bounds = thirtyfour.cdp.WindowBounds {
+        left,
+        top,
+        width,
+        height,
+        window_state: .Some(.Normal),
+    }
+    try {
+        s.cdp.browser_set_window_bounds(cur.window_id, new_bounds)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let updated: thirtyfour.cdp.WindowBounds = try {
+        s.cdp.browser_get_window_bounds(cur.window_id)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    bounds_to_w3c_rect(updated)
+}
+
+/// Set window state (`maximize`, `minimize`, `fullscreen`).
+pub fn handle_window_state(
+    mut s: DirectSession,
+    state: thirtyfour.cdp.WindowState,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let cur: thirtyfour.cdp.WindowForTargetResult = try {
+        s.cdp.browser_get_window_for_target(.Some(s.active_target_id.clone()))?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    try {
+        s.cdp.browser_set_window_bounds(cur.window_id, thirtyfour.cdp.WindowBounds {
+            window_state: .Some(state.clone()),
+        })?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let updated: thirtyfour.cdp.WindowBounds = try {
+        s.cdp.browser_get_window_bounds(cur.window_id)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    bounds_to_w3c_rect(updated)
+}
+
+priv fn describe_iframe_child_frame_id(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    iframe_oid: thirtyfour.cdp.RemoteObjectId,
+) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let cmd = thirtyfour.cdp.DomDescribeNode {
+        object_id: .Some(iframe_oid.clone()),
+        depth: .Some(1i32),
+    }
+    let raw: std.json.Value = try {
+        s.cdp.send_to_session_raw(.Some(cdp_sid.clone()), thirtyfour.cdp.DomDescribeNode.method(), cmd.to_json())?
+    } catch {
+        thirtyfour.cdp.Error { .. } => return .None,
+    }
+    if raw.get_view("node") is .Some(nv) {
+        if nv.get_view("frameId") is .Some(fv) {
+            if fv.as_str() is .Some(fid) {
+                if !fid.is_empty() {
+                    return .Some(move fid)
+                }
+            }
+        }
+        if nv.get_view("contentDocument") is .Some(cd) {
+            if cd.get_view("frameId") is .Some(fv) {
+                if fv.as_str() is .Some(fid) {
+                    if !fid.is_empty() {
+                        return .Some(move fid)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_child_frame_id_in_tree(
+    node: view std.json.Value,
+    parent_fid: str,
+    idx: u64,
+) -> Option<str> {
+    let cur_fid: str = match node.get_view("frame") {
+        .Some(fv) => match fv.get_view("id") {
+            .Some(iv) => iv.as_str() ?? "",
+            .None => "",
+        },
+        .None => "",
+    }
+    if parent_fid.is_empty() || cur_fid == parent_fid {
+        if node.get_view("childFrames") is .Some(cf) {
+            if cf.is_array() && idx < cf.len() {
+                if cf.at_view(idx) is .Some(child) {
+                    if child.get_view("frame") is .Some(fv) {
+                        if fv.get_view("id") is .Some(iv) {
+                            return iv.as_str()
+                        }
+                    }
+                }
+            }
+        }
+        return .None
+    }
+    if node.get_view("childFrames") is .Some(cf) {
+        if cf.is_array() {
+            for i in 0u64..cf.len() {
+                if cf.at_view(i) is .Some(child) {
+                    if find_child_frame_id_in_tree(child, parent_fid, idx) is .Some(found) {
+                        return .Some(move found)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn await_live_frame_context(
+    mut s: DirectSession,
+    sid: thirtyfour.cdp.SessionId,
+    frame_id: str,
+) -> Option<thirtyfour.cdp.ExecutionContextId>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let fkey: str = "${sid.id}|${frame_id}"
+    s.drain_internal_events()
+    let ctx_opt: Option<thirtyfour.cdp.ExecutionContextId> = s.frame_contexts.lookup(fkey)
+    if ctx_opt is .None {
+        let wait_dl: u64 = http.read_deadline(std.sys.Clock.now(), 500u64)
+        while ctx_opt is .None && std.sys.Clock.now() < wait_dl {
+            let _polled: u64 = try {
+                s.cdp.poll_events_once(25u64)?
+            } catch {
+                thirtyfour.cdp.Error { .. } => 0u64,
+            }
+            s.drain_internal_events()
+            ctx_opt = s.frame_contexts.lookup(fkey)
+        }
+    }
+    let cid: thirtyfour.cdp.ExecutionContextId = match ctx_opt {
+        .Some(c) => c,
+        .None => return .None,
+    }
+    // Verify the resolved execution context is live and usable.
+    let probe = thirtyfour.cdp.RuntimeEvaluate {
+        expression: "Boolean(document)",
+        context_id: .Some(cid),
+        return_by_value: .Some(true),
+    }
+    let ok: bool = try {
+        let raw: std.json.Value = s.cdp.send_to_session_raw_with_timeout(
+            .Some(sid.clone()),
+            thirtyfour.cdp.RuntimeEvaluate.method(),
+            probe.to_json(),
+            2_000u64,
+        )?
+        let ev: thirtyfour.cdp.EvaluationResult = thirtyfour.cdp.EvaluationResult.from_json(raw)?
+        (ev.exception_details is .None) && (ev.result.value == .Some(thirtyfour.protocol.val_bool(true)))
+    } catch {
+        thirtyfour.cdp.Error { .. } => false,
+    }
+    if ok {
+        .Some(cid)
+    } else {
+        let _ = s.frame_contexts.remove(fkey)
+        .None
+    }
+}
+
+priv fn push_resolved_frame(
+    mut s: DirectSession,
+    parent_sid: thirtyfour.cdp.SessionId,
+    child_fid: str,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    s.drain_internal_events()
+    // 1. Check if this iframe is an out-of-process iframe (OOPIF) target.
+    let targets_res: Result<Vec<thirtyfour.cdp.TargetInfo>, thirtyfour.cdp.Error> = try {
+        .Ok(s.cdp.target_get_targets()?)
+    } catch {
+        err => .Err(err),
+    }
+    if targets_res is .Ok(targets) {
+        for i in 0u64..targets.len() {
+            if targets[i].kind == "iframe" && targets[i].target_id.id == child_fid {
+                let isid: thirtyfour.cdp.SessionId = try {
+                    s.cdp.attach_target(targets[i].target_id)?
+                } catch {
+                    err => fail cdp_to_bridge_err(err),
+                }
+                let enable_res: Result<(), thirtyfour.cdp.Error> = try {
+                    s.cdp.enable_domain_for(.Some(isid.clone()), thirtyfour.cdp.PageEnable.method())?
+                    s.cdp.enable_domain_for(.Some(isid.clone()), thirtyfour.cdp.RuntimeEnable.method())?
+                    s.cdp.enable_domain_for(.Some(isid.clone()), thirtyfour.cdp.DomEnable.method())?
+                    .Ok(())
+                } catch {
+                    err => .Err(err),
+                }
+                if enable_res is .Err(err) {
+                    let _det: bool = try {
+                        s.cdp.detach_session(isid)?
+                        true
+                    } catch {
+                        thirtyfour.cdp.Error { .. } => false,
+                    }
+                    fail cdp_to_bridge_err(err)
+                }
+                if await_live_frame_context(mut s, isid, child_fid) is .None {
+                    let _det: bool = try {
+                        s.cdp.detach_session(isid)?
+                        true
+                    } catch {
+                        thirtyfour.cdp.Error { .. } => false,
+                    }
+                    fail bridge_err(
+                        400u16,
+                        "no such frame",
+                        "could not resolve live execution context for OOPIF frame '$child_fid'",
+                    )
+                }
+                s.frame_stack.push(FrameEntry {
+                    frame_id: child_fid.clone(),
+                    session_id: move isid,
+                    owns_session: true,
+                })
+                return
+            }
+        }
+    }
+
+    // 2. Same-process child frame owned by `parent_sid`: require a live executionContextId.
+    if await_live_frame_context(mut s, parent_sid, child_fid) is .Some(_) {
+        s.frame_stack.push(FrameEntry {
+            frame_id: child_fid.clone(),
+            session_id: parent_sid.clone(),
+            owns_session: false,
+        })
+        return
+    }
+    fail bridge_err(
+        400u16,
+        "no such frame",
+        "could not resolve live execution context for frame '$child_fid'",
+    )
+}
+
+/// Switch active frame (`POST /frame`), supporting top-level `null`, frame index,
+/// and `WebElement` (including cross-origin OOPIFs and nested frames inside OOPIFs).
+pub fn handle_switch_frame(
+    mut s: DirectSession,
+    body_opt: Option<str>,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let id_val: std.json.Value = match body.get_view("id") {
+        .Some(v) => v.to_owned(),
+        .None => .Null,
+    }
+    if id_val.is_null() {
+        clear_frame_stack(mut s)
+        return .Null
+    }
+    let parent_sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
+    if id_val.as_i64() is .Some(idx) {
+        let enc: str = id_val.encode()
+        if enc.contains(".") || enc.contains("e") || enc.contains("E") || idx < 0i64 || idx > 65_535i64 {
+            fail bridge_err(400u16, "invalid argument", "frame index must be an integer in 0..=65535")
+        }
+        let (doc_sid, doc_oid, rel): (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool) = s.current_doc_object()?
+        let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        args.push(call_arg_value(thirtyfour.protocol.val_i64(idx)))
+        let elem_res: Result<thirtyfour.cdp.RemoteObject, BridgeError> = try {
+            .Ok(s.call_fn_remote_on(doc_sid, doc_oid, JS_FRAME_ELEM_BY_INDEX, args, false)?)
+        } catch {
+            err => .Err(err),
+        }
+        if rel {
+            release_object_on_quiet(mut s.cdp, doc_sid, doc_oid)
+        }
+        let elem_obj: thirtyfour.cdp.RemoteObject = elem_res?
+        let child_fid_opt: Option<str> = match elem_obj.object_id {
+            .Some(fe_oid) => {
+                let fid: Option<str> = describe_iframe_child_frame_id(mut s, doc_sid, fe_oid)
+                release_object_on_quiet(mut s.cdp, doc_sid, fe_oid)
+                move fid
+            },
+            .None => .None,
+        }
+        let child_fid: str = match move child_fid_opt {
+            .Some(fid) => move fid,
+            .None => {
+                // Fallback to Page.getFrameTree on the current frame's owning session.
+                let ft: std.json.Value = try {
+                    let raw_ft: std.json.Value = s.cdp.send_to_session_raw(
+                        .Some(parent_sid.clone()),
+                        thirtyfour.cdp.PageGetFrameTree.method(),
+                        thirtyfour.protocol.obj_empty(),
+                    )?
+                    thirtyfour.cdp.GetFrameTreeResult.from_json(raw_ft)?.frame_tree
+                } catch {
+                    err => fail cdp_to_bridge_err(err),
+                }
+                match find_child_frame_id_in_tree(ft, s.current_frame_id(), idx.to_u64()) {
+                    .Some(fid) => move fid,
+                    .None => fail bridge_err(400u16, "no such frame", "frame index $idx not found"),
+                }
+            },
+        }
+        push_resolved_frame(mut s, parent_sid, child_fid)?
+        return .Null
+    }
+    if id_val.is_object() {
+        let eid: str = extract_element_id_from_obj(id_val)?
+        let rec: ElementRecord = s.lookup_element(eid)?
+        let _ = s.call_fn_value_on(
+            rec.session_id,
+            rec.object_id,
+            JS_VALIDATE_FRAME_ELEM,
+            Vec.new<std.json.Value>(),
+        )?
+        let child_fid: str = match describe_iframe_child_frame_id(mut s, rec.session_id, rec.object_id) {
+            .Some(fid) => move fid,
+            .None => fail bridge_err(400u16, "no such frame", "could not resolve frameId for iframe element"),
+        }
+        push_resolved_frame(mut s, rec.session_id, child_fid)?
+        return .Null
+    }
+    fail bridge_err(400u16, "invalid argument", "'id' must be null, integer, or element reference")
+}
+
+/// Convert a CDP `Network.Cookie` into W3C WebDriver Classic cookie JSON.
+pub fn cdp_cookie_to_w3c_json(c: thirtyfour.cdp.Cookie) -> std.json.Value {
+    let b = std.json.object()
+    b.push("name", thirtyfour.protocol.val_str(c.name))
+    b.push("value", thirtyfour.protocol.val_str(c.value))
+    b.push("path", thirtyfour.protocol.val_str(c.path))
+    b.push("domain", thirtyfour.protocol.val_str(c.domain))
+    b.push("secure", thirtyfour.protocol.val_bool(c.secure))
+    b.push("httpOnly", thirtyfour.protocol.val_bool(c.http_only))
+    if !c.session && c.expires > 0.0f64 {
+        b.push("expiry", thirtyfour.protocol.val_i64(c.expires.to_i64()))
+    }
+    if c.same_site is .Some(ss) {
+        b.push("sameSite", thirtyfour.protocol.val_str(ss.as_str()))
+    }
+    b.finish()
+}
+
+priv fn parse_http_host_from_url(url: str) -> Option<str> {
+    let rest: str = if url.starts_with("http://") {
+        url[7u64..url.len()].clone()
+    } else if url.starts_with("https://") {
+        url[8u64..url.len()].clone()
+    } else {
+        return .None
+    }
+    let auth_end: u64 = rest.len()
+    for i in 0u64..rest.len() {
+        let b: u8 = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            auth_end = i
+            break
+        }
+    }
+    let auth: str = rest[0u64..auth_end].clone()
+    let host_port: str = match (try std.text.find(auth, "@")) {
+        .Ok(at_i) => auth[(at_i + 1u64)..auth.len()].clone(),
+        .Err(_) => move auth,
+    }
+    if host_port.is_empty() {
+        return .None
+    }
+    if host_port.starts_with("[") {
+        return match (try std.text.find(host_port, "]")) {
+            .Ok(end_i) => .Some(std.text.lower(host_port[1u64..end_i])),
+            .Err(_) => .None,
+        }
+    }
+    let host: str = match (try std.text.find(host_port, ":")) {
+        .Ok(ci) => host_port[0u64..ci].clone(),
+        .Err(_) => move host_port,
+    }
+    if host.is_empty() {
+        .None
+    } else {
+        .Some(std.text.lower(host))
+    }
+}
+
+priv fn is_ipv4_literal(host: str) -> bool {
+    if host.is_empty() {
+        return false
+    }
+    let dots: u64 = 0u64
+    for i in 0u64..host.len() {
+        let b: u8 = host.byte(i)
+        if b == 46u8 {
+            dots += 1u64
+        } else if b < 48u8 || b > 57u8 {
+            return false
+        }
+    }
+    dots == 3u64
+}
+
+priv fn cookie_domain_matches_host(doc_host: str, cookie_domain: str) -> bool {
+    let raw_dom: str = std.text.lower(std.text.trim(cookie_domain))
+    if raw_dom.is_empty() {
+        return false
+    }
+    let clean_dom: str = if raw_dom.starts_with(".") {
+        raw_dom[1u64..raw_dom.len()].clone()
+    } else {
+        move raw_dom
+    }
+    if clean_dom.is_empty() {
+        return false
+    }
+    if doc_host == clean_dom {
+        return true
+    }
+    if is_ipv4_literal(doc_host) || doc_host.contains(":") {
+        return false
+    }
+    doc_host.ends_with(".${clean_dom}")
+}
+
+/// Query the active browsing context's HTTP(S) document URL and host (using the
+/// active iframe's session + executionContextId when inside a frame, or top-level
+/// otherwise), returning `.None` if the document is not on an `http://` or `https://` origin.
+pub fn active_document_http_origin(
+    mut s: DirectSession,
+) -> Option<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let cur_url: str = if s.frame_stack.is_empty() {
+        eval_page_str(mut s, "window.location.href")?
+    } else {
+        let (doc_sid, doc_oid, rel): (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool) = s.current_doc_object()?
+        let url_res: Result<std.json.Value, BridgeError> = try {
+            .Ok(s.call_fn_value_on(
+                doc_sid,
+                doc_oid,
+                "function() { return (this.defaultView && this.defaultView.location) ? this.defaultView.location.href : (this.URL || ''); }",
+                Vec.new<std.json.Value>(),
+            )?)
+        } catch {
+            err => .Err(err),
+        }
+        if rel {
+            release_object_on_quiet(mut s.cdp, doc_sid, doc_oid)
+        }
+        let v: std.json.Value = url_res?
+        v.as_str() ?? ""
+    }
+    match parse_http_host_from_url(cur_url) {
+        .Some(host) => .Some((move cur_url, move host)),
+        .None => .None,
+    }
+}
+
+/// Add a browser cookie (`POST /cookie`), strictly validating that the active
+/// document is HTTP(S) and that any explicit `cookie.domain` matches the active
+/// document host (`400 invalid cookie domain`).
+pub fn handle_add_cookie(
+    mut s: DirectSession,
+    body_opt: Option<str>,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let cval: std.json.Value = match body.get_view("cookie") {
+        .Some(v) => v.to_owned(),
+        .None => fail bridge_err(400u16, "invalid argument", "missing 'cookie' object"),
+    }
+    let cookie: thirtyfour.protocol.Cookie = try {
+        thirtyfour.protocol.Cookie.from_json(cval)?
+    } catch {
+        err => fail bridge_err(400u16, "invalid argument", std.text.show(err)),
+    }
+    let (cur_url, doc_host): (str, str) = match active_document_http_origin(mut s)? {
+        .Some(pair) => move pair,
+        .None => fail bridge_err(
+            400u16,
+            "invalid cookie domain",
+            "cannot set cookies on a non-HTTP(S) document",
+        ),
+    }
+    if cookie.domain is .Some(dom) {
+        if !cookie_domain_matches_host(doc_host, dom) {
+            fail bridge_err(
+                400u16,
+                "invalid cookie domain",
+                "cookie domain '$dom' is not valid for active document host '$doc_host'",
+            )
+        }
+    }
+    let same_site: Option<thirtyfour.cdp.CookieSameSite> = match cookie.same_site {
+        .Some(.Strict) => .Some(.Strict),
+        .Some(.Lax) => .Some(.Lax),
+        .Some(.None) => .Some(.None),
+        .Some(.Default) => .None,
+        .None => .None,
+    }
+    let cmd = thirtyfour.cdp.NetworkSetCookie {
+        name: cookie.name,
+        value: cookie.value,
+        url: if cookie.domain is .None { .Some(cur_url) } else { .None },
+        domain: cookie.domain,
+        path: cookie.path,
+        secure: cookie.secure,
+        http_only: cookie.http_only,
+        same_site,
+        expires: match cookie.expiry { .Some(e) => .Some(e.to_f64()), .None => .None },
+    }
+    let ok: bool = try {
+        s.cdp.network_set_cookie(cmd)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if !ok {
+        fail bridge_err(500u16, "unable to set cookie", "Network.setCookie returned false")
+    }
+    .Null
+}
+
+/// Execute synchronous or asynchronous JS (`POST /execute/sync` & `/execute/async`)
+/// using a fresh unforgeable per-invocation sentinel, `awaitPromise: true`,
+/// per-command CDP timeout margin, and dialog-interruptible execution.
+pub fn handle_execute_script(
+    mut s: DirectSession,
+    body_opt: Option<str>,
+    is_async: bool,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let script: str = match body.get_view("script") {
+        .Some(sv) => match sv.as_str() {
+            .Some(st) => move st,
+            .None => fail bridge_err(400u16, "invalid argument", "'script' must be a string"),
+        },
+        .None => fail bridge_err(400u16, "invalid argument", "missing 'script'"),
+    }
+    let raw_args: std.json.Value = match body.get_view("args") {
+        .Some(av) => {
+            if !av.is_array() {
+                fail bridge_err(400u16, "invalid argument", "'args' must be an array")
+            }
+            av.to_owned()
+        },
+        .None => thirtyfour.protocol.val_list(Vec.new<std.json.Value>()),
+    }
+    let nonce: str = try {
+        random_hex_nonce(16u64)?
+    } catch {
+        err => fail bridge_err(500u16, "unknown error", std.text.show(err)),
+    }
+    let sentinel: str = "__tf_s_${nonce}__"
+    let ref_call_args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    let tpl_args: std.json.Value = prepare_script_arg(s, raw_args, sentinel, mut ref_call_args)?
+
+    let timeout_arg: std.json.Value = match s.timeouts.script {
+        .Some(ms) => thirtyfour.protocol.val_u64(ms),
+        .None => .Null,
+    }
+    // Enforce timeouts.script at the CDP transport level for execute/sync (so blocking
+    // loops cannot bypass the JS timer) and wait without finite expiration when script is null.
+    let cdp_timeout_opt: Option<u64> = match s.timeouts.script {
+        .Some(ms) => if is_async {
+            .Some(std.u64.saturating_add(ms, 250u64))
+        } else {
+            .Some(ms)
+        },
+        .None => .None,
+    }
+
+    let call_args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    call_args.push(call_arg_value(thirtyfour.protocol.val_str(script)))
+    call_args.push(call_arg_value(tpl_args))
+    call_args.push(call_arg_value(thirtyfour.protocol.val_str(sentinel)))
+    call_args.push(call_arg_value(timeout_arg))
+    for ra in move ref_call_args {
+        call_args.push(move ra)
+    }
+
+    let (doc_sid, doc_oid, rel): (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool) = s.current_doc_object()?
+    let fn_src: str = if is_async { js_execute_async_src() } else { js_execute_sync_src() }
+    let cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
+        function_declaration: move fn_src,
+        object_id: .Some(doc_oid.clone()),
+        arguments: .Some(move call_args),
+        return_by_value: .Some(false),
+        await_promise: .Some(true),
+    }
+    let call_res: Result<Option<std.json.Value>, BridgeError> = try {
+        let out: thirtyfour.cdp.SendOrDialog = s.cdp.send_to_session_raw_or_dialog_opt(
+            .Some(doc_sid.clone()),
+            thirtyfour.cdp.RuntimeCallFunctionOn.method(),
+            cmd.to_json(),
+            cdp_timeout_opt,
+        )?
+        match move out {
+            .Result(v) => .Ok(.Some(move v)),
+            .DialogOpened(dlg) => {
+                s.record_dialog_opening(dlg)
+                .Ok(.None)
+            },
+        }
+    } catch {
+        err => {
+            if is_cdp_timeout_err(err) {
+                let _term: bool = try {
+                    let _ = s.cdp.send_to_session_raw_with_timeout(
+                        .Some(doc_sid.clone()),
+                        "Runtime.terminateExecution",
+                        thirtyfour.protocol.obj_empty(),
+                        2_000u64,
+                    )?
+                    true
+                } catch {
+                    thirtyfour.cdp.Error { .. } => false,
+                }
+                .Err(bridge_err(500u16, "script timeout", "script timed out"))
+            } else {
+                .Err(cdp_to_bridge_err(err))
+            }
+        },
+    }
+    if rel {
+        release_object_on_quiet(mut s.cdp, doc_sid, doc_oid)
+    }
+    let raw_opt: Option<std.json.Value> = call_res?
+    let raw: std.json.Value = match move raw_opt {
+        .Some(v) => move v,
+        .None => {
+            let dlg_msg: str = match s.active_dialog {
+                .Some(d) => d.message.clone(),
+                .None => "",
+            }
+            fail bridge_err(500u16, "unexpected alert open", "unexpected alert open: {Alert text : $dlg_msg}")
+        },
+    }
+    let eval_res: thirtyfour.cdp.EvaluationResult = try {
+        thirtyfour.cdp.EvaluationResult.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if eval_res.exception_details is .Some(ed) {
+        fail js_exception_to_bridge_err(ed)
+    }
+    marshal_packed_result(mut s, doc_sid, eval_res.result, sentinel)?
+}
+
+/// Print current page to PDF (`POST /print`), converting centimeters to inches.
+pub fn handle_print_pdf(
+    mut s: DirectSession,
+    body_opt: Option<str>,
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let params: thirtyfour.protocol.PrintParameters = try {
+        thirtyfour.protocol.PrintParameters.from_json(body)?
+    } catch {
+        err => fail bridge_err(400u16, "invalid argument", std.text.show(err)),
+    }
+    let cdp_params = std.json.object()
+    cdp_params.push("landscape", thirtyfour.protocol.val_bool(params.orientation is .Landscape))
+    cdp_params.push("printBackground", thirtyfour.protocol.val_bool(params.background))
+    cdp_params.push("scale", thirtyfour.protocol.val_f64(params.scale))
+    cdp_params.push("paperWidth", thirtyfour.protocol.val_f64(params.page.width / CM_PER_INCH))
+    cdp_params.push("paperHeight", thirtyfour.protocol.val_f64(params.page.height / CM_PER_INCH))
+    cdp_params.push("marginTop", thirtyfour.protocol.val_f64(params.margin.top / CM_PER_INCH))
+    cdp_params.push("marginBottom", thirtyfour.protocol.val_f64(params.margin.bottom / CM_PER_INCH))
+    cdp_params.push("marginLeft", thirtyfour.protocol.val_f64(params.margin.left / CM_PER_INCH))
+    cdp_params.push("marginRight", thirtyfour.protocol.val_f64(params.margin.right / CM_PER_INCH))
+    cdp_params.push("preferCSSPageSize", thirtyfour.protocol.val_bool(!params.shrink_to_fit))
+    if !params.page_ranges.is_empty() {
+        let rparts: Vec<str> = Vec.new<str>()
+        for pr in params.page_ranges {
+            match pr {
+                .Integer { page } => rparts.push("$page"),
+                .Range { range } => rparts.push(range.clone()),
+            }
+        }
+        cdp_params.push("pageRanges", thirtyfour.protocol.val_str(std.text.join(rparts, ",")))
+    }
+    let raw: std.json.Value = try {
+        s.cdp.send_to_session_raw(.Some(s.active_session_id.clone()), "Page.printToPDF", cdp_params.finish())?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let pdf: thirtyfour.cdp.PdfData = try {
+        thirtyfour.cdp.PdfData.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    thirtyfour.protocol.val_str(pdf.data)
+}

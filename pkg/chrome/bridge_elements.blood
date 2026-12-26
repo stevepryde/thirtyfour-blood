@@ -1,0 +1,1323 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const IMPLICIT_POLL_STEP_MS: u64 = 50u64
+
+/// Parse an optional JSON request body as a JSON object (defaulting to `{}`).
+pub fn parse_body_obj(body_opt: Option<str>) -> std.json.Value fails { BridgeError } {
+    match body_opt {
+        .None => thirtyfour.protocol.obj_empty(),
+        .Some(raw) => {
+            let trimmed: str = std.text.trim(raw)
+            if trimmed.is_empty() {
+                return thirtyfour.protocol.obj_empty()
+            }
+            let val: std.json.Value = try {
+                std.json.Value.parse(trimmed)?
+            } catch {
+                err => fail bridge_err(400u16, "invalid argument", "invalid JSON body: ${std.text.show(err)}"),
+            }
+            if !val.is_object() {
+                fail bridge_err(400u16, "invalid argument", "request body must be a JSON object")
+            }
+            move val
+        },
+    }
+}
+
+/// Extract a W3C element (or legacy ELEMENT) ID from a JSON object.
+pub fn extract_element_id_from_obj(obj: std.json.Value) -> str fails { BridgeError } {
+    if obj.get_view(thirtyfour.protocol.MAGIC_ELEMENT_ID) is .Some(v) {
+        if v.as_str() is .Some(id) {
+            return move id
+        }
+    }
+    if obj.get_view(thirtyfour.protocol.LEGACY_ELEMENT_ID) is .Some(v) {
+        if v.as_str() is .Some(id) {
+            return move id
+        }
+    }
+    fail bridge_err(400u16, "invalid argument", "expected W3C element reference object")
+}
+
+/// Map a JS `ExceptionDetails` from `Runtime.evaluate` / `Runtime.callFunctionOn`
+/// into a typed W3C `BridgeError`.
+pub fn js_exception_to_bridge_err(ed: thirtyfour.cdp.ExceptionDetails) -> BridgeError {
+    let raw: str = match ed.exception {
+        .Some(ex) => match ex.description {
+            .Some(d) => d.clone(),
+            .None => match ex.value {
+                .Some(v) => v.as_str() ?? ed.text.clone(),
+                .None => ed.text.clone(),
+            },
+        },
+        .None => ed.text.clone(),
+    }
+    if raw.contains("__TF_STALE__") {
+        return bridge_err(404u16, "stale element reference", "stale element reference: element is not attached to the page document")
+    }
+    if raw.contains("__TF_DETACHED_SHADOW__") {
+        return bridge_err(404u16, "detached shadow root", "shadow root host is detached from the document")
+    }
+    if raw.contains("__TF_INVALID_SEL__:") {
+        return bridge_err(400u16, "invalid selector", raw)
+    }
+    if raw.contains("__TF_NO_ELEM__:") {
+        return bridge_err(404u16, "no such element", raw)
+    }
+    if raw.contains("__TF_NO_SHADOW__") {
+        return bridge_err(404u16, "no such shadow root", "element does not have an attached shadow root")
+    }
+    if raw.contains("__TF_NO_FRAME__:") {
+        return bridge_err(400u16, "no such frame", raw)
+    }
+    if raw.contains("__TF_INVALID_STATE__:") {
+        return bridge_err(400u16, "invalid element state", raw)
+    }
+    if raw.contains("__TF_NOT_INTERACTABLE__:") {
+        return bridge_err(400u16, "element not interactable", raw)
+    }
+    if raw.contains("__TF_CLICK_INTERCEPTED__:") {
+        return bridge_err(400u16, "element click intercepted", raw)
+    }
+    if raw.contains("__TF_SCRIPT_TIMEOUT__") {
+        return bridge_err(500u16, "script timeout", "script timed out")
+    }
+    if raw.contains("__TF_CIRCULAR__:") {
+        return bridge_err(500u16, "javascript error", "circular reference in script result")
+    }
+    if raw.contains("__TF_MAX_DEPTH__:") {
+        return bridge_err(500u16, "javascript error", "maximum serialization depth exceeded")
+    }
+    bridge_err(500u16, "javascript error", raw)
+}
+
+/// Register a V8 `RemoteObjectId` on a specific CDP `session_id` in `DirectSession.elements`,
+/// strictly verifying via `DOM.describeNode` that the remote object is a real DOM
+/// Element (`nodeType == 1`) or ShadowRoot (`nodeType == 11` with `shadowRootType`)
+/// before registering, and deduplicating by `(target_id, backendNodeId, is_shadow)`.
+pub fn DirectSession.register_element_on(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    oid: thirtyfour.cdp.RemoteObjectId,
+    is_shadow: bool,
+) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let cur_fid: str = s.current_frame_id()
+    let describe_cmd = thirtyfour.cdp.DomDescribeNode {
+        object_id: .Some(oid.clone()),
+        depth: .Some(0i32),
+    }
+    let desc: thirtyfour.cdp.DomDescribeNodeResult = try {
+        let raw: std.json.Value = s.cdp.send_to_session_raw(
+            .Some(cdp_sid.clone()),
+            thirtyfour.cdp.DomDescribeNode.method(),
+            describe_cmd.to_json(),
+        )?
+        thirtyfour.cdp.DomDescribeNodeResult.from_json(raw)?
+    } catch {
+        err => {
+            release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+            fail cdp_to_bridge_err(err)
+        },
+    }
+    let valid_node: bool = if is_shadow {
+        desc.node.node_type == 11u32 && (desc.node.shadow_root_type is .Some(_))
+    } else {
+        desc.node.node_type == 1u32
+    }
+    if !valid_node {
+        release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+        fail bridge_err(
+            500u16,
+            "javascript error",
+            "refusing to register non-DOM object as element/shadow root (nodeType=${desc.node.node_type})",
+        )
+    }
+    let bnid: i64 = desc.node.backend_node_id.id
+    if bnid == 0i64 {
+        release_object_on_quiet(mut s.cdp, cdp_sid, oid)
+        fail bridge_err(
+            500u16,
+            "javascript error",
+            "DOM.describeNode returned zero backendNodeId for element registration",
+        )
+    }
+
+    let tag: str = if is_shadow { "s" } else { "e" }
+    let dedup_key: str = "${s.active_target_id.id}|${cdp_sid.id}|${bnid}|${tag}"
+    if s.node_to_elem.lookup(dedup_key) is .Some(existing_id) {
+        if s.elements.lookup(existing_id) is .Some(old_rec) {
+            if old_rec.object_id != oid {
+                release_object_on_quiet(mut s.cdp, old_rec.session_id, old_rec.object_id)
+            }
+        }
+        s.elements.insert(
+            existing_id.clone(),
+            ElementRecord {
+                object_id: oid.clone(),
+                target_id: s.active_target_id.clone(),
+                session_id: cdp_sid.clone(),
+                frame_id: cur_fid,
+                backend_node_id: bnid,
+                is_shadow,
+            },
+        )
+        return move existing_id
+    }
+
+    let seq: u64 = s.next_elem_seq
+    s.next_elem_seq += 1u64
+    let id: str = if is_shadow {
+        "shadow-${seq}"
+    } else {
+        "elem-${seq}"
+    }
+    s.elements.insert(
+        id.clone(),
+        ElementRecord {
+            object_id: oid.clone(),
+            target_id: s.active_target_id.clone(),
+            session_id: cdp_sid.clone(),
+            frame_id: cur_fid,
+            backend_node_id: bnid,
+            is_shadow,
+        },
+    )
+    s.node_to_elem.insert(move dedup_key, id.clone())
+    id
+}
+
+/// Register a V8 `RemoteObjectId` in the current frame's CDP session.
+pub fn DirectSession.register_element(
+    mut s: DirectSession,
+    oid: thirtyfour.cdp.RemoteObjectId,
+    is_shadow: bool,
+) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+    let cdp_sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
+    s.register_element_on(cdp_sid, oid, is_shadow)?
+}
+
+/// Look up an ordinary `ElementRecord` by ID, verifying target identity, active frame
+/// isolation, and that the record is NOT a shadow root.
+pub fn DirectSession.lookup_element(
+    s: DirectSession,
+    elem_id: str,
+) -> ElementRecord fails { BridgeError } {
+    match s.elements.lookup(elem_id) {
+        .Some(rec) => {
+            if rec.is_shadow {
+                fail bridge_err(404u16, "stale element reference", "reference '$elem_id' is a shadow root, not an element")
+            }
+            if rec.target_id != s.active_target_id {
+                fail bridge_err(404u16, "stale element reference", "element belongs to another window/tab")
+            }
+            if rec.frame_id != s.current_frame_id() || rec.session_id != s.current_frame_cdp_session() {
+                fail bridge_err(404u16, "stale element reference", "element belongs to another frame or detached session")
+            }
+            move rec
+        },
+        .None => fail bridge_err(404u16, "stale element reference", "unknown element reference '$elem_id'"),
+    }
+}
+
+/// Look up a `ShadowRoot` record by ID without remote connectedness check (used when
+/// preparing script arguments where JS validates connectedness).
+pub fn DirectSession.lookup_shadow_record(
+    s: DirectSession,
+    shadow_id: str,
+) -> ElementRecord fails { BridgeError } {
+    match s.elements.lookup(shadow_id) {
+        .Some(rec) => {
+            if !rec.is_shadow {
+                fail bridge_err(404u16, "no such shadow root", "reference '$shadow_id' is not a shadow root")
+            }
+            if rec.target_id != s.active_target_id
+                || rec.frame_id != s.current_frame_id()
+                || rec.session_id != s.current_frame_cdp_session() {
+                fail bridge_err(404u16, "detached shadow root", "shadow root belongs to another window, frame, or detached session")
+            }
+            move rec
+        },
+        .None => fail bridge_err(404u16, "no such shadow root", "unknown shadow root reference '$shadow_id'"),
+    }
+}
+
+/// Look up a `ShadowRoot` record AND verify its host element is still connected,
+/// rejecting non-shadow IDs with `404 no such shadow root` and detached hosts with
+/// `404 detached shadow root`.
+pub fn DirectSession.lookup_shadow_root(
+    mut s: DirectSession,
+    shadow_id: str,
+) -> ElementRecord
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let rec: ElementRecord = s.lookup_shadow_record(shadow_id)?
+    let conn_res: Result<std.json.Value, BridgeError> = try {
+        .Ok(s.call_fn_value_on(
+            rec.session_id,
+            rec.object_id,
+            JS_CHECK_SHADOW_CONNECTED,
+            Vec.new<std.json.Value>(),
+        )?)
+    } catch {
+        err => .Err(err),
+    }
+    match move conn_res {
+        .Ok(v) => {
+            if v.as_bool() != .Some(true) {
+                fail bridge_err(404u16, "detached shadow root", "shadow root host is detached from the document")
+            }
+            move rec
+        },
+        .Err(be) => {
+            if be.code == "stale element reference" {
+                fail bridge_err(404u16, "detached shadow root", "shadow root context is no longer valid")
+            }
+            fail be
+        },
+    }
+}
+
+/// Format a W3C element or shadow-root reference JSON object.
+pub fn elem_ref_json(id: str, is_shadow: bool) -> std.json.Value {
+    let b = std.json.object()
+    if is_shadow {
+        b.push(thirtyfour.protocol.MAGIC_SHADOW_ROOT_ID, thirtyfour.protocol.val_str(id))
+    } else {
+        b.push(thirtyfour.protocol.MAGIC_ELEMENT_ID, thirtyfour.protocol.val_str(id))
+    }
+    b.finish()
+}
+
+/// Release a V8 `RemoteObjectId` on a specific CDP session best-effort.
+pub fn release_object_on_quiet(
+    mut cdp: thirtyfour.cdp.Session,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    oid: thirtyfour.cdp.RemoteObjectId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let cmd = thirtyfour.cdp.RuntimeReleaseObject { object_id: oid.clone() }
+    let _released: bool = try {
+        let _ = cdp.send_to_session_raw_with_timeout(
+            .Some(cdp_sid.clone()),
+            thirtyfour.cdp.RuntimeReleaseObject.method(),
+            cmd.to_json(),
+            500u64,
+        )?
+        true
+    } catch {
+        thirtyfour.cdp.Error { .. } => false,
+    }
+}
+
+/// Release a V8 `RemoteObjectId` best-effort on the active session.
+pub fn release_object_quiet(
+    mut cdp: thirtyfour.cdp.Session,
+    oid: thirtyfour.cdp.RemoteObjectId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let _released: bool = try {
+        cdp.runtime_release_object(oid)?
+        true
+    } catch {
+        thirtyfour.cdp.Error { .. } => false,
+    }
+}
+
+priv fn frame_tree_contains_id(node: view std.json.Value, target_fid: str) -> bool {
+    if node.get_view("frame") is .Some(fv) {
+        if fv.get_view("id") is .Some(iv) {
+            if iv.as_str() == .Some(target_fid.clone()) {
+                return true
+            }
+        }
+    }
+    if node.get_view("childFrames") is .Some(cf) {
+        if cf.is_array() {
+            for i in 0u64..cf.len() {
+                if cf.at_view(i) is .Some(child) {
+                    if frame_tree_contains_id(child, target_fid) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Obtain `(cdp_session_id, document_object_id, should_release)` for the active
+/// frame (top-level document, same-process iframe via `executionContextId`, or
+/// cross-origin OOPIF via its attached iframe CDP session).
+pub fn DirectSession.current_doc_object(
+    mut s: DirectSession,
+) -> (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let depth: u64 = s.frame_stack.len()
+    if depth == 0u64 {
+        let sid: thirtyfour.cdp.SessionId = s.active_session_id.clone()
+        let cmd = thirtyfour.cdp.RuntimeEvaluate {
+            expression: "document",
+            return_by_value: .Some(false),
+        }
+        let raw: std.json.Value = try {
+            s.cdp.send_to_session_raw(.Some(sid.clone()), thirtyfour.cdp.RuntimeEvaluate.method(), cmd.to_json())?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        let eval_res: thirtyfour.cdp.EvaluationResult = try {
+            thirtyfour.cdp.EvaluationResult.from_json(raw)?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        if eval_res.exception_details is .Some(ed) {
+            fail js_exception_to_bridge_err(ed)
+        }
+        return match eval_res.result.object_id {
+            .Some(oid) => (move sid, move oid, true),
+            .None => fail bridge_err(500u16, "unknown error", "document has no RemoteObjectId"),
+        }
+    }
+
+    let entry: FrameEntry = s.frame_stack[depth - 1u64].clone()
+    let sid: thirtyfour.cdp.SessionId = entry.session_id.clone()
+    let fkey: str = "${sid.id}|${entry.frame_id}"
+    s.drain_internal_events()
+    let ctx_opt: Option<thirtyfour.cdp.ExecutionContextId> = s.frame_contexts.lookup(fkey)
+    if ctx_opt is .None {
+        // Verify whether frame still exists in its owning session's Page.getFrameTree before waiting.
+        let ft_res: Result<std.json.Value, thirtyfour.cdp.Error> = try {
+            let raw_ft: std.json.Value = s.cdp.send_to_session_raw(
+                .Some(sid.clone()),
+                thirtyfour.cdp.PageGetFrameTree.method(),
+                thirtyfour.protocol.obj_empty(),
+            )?
+            .Ok(thirtyfour.cdp.GetFrameTreeResult.from_json(raw_ft)?.frame_tree)
+        } catch {
+            err => .Err(err),
+        }
+        match move ft_res {
+            .Ok(ft) => {
+                if !frame_tree_contains_id(ft, entry.frame_id) {
+                    fail bridge_err(400u16, "no such frame", "frame '${entry.frame_id}' no longer exists")
+                }
+            },
+            .Err(err) => {
+                if err.code == -32001i32 || err.message.contains("Session with given id not found") {
+                    fail bridge_err(400u16, "no such frame", "frame '${entry.frame_id}' session is detached")
+                }
+            },
+        }
+        let wait_dl: u64 = std.u64.saturating_add(std.sys.Clock.now(), 500_000_000u64)
+        while ctx_opt is .None && std.sys.Clock.now() < wait_dl {
+            let _polled: u64 = try {
+                s.cdp.poll_events_once(25u64)?
+            } catch {
+                thirtyfour.cdp.Error { .. } => 0u64,
+            }
+            s.drain_internal_events()
+            ctx_opt = s.frame_contexts.lookup(fkey)
+        }
+    }
+    let ctx_id: thirtyfour.cdp.ExecutionContextId = match ctx_opt {
+        .Some(cid) => cid,
+        .None => fail bridge_err(400u16, "no such frame", "execution context for frame '${entry.frame_id}' is unavailable"),
+    }
+    let cmd = thirtyfour.cdp.RuntimeEvaluate {
+        expression: "document",
+        context_id: .Some(ctx_id),
+        return_by_value: .Some(false),
+    }
+    let raw: std.json.Value = try {
+        s.cdp.send_to_session_raw(.Some(sid.clone()), thirtyfour.cdp.RuntimeEvaluate.method(), cmd.to_json())?
+    } catch {
+        err => {
+            if err.code == -32001i32
+                || err.message.contains("Cannot find context")
+                || err.message.contains("Session with given id not found") {
+                let _ = s.frame_contexts.remove(fkey)
+                fail bridge_err(400u16, "no such frame", "frame '${entry.frame_id}' execution context was destroyed")
+            }
+            fail cdp_to_bridge_err(err)
+        },
+    }
+    let eval_res: thirtyfour.cdp.EvaluationResult = try {
+        thirtyfour.cdp.EvaluationResult.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if eval_res.exception_details is .Some(ed) {
+        fail js_exception_to_bridge_err(ed)
+    }
+    match eval_res.result.object_id {
+        .Some(oid) => (move sid, move oid, true),
+        .None => fail bridge_err(400u16, "no such frame", "iframe document has no RemoteObjectId"),
+    }
+}
+
+/// Build a CDP `Runtime.CallArgument` carrying a JSON value (`{"value": ...}`).
+pub fn call_arg_value(val: std.json.Value) -> std.json.Value {
+    let b = std.json.object()
+    b.push("value", val)
+    b.finish()
+}
+
+/// Build a CDP `Runtime.CallArgument` carrying an `objectId`.
+pub fn call_arg_object(oid: thirtyfour.cdp.RemoteObjectId) -> std.json.Value {
+    let b = std.json.object()
+    b.push("objectId", oid.to_json())
+    b.finish()
+}
+
+/// Call a JS function on `object_id` routed to `cdp_sid` using dialog-interruptible
+/// transport. Returns `.None` if a synchronous JavaScript dialog opens.
+pub fn DirectSession.call_fn_value_or_dialog_on(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    oid: thirtyfour.cdp.RemoteObjectId,
+    fn_decl: str,
+    args: Vec<std.json.Value>,
+    timeout_ms: u64,
+) -> Option<std.json.Value>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
+        function_declaration: fn_decl.clone(),
+        object_id: .Some(oid.clone()),
+        arguments: if args.is_empty() { .None } else { .Some(args.clone()) },
+        return_by_value: .Some(true),
+        await_promise: .Some(true),
+    }
+    let raw: std.json.Value = match s.send_or_dialog(
+        cdp_sid,
+        thirtyfour.cdp.RuntimeCallFunctionOn.method(),
+        cmd.to_json(),
+        timeout_ms,
+    )? {
+        .Some(v) => move v,
+        .None => return .None,
+    }
+    let res: thirtyfour.cdp.EvaluationResult = try {
+        thirtyfour.cdp.EvaluationResult.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if res.exception_details is .Some(ed) {
+        fail js_exception_to_bridge_err(ed)
+    }
+    .Some(match res.result.value {
+        .Some(v) => move v,
+        .None => .Null,
+    })
+}
+
+/// Call a JS function on `object_id` routed to `cdp_sid` returning a JSON value.
+pub fn DirectSession.call_fn_value_on(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    oid: thirtyfour.cdp.RemoteObjectId,
+    fn_decl: str,
+    args: Vec<std.json.Value>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
+        function_declaration: fn_decl.clone(),
+        object_id: .Some(oid.clone()),
+        arguments: if args.is_empty() { .None } else { .Some(args.clone()) },
+        return_by_value: .Some(true),
+        await_promise: .Some(true),
+    }
+    let raw: std.json.Value = try {
+        s.cdp.send_to_session_raw(.Some(cdp_sid.clone()), thirtyfour.cdp.RuntimeCallFunctionOn.method(), cmd.to_json())?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let res: thirtyfour.cdp.EvaluationResult = try {
+        thirtyfour.cdp.EvaluationResult.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if res.exception_details is .Some(ed) {
+        fail js_exception_to_bridge_err(ed)
+    }
+    match res.result.value {
+        .Some(v) => move v,
+        .None => .Null,
+    }
+}
+
+/// Call a JS function on `object_id` in the active frame session returning a JSON value.
+pub fn DirectSession.call_fn_value(
+    mut s: DirectSession,
+    oid: thirtyfour.cdp.RemoteObjectId,
+    fn_decl: str,
+    args: Vec<std.json.Value>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
+    s.call_fn_value_on(sid, oid, fn_decl, args)?
+}
+
+/// Call a JS function on `object_id` routed to `cdp_sid` returning a `RemoteObject`.
+pub fn DirectSession.call_fn_remote_on(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    oid: thirtyfour.cdp.RemoteObjectId,
+    fn_decl: str,
+    args: Vec<std.json.Value>,
+    await_promise: bool,
+) -> thirtyfour.cdp.RemoteObject
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
+        function_declaration: fn_decl.clone(),
+        object_id: .Some(oid.clone()),
+        arguments: if args.is_empty() { .None } else { .Some(args.clone()) },
+        return_by_value: .Some(false),
+        await_promise: .Some(await_promise),
+    }
+    let raw: std.json.Value = try {
+        s.cdp.send_to_session_raw(.Some(cdp_sid.clone()), thirtyfour.cdp.RuntimeCallFunctionOn.method(), cmd.to_json())?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let res: thirtyfour.cdp.EvaluationResult = try {
+        thirtyfour.cdp.EvaluationResult.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    if res.exception_details is .Some(ed) {
+        fail js_exception_to_bridge_err(ed)
+    }
+    res.result
+}
+
+/// Call a JS function on `object_id` in the active frame session returning a `RemoteObject`.
+pub fn DirectSession.call_fn_remote(
+    mut s: DirectSession,
+    oid: thirtyfour.cdp.RemoteObjectId,
+    fn_decl: str,
+    args: Vec<std.json.Value>,
+    await_promise: bool,
+) -> thirtyfour.cdp.RemoteObject
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
+    s.call_fn_remote_on(sid, oid, fn_decl, args, await_promise)?
+}
+
+priv fn find_one_once(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    root_oid: thirtyfour.cdp.RemoteObjectId,
+    is_shadow: bool,
+    using: str,
+    value: str,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(call_arg_value(thirtyfour.protocol.val_str(using)))
+    args.push(call_arg_value(thirtyfour.protocol.val_str(value)))
+    args.push(call_arg_value(thirtyfour.protocol.val_bool(is_shadow)))
+    let obj: thirtyfour.cdp.RemoteObject = s.call_fn_remote_on(
+        cdp_sid,
+        root_oid,
+        JS_FIND_ELEMENT,
+        args,
+        false,
+    )?
+    match obj.object_id {
+        .Some(oid) => {
+            let eid: str = s.register_element_on(cdp_sid, oid, false)?
+            elem_ref_json(eid, false)
+        },
+        .None => fail bridge_err(404u16, "no such element", "element not found: $using = $value"),
+    }
+}
+
+priv fn find_all_once(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    root_oid: thirtyfour.cdp.RemoteObjectId,
+    is_shadow: bool,
+    using: str,
+    value: str,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(call_arg_value(thirtyfour.protocol.val_str(using)))
+    args.push(call_arg_value(thirtyfour.protocol.val_str(value)))
+    args.push(call_arg_value(thirtyfour.protocol.val_bool(is_shadow)))
+    let arr_obj: thirtyfour.cdp.RemoteObject = s.call_fn_remote_on(
+        cdp_sid,
+        root_oid,
+        JS_FIND_ELEMENTS,
+        args,
+        false,
+    )?
+    let arr_oid: thirtyfour.cdp.RemoteObjectId = match arr_obj.object_id {
+        .Some(oid) => move oid,
+        .None => return thirtyfour.protocol.val_list(Vec.new<std.json.Value>()),
+    }
+    let len_res: Result<u64, BridgeError> = try {
+        let len_v: std.json.Value = s.call_fn_value_on(
+            cdp_sid,
+            arr_oid,
+            "function() { return this.length || 0; }",
+            Vec.new<std.json.Value>(),
+        )?
+        .Ok(len_v.as_u64() ?? 0u64)
+    } catch {
+        err => .Err(err),
+    }
+    let len: u64 = match move len_res {
+        .Ok(n) => n,
+        .Err(err) => {
+            release_object_on_quiet(mut s.cdp, cdp_sid, arr_oid)
+            fail err
+        },
+    }
+    let refs: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(len)
+    for i in 0u64..len {
+        let iargs: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        iargs.push(call_arg_value(thirtyfour.protocol.val_u64(i)))
+        let item_res: Result<thirtyfour.cdp.RemoteObject, BridgeError> = try {
+            .Ok(s.call_fn_remote_on(cdp_sid, arr_oid, "function(idx) { return this[idx]; }", iargs, false)?)
+        } catch {
+            err => .Err(err),
+        }
+        match move item_res {
+            .Ok(item) => {
+                if item.object_id is .Some(item_oid) {
+                    let reg_res: Result<str, BridgeError> = try {
+                        .Ok(s.register_element_on(cdp_sid, item_oid, false)?)
+                    } catch {
+                        err => .Err(err),
+                    }
+                    match move reg_res {
+                        .Ok(eid) => refs.push(elem_ref_json(eid, false)),
+                        .Err(err) => {
+                            release_object_on_quiet(mut s.cdp, cdp_sid, arr_oid)
+                            fail err
+                        },
+                    }
+                }
+            },
+            .Err(err) => {
+                release_object_on_quiet(mut s.cdp, cdp_sid, arr_oid)
+                fail err
+            },
+        }
+    }
+    release_object_on_quiet(mut s.cdp, cdp_sid, arr_oid)
+    thirtyfour.protocol.val_list(move refs)
+}
+
+/// Find a single element scoped to `root_oid` (honoring `timeouts.implicit` wait).
+pub fn DirectSession.find_one_from(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    root_oid: thirtyfour.cdp.RemoteObjectId,
+    is_shadow: bool,
+    using: str,
+    value: str,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let implicit_ms: u64 = s.timeouts.implicit ?? 0u64
+    if implicit_ms == 0u64 {
+        return find_one_once(mut s, cdp_sid, root_oid, is_shadow, using, value)?
+    }
+    let deadline_ns: u64 = std.u64.saturating_add(
+        std.sys.Clock.now(),
+        std.u64.saturating_mul(implicit_ms, 1_000_000u64),
+    )
+    loop {
+        s.drain_internal_events()
+        if s.active_dialog is .Some(dlg) {
+            fail bridge_err(500u16, "unexpected alert open", "unexpected alert open: {Alert text : ${dlg.message}}")
+        }
+        let attempt: Result<std.json.Value, BridgeError> = try {
+            .Ok(find_one_once(mut s, cdp_sid, root_oid, is_shadow, using, value)?)
+        } catch {
+            err => .Err(err),
+        }
+        match move attempt {
+            .Ok(val) => return move val,
+            .Err(be) => {
+                if be.code != "no such element" {
+                    fail be
+                }
+                let now: u64 = std.sys.Clock.now()
+                if now >= deadline_ns {
+                    fail be
+                }
+                let rem_ns: u64 = deadline_ns - now
+                let step_ns: u64 = std.num.min<u64>(IMPLICIT_POLL_STEP_MS * 1_000_000u64, rem_ns)
+                std.sys.Clock.sleep(std.time.nanos(step_ns))
+            },
+        }
+    }
+}
+
+/// Find all matching elements scoped to `root_oid` (honoring `timeouts.implicit` wait).
+pub fn DirectSession.find_all_from(
+    mut s: DirectSession,
+    cdp_sid: thirtyfour.cdp.SessionId,
+    root_oid: thirtyfour.cdp.RemoteObjectId,
+    is_shadow: bool,
+    using: str,
+    value: str,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let implicit_ms: u64 = s.timeouts.implicit ?? 0u64
+    if implicit_ms == 0u64 {
+        return find_all_once(mut s, cdp_sid, root_oid, is_shadow, using, value)?
+    }
+    let deadline_ns: u64 = std.u64.saturating_add(
+        std.sys.Clock.now(),
+        std.u64.saturating_mul(implicit_ms, 1_000_000u64),
+    )
+    loop {
+        s.drain_internal_events()
+        if s.active_dialog is .Some(dlg) {
+            fail bridge_err(500u16, "unexpected alert open", "unexpected alert open: {Alert text : ${dlg.message}}")
+        }
+        let val: std.json.Value = find_all_once(mut s, cdp_sid, root_oid, is_shadow, using, value)?
+        if val.is_array() && val.len() > 0u64 {
+            return move val
+        }
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline_ns {
+            return move val
+        }
+        let rem_ns: u64 = deadline_ns - now
+        let step_ns: u64 = std.num.min<u64>(IMPLICIT_POLL_STEP_MS * 1_000_000u64, rem_ns)
+        std.sys.Clock.sleep(std.time.nanos(step_ns))
+    }
+}
+
+/// Extract `(using, value)` selector pair from a W3C find request body.
+pub fn parse_locator_body(body_opt: Option<str>) -> (str, str) fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let using: str = match body.get_view("using") {
+        .Some(v) => match v.as_str() {
+            .Some(st) => move st,
+            .None => fail bridge_err(400u16, "invalid argument", "'using' must be a string"),
+        },
+        .None => fail bridge_err(400u16, "invalid argument", "missing 'using' locator strategy"),
+    }
+    let value: str = match body.get_view("value") {
+        .Some(v) => match v.as_str() {
+            .Some(st) => move st,
+            .None => fail bridge_err(400u16, "invalid argument", "'value' must be a string"),
+        },
+        .None => fail bridge_err(400u16, "invalid argument", "missing 'value' locator query"),
+    }
+    (move using, move value)
+}
+
+/// Compute cumulative top-level viewport offset `(ox, oy)` of the currently active
+/// iframe by walking `frame_stack` via CDP `DOM.getFrameOwner` on each parent session.
+/// Works identically for same-origin and cross-origin OOPIF iframes.
+/// Compute cumulative viewport `(offset_x, offset_y)` across `s.frame_stack`
+/// using CDP `DOM.getFrameOwner` on each parent session (works for both same-origin
+/// and cross-origin OOPIF iframes). When `scroll_ancestors` is `true`, scrolls each
+/// ancestor `<iframe>` into view in its parent document before measuring its offset.
+pub fn DirectSession.cumulative_frame_viewport_offset(
+    mut s: DirectSession,
+    scroll_ancestors: bool,
+) -> (f64, f64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let total_x: f64 = 0.0f64
+    let total_y: f64 = 0.0f64
+    for i in 0u64..s.frame_stack.len() {
+        let child_fid: str = s.frame_stack[i].frame_id.clone()
+        let parent_sid: thirtyfour.cdp.SessionId = if i == 0u64 {
+            s.active_session_id.clone()
+        } else {
+            s.frame_stack[i - 1u64].session_id.clone()
+        }
+        let owner_params = std.json.object()
+        owner_params.push("frameId", thirtyfour.protocol.val_str(child_fid))
+        let owner_raw: std.json.Value = try {
+            s.cdp.send_to_session_raw(
+                .Some(parent_sid.clone()),
+                "DOM.getFrameOwner",
+                owner_params.finish(),
+            )?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        let bnid: i64 = match owner_raw.get_view("backendNodeId") {
+            .Some(v) => v.as_i64() ?? 0i64,
+            .None => 0i64,
+        }
+        if bnid == 0i64 {
+            fail bridge_err(
+                400u16,
+                "no such frame",
+                "DOM.getFrameOwner returned no owner node for iframe '$child_fid'",
+            )
+        }
+        // Resolve the <iframe> owner node in parent_sid and read its viewport content-box origin.
+        let resolve_cmd = thirtyfour.cdp.DomResolveNode {
+            backend_node_id: .Some(thirtyfour.cdp.BackendNodeId.new(bnid)),
+        }
+        let resolved_oid: Option<thirtyfour.cdp.RemoteObjectId> = try {
+            let r_raw: std.json.Value = s.cdp.send_to_session_raw(
+                .Some(parent_sid.clone()),
+                thirtyfour.cdp.DomResolveNode.method(),
+                resolve_cmd.to_json(),
+            )?
+            thirtyfour.cdp.DomResolveNodeResult.from_json(r_raw)?.object.object_id
+        } catch {
+            thirtyfour.cdp.Error { .. } => .None,
+        }
+        if resolved_oid is .Some(iframe_oid) {
+            if scroll_ancestors {
+                let settle_cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
+                    function_declaration: JS_SCROLL_IFRAME_AND_SETTLE,
+                    object_id: .Some(iframe_oid.clone()),
+                    arguments: .None,
+                    return_by_value: .Some(true),
+                    await_promise: .Some(true),
+                    user_gesture: .None,
+                }
+                let _settled: bool = try {
+                    let _ = s.cdp.send_to_session_raw_with_timeout(
+                        .Some(parent_sid.clone()),
+                        thirtyfour.cdp.RuntimeCallFunctionOn.method(),
+                        settle_cmd.to_json(),
+                        2_000u64,
+                    )?
+                    true
+                } catch {
+                    thirtyfour.cdp.Error { .. } => false,
+                }
+            }
+            let off_res: Result<std.json.Value, BridgeError> = try {
+                .Ok(s.call_fn_value_on(
+                    parent_sid,
+                    iframe_oid,
+                    JS_IFRAME_CONTENT_OFFSET,
+                    Vec.new<std.json.Value>(),
+                )?)
+            } catch {
+                err => .Err(err),
+            }
+            release_object_on_quiet(mut s.cdp, parent_sid, iframe_oid)
+            if off_res is .Ok(off_v) {
+                let fx_opt: Option<f64> = match off_v.get_view("x") { .Some(v) => v.as_f64(), .None => .None }
+                let fy_opt: Option<f64> = match off_v.get_view("y") { .Some(v) => v.as_f64(), .None => .None }
+                if fx_opt is .Some(fx) {
+                    if fy_opt is .Some(fy) {
+                        total_x += fx
+                        total_y += fy
+                        continue
+                    }
+                }
+            }
+        }
+        // Fallback: DOM.getBoxModel content quad origin.
+        let box_cmd = thirtyfour.cdp.DomGetBoxModel {
+            backend_node_id: .Some(thirtyfour.cdp.BackendNodeId.new(bnid)),
+        }
+        let box_res: Result<std.json.Value, thirtyfour.cdp.Error> = try {
+            let b_raw: std.json.Value = s.cdp.send_to_session_raw(
+                .Some(parent_sid.clone()),
+                thirtyfour.cdp.DomGetBoxModel.method(),
+                box_cmd.to_json(),
+            )?
+            .Ok(thirtyfour.cdp.DomGetBoxModelResult.from_json(b_raw)?.model)
+        } catch {
+            err => .Err(err),
+        }
+        let resolved_box: bool = false
+        if box_res is .Ok(model) {
+            if model.get_view("content") is .Some(cv) {
+                if cv.is_array() && cv.len() >= 2u64 {
+                    let cx0_opt: Option<f64> = match cv.at_view(0u64) { .Some(v) => v.as_f64(), .None => .None }
+                    let cy0_opt: Option<f64> = match cv.at_view(1u64) { .Some(v) => v.as_f64(), .None => .None }
+                    if cx0_opt is .Some(cx0) {
+                        if cy0_opt is .Some(cy0) {
+                            total_x += cx0
+                            total_y += cy0
+                            resolved_box = true
+                        }
+                    }
+                }
+            }
+        }
+        if !resolved_box {
+            fail bridge_err(
+                500u16,
+                "unknown error",
+                "failed to resolve viewport offset for ancestor iframe '$child_fid'",
+            )
+        }
+    }
+    (total_x, total_y)
+}
+
+/// Compute top-level viewport `(cx, cy)` and frame-local `(lx, ly)` center click
+/// coordinates of `elem_id`, verifying non-zero clickable area and adding cumulative
+/// CDP iframe viewport offsets (works for both same-origin and cross-origin OOPIFs).
+pub fn DirectSession.element_click_coords(
+    mut s: DirectSession,
+    elem_id: str,
+) -> (f64, f64, f64, f64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let rec: ElementRecord = s.lookup_element(elem_id)?
+    let _ = s.call_fn_value_on(rec.session_id, rec.object_id, JS_SCROLL_INTO_VIEW, Vec.new<std.json.Value>())?
+    let _scrolled: bool = try {
+        let cmd = thirtyfour.cdp.DomScrollIntoViewIfNeeded {
+            object_id: .Some(rec.object_id.clone()),
+        }
+        let _ = s.cdp.send_to_session_raw(
+            .Some(rec.session_id.clone()),
+            thirtyfour.cdp.DomScrollIntoViewIfNeeded.method(),
+            cmd.to_json(),
+        )?
+        true
+    } catch {
+        thirtyfour.cdp.Error { .. } => false,
+    }
+    let rect_v: std.json.Value = s.call_fn_value_on(
+        rec.session_id,
+        rec.object_id,
+        JS_GET_VIEWPORT_RECT,
+        Vec.new<std.json.Value>(),
+    )?
+    let lx: f64 = match rect_v.get_view("x") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    let ly: f64 = match rect_v.get_view("y") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    let w: f64 = match rect_v.get_view("width") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    let h: f64 = match rect_v.get_view("height") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    if w <= 0.0f64 || h <= 0.0f64 {
+        fail bridge_err(400u16, "element not interactable", "element has zero clickable size")
+    }
+    let (ox, oy): (f64, f64) = s.cumulative_frame_viewport_offset(true)?
+    let local_cx: f64 = lx + w / 2.0f64
+    let local_cy: f64 = ly + h / 2.0f64
+    let cx: f64 = local_cx + ox
+    let cy: f64 = local_cy + oy
+
+    // Prefer content quads when available for top-level same-session elements.
+    if rec.frame_id.is_empty() {
+        let quads_res: Result<Vec<Vec<f64>>, thirtyfour.cdp.Error> = try {
+            .Ok(s.cdp.dom_get_content_quads(thirtyfour.cdp.DomGetContentQuads {
+                object_id: .Some(rec.object_id.clone()),
+            })?)
+        } catch {
+            err => .Err(err),
+        }
+        if quads_res is .Ok(quads) {
+            if !quads.is_empty() && quads[0u64].len() == 8u64 {
+                let q = quads[0u64]
+                let qcx: f64 = (q[0u64] + q[2u64] + q[4u64] + q[6u64]) / 4.0f64
+                let qcy: f64 = (q[1u64] + q[3u64] + q[5u64] + q[7u64]) / 4.0f64
+                let qdx: f64 = q[2u64] - q[0u64]
+                let qdy: f64 = q[5u64] - q[1u64]
+                if qdx != 0.0f64 || qdy != 0.0f64 {
+                    cx = qcx
+                    cy = qcy
+                }
+            }
+        }
+    }
+    (cx, cy, local_cx, local_cy)
+}
+
+/// Compute top-level viewport center click coordinates `(cx, cy)` of `elem_id`.
+pub fn DirectSession.element_click_point(
+    mut s: DirectSession,
+    elem_id: str,
+) -> (f64, f64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let (cx, cy, _, _): (f64, f64, f64, f64) = s.element_click_coords(elem_id)?
+    (cx, cy)
+}
+
+/// Click an element (`POST /element/{id}/click`), checking visibility, non-zero
+/// area, hit-testing (`element click intercepted`), and using dialog-interruptible
+/// mouse/option dispatch so synchronous `onclick`/`onchange` alerts never deadlock.
+pub fn handle_element_click(
+    mut s: DirectSession,
+    elem_id: str,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let rec: ElementRecord = s.lookup_element(elem_id)?
+    let kind_v: std.json.Value = s.call_fn_value_on(
+        rec.session_id,
+        rec.object_id,
+        JS_CHECK_CLICK_KIND,
+        Vec.new<std.json.Value>(),
+    )?
+    if kind_v.as_str() == .Some("not_interactable") {
+        fail bridge_err(400u16, "element not interactable", "element is not visible or has zero size")
+    }
+    if kind_v.as_str() == .Some("option") {
+        if s.call_fn_value_or_dialog_on(
+            rec.session_id,
+            rec.object_id,
+            JS_CLICK_OPTION,
+            Vec.new<std.json.Value>(),
+            15_000u64,
+        )? is .None {
+            return .Null
+        }
+        s.poll_dialog_events(20u64)
+        return .Null
+    }
+    let (cx, cy, lx, ly): (f64, f64, f64, f64) = s.element_click_coords(elem_id)?
+    let hit_args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    hit_args.push(call_arg_value(thirtyfour.protocol.val_f64(lx)))
+    hit_args.push(call_arg_value(thirtyfour.protocol.val_f64(ly)))
+    let _ = s.call_fn_value_on(rec.session_id, rec.object_id, JS_HIT_TEST_CLICK, hit_args)?
+
+    let mv = thirtyfour.cdp.InputDispatchMouseEvent {
+        kind: .MouseMoved,
+        x: cx,
+        y: cy,
+    }
+    if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchMouseEvent.method(), mv.to_json(), 15_000u64)? is .None {
+        return .Null
+    }
+    let down = thirtyfour.cdp.InputDispatchMouseEvent {
+        kind: .MousePressed,
+        x: cx,
+        y: cy,
+        button: .Some(.Left),
+        buttons: .Some(1u32),
+        click_count: .Some(1u32),
+    }
+    if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchMouseEvent.method(), down.to_json(), 15_000u64)? is .None {
+        return .Null
+    }
+    let up = thirtyfour.cdp.InputDispatchMouseEvent {
+        kind: .MouseReleased,
+        x: cx,
+        y: cy,
+        button: .Some(.Left),
+        buttons: .Some(0u32),
+        click_count: .Some(1u32),
+    }
+    if s.send_or_dialog(s.active_session_id, thirtyfour.cdp.InputDispatchMouseEvent.method(), up.to_json(), 15_000u64)? is .None {
+        return .Null
+    }
+    s.poll_dialog_events(30u64)
+    .Null
+}
+
+/// Send keys (or upload files on `<input type="file">`) to an element (`POST /element/{id}/value`).
+pub fn handle_element_send_keys(
+    mut s: DirectSession,
+    elem_id: str,
+    body_opt: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let body: std.json.Value = parse_body_obj(body_opt)?
+    let text: str = match body.get_view("text") {
+        .Some(tv) => match tv.as_str() {
+            .Some(st) => move st,
+            .None => fail bridge_err(400u16, "invalid argument", "'text' must be a string"),
+        },
+        .None => match body.get_view("value") {
+            .Some(vv) => {
+                if !vv.is_array() {
+                    fail bridge_err(400u16, "invalid argument", "missing 'text' or string array 'value'")
+                }
+                let b = std.text.Builder.new()
+                for i in 0u64..vv.len() {
+                    if vv.at_view(i) is .Some(iv) {
+                        if iv.as_str() is .Some(cs) {
+                            b.push_str(cs)
+                        }
+                    }
+                }
+                b.finish()
+            },
+            .None => fail bridge_err(400u16, "invalid argument", "missing 'text' in send keys body"),
+        },
+    }
+    let rec: ElementRecord = s.lookup_element(elem_id)?
+    let file_info: std.json.Value = s.call_fn_value_on(
+        rec.session_id,
+        rec.object_id,
+        JS_FILE_INPUT_INFO,
+        Vec.new<std.json.Value>(),
+    )?
+    let is_file: bool = match file_info.get_view("isFile") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    if is_file {
+        if text.is_empty() {
+            fail bridge_err(400u16, "invalid argument", "file path must not be empty")
+        }
+        let has_multiple: bool = match file_info.get_view("multiple") {
+            .Some(v) => v.as_bool() ?? false,
+            .None => false,
+        }
+        let parts: Vec<str> = std.text.split(text, "\n")
+        let files: Vec<str> = Vec.new<str>()
+        for part in parts {
+            let trimmed: str = std.text.trim(part)
+            if trimmed.is_empty() {
+                fail bridge_err(400u16, "invalid argument", "empty file path in file input list")
+            }
+            let st: std.sys.Stat = try {
+                std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(trimmed))?
+            } catch {
+                err => fail bridge_err(
+                    400u16,
+                    "invalid argument",
+                    "file not found or inaccessible '$trimmed': ${std.text.show(err)}",
+                ),
+            }
+            if !(st.kind is .File) {
+                fail bridge_err(400u16, "invalid argument", "upload path '$trimmed' is not a regular file")
+            }
+            files.push(move trimmed)
+        }
+        if files.len() > 1u64 && !has_multiple {
+            fail bridge_err(
+                400u16,
+                "invalid argument",
+                "multiple files provided for <input type=\"file\"> without 'multiple' attribute",
+            )
+        }
+        let cmd = thirtyfour.cdp.DomSetFileInputFiles {
+            files: move files,
+            object_id: .Some(rec.object_id.clone()),
+        }
+        if s.send_or_dialog(
+            rec.session_id,
+            thirtyfour.cdp.DomSetFileInputFiles.method(),
+            cmd.to_json(),
+            15_000u64,
+        )? is .None {
+            return .Null
+        }
+        s.poll_dialog_events(20u64)
+        return .Null
+    }
+    // Strictly validate focus & interactability before dispatching any keystrokes,
+    // using dialog-interruptible transport so synchronous `onfocus` alerts never stall.
+    let focus_ok: std.json.Value = match s.call_fn_value_or_dialog_on(
+        rec.session_id,
+        rec.object_id,
+        JS_FOCUS_FOR_SEND_KEYS,
+        Vec.new<std.json.Value>(),
+        15_000u64,
+    )? {
+        .Some(v) => move v,
+        .None => return .Null,
+    }
+    if focus_ok.as_bool() != .Some(true) {
+        fail bridge_err(400u16, "element not interactable", "element could not be focused for send_keys")
+    }
+    let focus_cmd = thirtyfour.cdp.DomFocus { object_id: .Some(rec.object_id.clone()) }
+    let focus_res: Result<Option<std.json.Value>, BridgeError> = try {
+        .Ok(s.send_or_dialog(
+            rec.session_id,
+            thirtyfour.cdp.DomFocus.method(),
+            focus_cmd.to_json(),
+            15_000u64,
+        )?)
+    } catch {
+        err => .Err(err),
+    }
+    if focus_res is .Ok(.None) {
+        return .Null
+    }
+    send_typing_text_on(mut s, text)?
+    s.poll_dialog_events(20u64)
+    .Null
+}
+
+/// Take an element screenshot (`GET /element/{id}/screenshot`) using page-absolute
+/// clip coordinates accounting for top-level scroll offset and cumulative CDP
+/// ancestor iframe viewport offsets (for both same-origin and cross-origin OOPIFs).
+pub fn handle_element_screenshot(
+    mut s: DirectSession,
+    elem_id: str,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let rec: ElementRecord = s.lookup_element(elem_id)?
+    let _ = s.call_fn_value_on(rec.session_id, rec.object_id, JS_SCROLL_INTO_VIEW, Vec.new<std.json.Value>())?
+    let rect_v: std.json.Value = s.call_fn_value_on(
+        rec.session_id,
+        rec.object_id,
+        JS_GET_VIEWPORT_RECT,
+        Vec.new<std.json.Value>(),
+    )?
+    let lx: f64 = match rect_v.get_view("x") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    let ly: f64 = match rect_v.get_view("y") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    let w: f64 = match rect_v.get_view("width") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    let h: f64 = match rect_v.get_view("height") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+    if w <= 0.0f64 || h <= 0.0f64 {
+        fail bridge_err(500u16, "unable to capture screen", "element has zero width or height")
+    }
+    let (ox, oy): (f64, f64) = s.cumulative_frame_viewport_offset(true)?
+    let scroll_cmd = thirtyfour.cdp.RuntimeEvaluate {
+        expression: "({ x: window.scrollX || 0, y: window.scrollY || 0 })",
+        return_by_value: .Some(true),
+    }
+    let (top_sx, top_sy): (f64, f64) = try {
+        let sraw: std.json.Value = s.cdp.send_to_session_raw(
+            .Some(s.active_session_id.clone()),
+            thirtyfour.cdp.RuntimeEvaluate.method(),
+            scroll_cmd.to_json(),
+        )?
+        let sev: thirtyfour.cdp.EvaluationResult = thirtyfour.cdp.EvaluationResult.from_json(sraw)?
+        match sev.result.value {
+            .Some(sv) => {
+                let sx: f64 = match sv.get_view("x") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+                let sy: f64 = match sv.get_view("y") { .Some(v) => v.as_f64() ?? 0.0f64, .None => 0.0f64 }
+                (sx, sy)
+            },
+            .None => (0.0f64, 0.0f64),
+        }
+    } catch {
+        thirtyfour.cdp.Error { .. } => (0.0f64, 0.0f64),
+    }
+    let x: f64 = lx + ox + top_sx
+    let y: f64 = ly + oy + top_sy
+    let clip = thirtyfour.cdp.ViewportClip {
+        x: if x < 0.0f64 { 0.0f64 } else { x },
+        y: if y < 0.0f64 { 0.0f64 } else { y },
+        width: w,
+        height: h,
+        scale: 1.0f64,
+    }
+    let shot_cmd = thirtyfour.cdp.PageCaptureScreenshot {
+        format: .Some(.Png),
+        clip: .Some(clip),
+    }
+    let raw: std.json.Value = try {
+        s.cdp.send_to_session_raw(
+            .Some(s.active_session_id.clone()),
+            thirtyfour.cdp.PageCaptureScreenshot.method(),
+            shot_cmd.to_json(),
+        )?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    let shot: thirtyfour.cdp.ScreenshotData = try {
+        thirtyfour.cdp.ScreenshotData.from_json(raw)?
+    } catch {
+        err => fail cdp_to_bridge_err(err),
+    }
+    thirtyfour.protocol.val_str(shot.data)
+}

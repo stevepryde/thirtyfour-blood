@@ -199,6 +199,7 @@ pub struct InputDispatchMouseEvent {
     pub y: f64,
     pub modifiers: Option<u32> = .None,
     pub button: Option<MouseButton> = .None,
+    pub buttons: Option<u32> = .None,
     pub click_count: Option<u32> = .None,
     pub delta_x: Option<f64> = .None,
     pub delta_y: Option<f64> = .None,
@@ -218,6 +219,9 @@ pub fn InputDispatchMouseEvent.to_json(c: InputDispatchMouseEvent) -> std.json.V
     }
     if c.button is .Some(btn) {
         b.push("button", btn.to_json())
+    }
+    if c.buttons is .Some(btns) {
+        b.push("buttons", thirtyfour.protocol.val_u64(btns.to_u64()))
     }
     if c.click_count is .Some(cc) {
         b.push("clickCount", thirtyfour.protocol.val_u64(cc.to_u64()))

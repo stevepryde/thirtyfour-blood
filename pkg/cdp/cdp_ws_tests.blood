@@ -7,6 +7,7 @@ priv struct MockWsServerState {
     pub eval_seen_session: bool,
     pub network_enable_calls: u64,
     pub detach_seen_root: bool,
+    pub saw_pong: bool = false,
     pub server_err: str,
 }
 
@@ -123,6 +124,12 @@ priv fn cdp_mock_ws_server_inner(
                         )
                         let _: Option<()> = try sock.write_all(out.view_of(), dl)
                         return ""
+                    }
+                    if frame.opcode == http.WS_OPCODE_PONG {
+                        std.sync.Shared.with_mutex<MockWsServerState, ()>(state, |mut st: MockWsServerState| {
+                            st.saw_pong = true
+                        })
+                        continue
                     }
                     if frame.opcode != http.WS_OPCODE_TEXT {
                         continue
@@ -241,6 +248,32 @@ priv fn cdp_mock_ws_server_inner(
                     } else if method == "Page.crashTarget" {
                         let reply: str = "{\"id\":${id},\"sessionId\":\"SID-PAGE-1\",\"error\":{\"code\":-32000,\"message\":\"Target closed.\"}}"
                         ws_server_send_text(mut sock, reply, dl)?
+                    } else if method == "Test.emitBurstAndPing" {
+                        let reply: str = "{\"id\":${id},\"sessionId\":\"SID-PAGE-1\",\"result\":{}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                        let ping_bytes: Vec<u8> = std.bytes.of_str("p1")
+                        let ping_frame: std.bytes.Bytes = http.ws_encode_frame(
+                            true,
+                            http.WS_OPCODE_PING,
+                            ping_bytes.view_of(),
+                            .None,
+                        )
+                        sock.write_all(ping_frame.view_of(), dl)?
+                        ws_server_send_text(
+                            mut sock,
+                            r#"{"method":"Runtime.executionContextsCleared","sessionId":"SID-PAGE-1","params":{}}"#,
+                            dl,
+                        )?
+                        ws_server_send_text(
+                            mut sock,
+                            r#"{"method":"Network.requestWillBeSent","sessionId":"SID-PAGE-1","params":{"requestId":"keep-1"}}"#,
+                            dl,
+                        )?
+                        ws_server_send_text(
+                            mut sock,
+                            r#"{"method":"Runtime.executionContextCreated","sessionId":"SID-PAGE-1","params":{"context":{"id":7}}}"#,
+                            dl,
+                        )?
                     } else if method == "Target.detachFromTarget" {
                         if has_sid { return "Target.detachFromTarget must omit top-level sessionId" }
                         let p_sid: str = match msg.get_view("params") {
@@ -539,5 +572,80 @@ test "Session.connect_ws aborts cleanly when no page target exists and bounds FI
         }
         assert ce2 == ""
         assert se2 == ""
+    }
+}
+
+test "Session.poll_events_once(0) drains burst frames, replies to Ping, and pop_matching_events_fifo preserves arrival order" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16),
+            std.sys.ListenOptions { backlog: 4i32 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let dl: u64 = http.read_deadline(std.sys.Clock.now(), 5_000u64)
+
+        let st = std.sync.Shared.new_mutex<MockWsServerState>(MockWsServerState {
+            get_targets_seen_root: false,
+            attach_seen_root_flatten: false,
+            eval_seen_session: false,
+            network_enable_calls: 0u64,
+            detach_seen_root: false,
+            server_err: "",
+        })
+        defer std.sync.Shared.release_mutex<MockWsServerState>(move st)
+
+        let (ce, se): (str, str) = scope {
+            let srv: std.tasks.Task<str, std.tasks.NoError> = fork {
+                let s_srv = std.sync.Shared.share<std.sync.Mutex<MockWsServerState>>(st)
+                defer std.sync.Shared.release_mutex<MockWsServerState>(move s_srv)
+                cdp_mock_ws_server(listener, dl, 0u32, s_srv)
+            }
+            let c_err: str = try {
+                let cfg = SessionConfig.default()
+                let sess: Session = Session.connect_ws_until(
+                    "ws://127.0.0.1:${port}/devtools/browser/test",
+                    cfg,
+                    dl,
+                )?
+                defer sess.close()
+                let _ = sess.send_raw("Test.emitBurstAndPing", thirtyfour.protocol.obj_empty())?
+                let got: u64 = 0u64
+                for _ in 0u64..20u64 {
+                    got += sess.poll_events_once(0u64)?
+                    if got >= 3u64 {
+                        break
+                    }
+                }
+                assert got == 3u64
+                let extracted: Vec<RawEvent> = sess.pop_matching_events_fifo(
+                    ["Runtime.executionContextCreated", "Runtime.executionContextsCleared"],
+                    .Some(SessionId.new("SID-PAGE-1")),
+                )
+                assert extracted.len() == 2u64
+                // Arrival order preserved: Cleared arrived BEFORE Created even though Created was listed first!
+                assert extracted[0u64].method == "Runtime.executionContextsCleared"
+                assert extracted[1u64].method == "Runtime.executionContextCreated"
+                // Unrelated Network event remains intact in the queue
+                assert sess.buffered_event_count() == 1u64
+                let kept: Option<RawEvent> = sess.next_event(100u64)?
+                assert kept is .Some(kev) && kev.method == "Network.requestWillBeSent"
+                ""
+            } catch {
+                err => std.text.show(err),
+            }
+            let s_err: str = match std.tasks.Task.join<str, std.tasks.NoError>(move srv) {
+                .Ok(msg) => msg,
+                .Err { .. } => "server task failed",
+            }
+            (c_err, s_err)
+        }
+        assert ce == ""
+        assert se == ""
+        let saw_pong: bool = std.sync.Shared.with_mutex<MockWsServerState, bool>(
+            st,
+            |mut s: MockWsServerState| -> bool { s.saw_pong },
+        )
+        assert saw_pong
     }
 }

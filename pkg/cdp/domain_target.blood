@@ -173,6 +173,7 @@ pub struct TargetCreateTarget {
     pub height: Option<u32> = .None,
     pub browser_context_id: Option<BrowserContextId> = .None,
     pub background: Option<bool> = .None,
+    pub new_window: Option<bool> = .None,
 }
 
 pub fn TargetCreateTarget.method() -> str {
@@ -193,6 +194,9 @@ pub fn TargetCreateTarget.to_json(c: TargetCreateTarget) -> std.json.Value {
     }
     if c.background is .Some(bg) {
         b.push("background", thirtyfour.protocol.val_bool(bg))
+    }
+    if c.new_window is .Some(nw) {
+        b.push("newWindow", thirtyfour.protocol.val_bool(nw))
     }
     b.finish()
 }

@@ -1,0 +1,1127 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const TEST_INDEX_HTML: str = r#"<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Thirtyfour Direct Test</title></head>
+<body style="min-height: 2200px;">
+  <h1 id="heading" data-testid="hero" style="color: rgb(255, 0, 0);">Welcome Direct</h1>
+  <div id="sized-box" style="width: 120px; height: 60px; background: rgb(0, 128, 255);">Box</div>
+  <div id="ref-green-box" style="width: 100px; height: 32px; background: rgb(0, 200, 0);"></div>
+  <div id="scope-box">
+    <span class="scoped-item">Scoped One</span>
+    <span class="scoped-item">Scoped Two</span>
+  </div>
+  <a id="nav-link" href="/page2">Go To Page Two</a>
+  <a id="partial-link" href="/page2">Click Partial Target Here</a>
+  <input id="text-in" type="text" value="initial">
+  <input id="disabled-in" type="text" disabled value="nope">
+  <fieldset id="dis-fs" disabled>
+    <legend><input id="legend-in" type="text" value="in-legend"></legend>
+    <input id="fs-in" type="text" value="in-disabled-fs">
+  </fieldset>
+  <input id="cb" type="checkbox">
+  <select id="sel">
+    <option id="opt-a" value="a">Alpha</option>
+    <option id="opt-b" value="b">Beta</option>
+    <optgroup disabled label="DisabledGroup">
+      <option id="opt-dis" value="d">DisabledOpt</option>
+    </optgroup>
+  </select>
+  <input id="file-in" type="file">
+  <div id="hidden-div" style="display: none;">Hidden Text</div>
+  <button id="btn" onclick="window.__clicks = (window.__clicks || 0) + 1; document.getElementById('clicks').textContent = String(window.__clicks);">Click Me</button>
+  <span id="clicks">0</span>
+  <div style="position: relative; width: 120px; height: 40px;">
+    <button id="covered-btn" style="position: absolute; inset: 0; width: 120px; height: 40px;">Covered</button>
+    <div id="overlay" style="position: absolute; inset: 0; z-index: 10; background: rgba(0,0,0,0.2);">Overlay</div>
+  </div>
+  <div id="drag-area" style="width: 240px; height: 60px; background: #eee;">Drag Area</div>
+  <div id="ephemeral">Will Vanish</div>
+  <button id="sync-alert-btn" onclick="alert('sync-alert')">Sync Alert</button>
+  <button id="alert-btn" onclick="setTimeout(() => alert('hello alert'), 0)">Open Alert</button>
+  <button id="confirm-btn" onclick="setTimeout(() => { document.getElementById('dialog-result').textContent = 'confirm:' + String(confirm('sure?')); }, 0)">Open Confirm</button>
+  <button id="prompt-btn" onclick="setTimeout(() => { document.getElementById('dialog-result').textContent = 'prompt:' + String(prompt('name?', 'def')); }, 0)">Open Prompt</button>
+  <div id="dialog-result">none</div>
+  <div id="shadow-host"></div>
+  <div id="removable-shadow-host"></div>
+  <iframe id="subframe" src="/iframe" width="240" height="80"></iframe>
+  <script>
+    const host = document.getElementById('shadow-host');
+    const sr = host.attachShadow({ mode: 'open' });
+    sr.innerHTML = '<span class="in-shadow">Shadow Hello</span>';
+
+    const rhost = document.getElementById('removable-shadow-host');
+    const rsr = rhost.attachShadow({ mode: 'open' });
+    rsr.innerHTML = '<span class="rem-shadow">Removable Shadow</span>';
+
+    window.__dragButtons = [];
+    document.getElementById('drag-area').addEventListener('mousemove', function(e) {
+      window.__dragButtons.push(e.buttons);
+    });
+    window.__releaseOrder = [];
+    window.addEventListener('mouseup', function() { window.__releaseOrder.push('mouseup'); });
+    window.addEventListener('keyup', function(e) { window.__releaseOrder.push('keyup:' + e.key); });
+  </script>
+</body>
+</html>"#
+
+priv const TEST_PAGE2_HTML: str = r#"<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Page Two</title></head>
+<body><p id="p2">Second Page Content</p></body>
+</html>"#
+
+priv const TEST_IFRAME_HTML: str = r#"<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Sub Frame</title></head>
+<body style="background: rgb(255, 255, 255);">
+  <p id="frame-text">Inside Iframe</p>
+  <button id="frame-btn" style="width: 100px; height: 32px; background: rgb(0, 200, 0); border: 0; padding: 0; color: transparent;" onclick="window.__fc = (window.__fc || 0) + 1; document.getElementById('frame-clicks').textContent = String(window.__fc);">.</button>
+  <span id="frame-clicks">0</span>
+</body>
+</html>"#
+
+priv layer ChromeLiveTestApp(): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/index", 1u32)?
+        b.add(http.Method.Get, "/page2", 2u32)?
+        b.add(http.Method.Get, "/iframe", 3u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let rid: u32 = req.route_id()
+        if rid == 1u32 {
+            http.Response.text(200u16, TEST_INDEX_HTML.clone()).with_content_type("text/html; charset=utf-8")
+        } else if rid == 2u32 {
+            http.Response.text(200u16, TEST_PAGE2_HTML.clone()).with_content_type("text/html; charset=utf-8")
+        } else {
+            http.Response.text(200u16, TEST_IFRAME_HTML.clone()).with_content_type("text/html; charset=utf-8")
+        }
+    }
+}
+
+priv fn dispatch_ok(
+    mut sess: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    path: str,
+    body: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let (status, resp_body): (u16, str) = sess.dispatch(method, path, body)
+    if status != 200u16 {
+        fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "expected 200 from ${method} ${path}, got ${status}: ${resp_body}",
+        }
+    }
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(resp_body)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "invalid JSON response from dispatch: ${std.text.show(err)}: $resp_body",
+        },
+    }
+    match parsed.get_view("value") {
+        .Some(v) => v.to_owned(),
+        .None => fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "missing value field in response: $resp_body",
+        },
+    }
+}
+
+priv fn dispatch_expect_err(
+    mut sess: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    path: str,
+    body: Option<str>,
+    expected_status: u16,
+    expected_code: str,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let (status, resp_body): (u16, str) = sess.dispatch(method, path, body)
+    if status != expected_status {
+        fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "expected status ${expected_status} from ${method} ${path}, got ${status}: ${resp_body}",
+        }
+    }
+    let parsed: std.json.Value = try {
+        std.json.Value.parse(resp_body)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "invalid error JSON: ${std.text.show(err)}: $resp_body",
+        },
+    }
+    let err_code: str = match parsed.get_view("value") {
+        .Some(v) => match v.get_view("error") {
+            .Some(ev) => ev.as_str() ?? "",
+            .None => "",
+        },
+        .None => "",
+    }
+    if err_code != expected_code {
+        fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "expected error code '${expected_code}', got '${err_code}': ${resp_body}",
+        }
+    }
+}
+
+priv fn elem_id_of(v: std.json.Value) -> str {
+    match v.get_view(thirtyfour.protocol.MAGIC_ELEMENT_ID) {
+        .Some(iv) => iv.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn shadow_id_of(v: std.json.Value) -> str {
+    match v.get_view(thirtyfour.protocol.MAGIC_SHADOW_ROOT_ID) {
+        .Some(iv) => iv.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn css_body(sel: str) -> Option<str> {
+    let b = std.json.object()
+    b.push("using", thirtyfour.protocol.val_str("css selector"))
+    b.push("value", thirtyfour.protocol.val_str(sel))
+    .Some(b.finish().encode())
+}
+
+priv fn read_be_u32(bytes: Vec<u8>, off: u64) -> u32 {
+    (bytes[off].to_u32() << 24u32)
+        | (bytes[off + 1u64].to_u32() << 16u32)
+        | (bytes[off + 2u64].to_u32() << 8u32)
+        | bytes[off + 3u64].to_u32()
+}
+
+priv fn with_live_chrome_server(
+    phase: u32,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks }
+  fails { std.sys.IoError, thirtyfour.protocol.WebDriverError } {
+    let tmp = std.r#test.TempDir.with_prefix("tf-chrome-upload")?
+    defer tmp.close_quiet()
+    let upload_path: str = std.path.join(tmp.path(), "upload-sample.txt")
+    std.sys.Fs.write_atomic(upload_path, std.bytes.of_str("direct chrome upload").view_of())?
+    let upload_path2: str = std.path.join(tmp.path(), "upload-sample-2.txt")
+    std.sys.Fs.write_atomic(upload_path2, std.bytes.of_str("second upload").view_of())?
+
+    let ready_ch = std.sync.Channel.new<(u16, http.ServerHandle)>(1u64)
+    defer std.sync.Channel.close_drain<(u16, http.ServerHandle)>(
+        move ready_ch,
+        |move item: (u16, http.ServerHandle)| {
+            let (_, h) = move item
+            h.release()
+        },
+    )
+
+    let cli_err: Option<str> = scope {
+        let t_srv = fork {
+            let bound_res: Result<(http.BoundServer, http.ServerHandle), std.sys.IoError> = try {
+                .Ok(http.BoundServer.bind(http.ServerConfig { drain_ms: 200u64 })?)
+            } catch {
+                err => .Err(err),
+            }
+            match move bound_res {
+                .Err(err) => {
+                    std.sync.Channel.close<(u16, http.ServerHandle)>(ready_ch)
+                    Option<str>.Some(std.text.show(err))
+                },
+                .Ok(pair) => {
+                    let (srv, handle): (http.BoundServer, http.ServerHandle) = move pair
+                    let port: u16 = srv.port()
+                    let send_res = std.sync.Channel.send<(u16, http.ServerHandle)>(ready_ch, move (port, move handle))
+                    match move send_res {
+                        .Err(send_err) => {
+                            match move send_err {
+                                .Full { item } | .Closed { item } => {
+                                    let (_, h_back) = move item
+                                    h_back.release()
+                                },
+                            }
+                            srv.close()
+                            Option<str>.Some("failed sending server handle")
+                        },
+                        .Ok(()) => {
+                            provide {
+                                ChromeLiveTestApp,
+                                http.Exchange.FromApp,
+                                http.Ticker.None,
+                                http.SseHub.None,
+                                http.WorkerLane.None,
+                                http.PipeLane.None,
+                            } {
+                                try {
+                                    srv.run()?
+                                    Option<str>.None
+                                } catch {
+                                    std.sys.IoError { kind, path } => Option<str>.Some(std.text.show(std.sys.IoError { kind, path })),
+                                    rc => Option<str>.Some(std.text.show(rc)),
+                                }
+                            }
+                        },
+                    }
+                },
+            }
+        }
+        let recv_res: Result<(u16, http.ServerHandle), std.sync.ChannelClosed> = try {
+            .Ok(std.sync.Channel.recv<(u16, http.ServerHandle)>(ready_ch)?)
+        } catch {
+            err => .Err(err),
+        }
+        let run_err: Option<str> = match move recv_res {
+            .Ok(pair) => {
+                let (port, handle): (u16, http.ServerHandle) = move pair
+                let base_url: str = "http://127.0.0.1:${port}"
+                let alt_base_url: str = "http://localhost:${port}"
+                let log_sink = thirtyfour.manager.DriverLogSink.new()
+                let opts = LaunchOptions {
+                    browser: .Chrome,
+                    headless: true,
+                    startup_timeout_ms: 15_000u64,
+                    shutdown_timeout_ms: 10_000u64,
+                    log_sink: .Some(log_sink.share()),
+                }
+                let launch_res: Result<DirectSession, thirtyfour.protocol.WebDriverError> = try {
+                    .Ok(DirectSession.launch(move opts)?)
+                } catch {
+                    err => .Err(err),
+                }
+                let r: Option<str> = match move launch_res {
+                    .Err(err) => Option<str>.Some(std.text.show(err)),
+                    .Ok(sess) => {
+                        let profile_dir: str = sess.proc.profile_dir.clone()
+                        assert sess.proc.owns_profile_dir
+                        assert (try std.sys.Fs.exists(profile_dir)) == .Ok(true)
+                        let body_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                            if phase == 1u32 {
+                                run_e2e_phase_1(mut sess, base_url, upload_path, upload_path2)?
+                            } else {
+                                run_e2e_phase_2(mut sess, base_url, alt_base_url)?
+                            }
+                            .Ok(())
+                        } catch {
+                            err => .Err(err),
+                        }
+                        let close_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                            sess.close()?
+                            .Ok(())
+                        } catch {
+                            err => .Err(err),
+                        }
+                        let removed: bool = (try std.sys.Fs.exists(profile_dir)) == .Ok(false)
+                        if move body_res is .Err(err) {
+                            Option<str>.Some(std.text.show(err))
+                        } else if move close_res is .Err(err) {
+                            Option<str>.Some(std.text.show(err))
+                        } else if !removed {
+                            Option<str>.Some("owned temp profile dir still exists after close: $profile_dir")
+                        } else {
+                            Option<str>.None
+                        }
+                    },
+                }
+                log_sink.release()
+                handle.shutdown()
+                handle.release()
+                r
+            },
+            .Err(_) => Option<str>.Some("test HTTP server failed to start"),
+        }
+        let srv_err: Option<str> = std.tasks.Task.join_ok<Option<str>>(move t_srv)
+        assert srv_err is .None
+        run_err
+    }
+    if move cli_err is .Some(msg) {
+        fail thirtyfour.protocol.WebDriverError.FatalError { msg: move msg }
+    }
+}
+
+priv fn run_e2e_phase_1(
+    mut sess: DirectSession,
+    base_url: str,
+    upload_file_path: str,
+    upload_file_path_2: str,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let sid: str = sess.session_id.clone()
+    let neg_caps = sess.negotiated_capabilities()
+    assert neg_caps.get("browserName") is .Some(_)
+    assert neg_caps.get("thirtyfour:directChrome") is .Some(_)
+
+    // Route arity & session identity validation
+    dispatch_expect_err(mut sess, .Get, "/session/wrong-session-id/title", .None, 404u16, "invalid session id")?
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/element", .None, 404u16, "unknown command")?
+
+    // 1. Navigation: goto, url, title, source, back, forward, refresh
+    let index_url: str = "${base_url}/index"
+    let page2_url: str = "${base_url}/page2"
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${index_url}\"}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/url", .None)?.as_str() == .Some(index_url.clone())
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?.as_str() == .Some("Thirtyfour Direct Test")
+    let src: str = dispatch_ok(mut sess, .Get, "/session/${sid}/source", .None)?.as_str() ?? ""
+    assert src.contains("Welcome Direct")
+
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${page2_url}\"}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?.as_str() == .Some("Page Two")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/back", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?.as_str() == .Some("Thirtyfour Direct Test")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/forward", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?.as_str() == .Some("Page Two")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/refresh", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?.as_str() == .Some("Page Two")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${index_url}\"}"))?
+
+    // 2. All locator strategies + Element ID deduplication across CSS and XPath
+    let h1_ref = dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body(r#"[data-testid="hero"]"#))?
+    let h1_id: str = elem_id_of(h1_ref)
+    assert !h1_id.is_empty()
+    let xpath_ref = dispatch_ok(mut sess, .Post, "/session/${sid}/element", .Some(r#"{"using":"xpath","value":"//h1[@id='heading']"}"#))?
+    assert elem_id_of(xpath_ref) == h1_id
+    let link_ref = dispatch_ok(mut sess, .Post, "/session/${sid}/element", .Some(r#"{"using":"link text","value":"Go To Page Two"}"#))?
+    assert !elem_id_of(link_ref).is_empty()
+    let plink_ref = dispatch_ok(mut sess, .Post, "/session/${sid}/element", .Some(r#"{"using":"partial link text","value":"Partial Target"}"#))?
+    assert !elem_id_of(plink_ref).is_empty()
+    let scope_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#scope-box"))?)
+    let scoped_all = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${scope_id}/elements", css_body(".scoped-item"))?
+    assert scoped_all.is_array() && scoped_all.len() == 2u64
+    let active_ref = dispatch_ok(mut sess, .Get, "/session/${sid}/element/active", .None)?
+    assert !elem_id_of(active_ref).is_empty()
+
+    // Shadow DOM isolation: reject ordinary element ID on /shadow/..., reject xpath, detect detached shadow root
+    let shadow_host_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#shadow-host"))?)
+    let shadow_id: str = shadow_id_of(dispatch_ok(mut sess, .Get, "/session/${sid}/element/${shadow_host_id}/shadow", .None)?)
+    assert !shadow_id.is_empty()
+    let in_shadow_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/shadow/${shadow_id}/element", css_body(".in-shadow"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${in_shadow_id}/text", .None)?.as_str() == .Some("Shadow Hello")
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/shadow/${h1_id}/element",
+        css_body("span"),
+        404u16,
+        "no such shadow root",
+    )?
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/shadow/${shadow_id}/element",
+        .Some(r#"{"using":"xpath","value":".//span"}"#),
+        400u16,
+        "invalid selector",
+    )?
+    let rem_host_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#removable-shadow-host"))?)
+    let rem_shadow_id: str = shadow_id_of(dispatch_ok(mut sess, .Get, "/session/${sid}/element/${rem_host_id}/shadow", .None)?)
+    let _ = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"document.getElementById('removable-shadow-host').remove();","args":[]}"#),
+    )?
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/shadow/${rem_shadow_id}/element",
+        css_body(".rem-shadow"),
+        404u16,
+        "detached shadow root",
+    )?
+
+    // 3. Implicit wait polling + strict timeout validation
+    dispatch_expect_err(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"implicit":"fast"}"#), 400u16, "invalid argument")?
+    dispatch_expect_err(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"script":-5}"#), 400u16, "invalid argument")?
+    dispatch_expect_err(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"pageLoad":1.5}"#), 400u16, "invalid argument")?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"implicit":2000}"#))?
+    let _ = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"setTimeout(() => { const d = document.createElement('div'); d.id = 'delayed-el'; d.textContent = 'Arrived'; document.body.appendChild(d); }, 150);","args":[]}"#),
+    )?
+    let delayed_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#delayed-el"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${delayed_id}/text", .None)?.as_str() == .Some("Arrived")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"implicit":0}"#))?
+
+    // 4. Interactions: click, click interception, clear, send_keys (Shift + Key.Null + Backspace), non-interactable, file upload validation
+    let btn_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#btn"))?)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${btn_id}/click", .Some("{}"))?
+    let clicks_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#clicks"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${clicks_id}/text", .None)?.as_str() == .Some("1")
+
+    let covered_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#covered-btn"))?)
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/element/${covered_id}/click",
+        .Some("{}"),
+        400u16,
+        "element click intercepted",
+    )?
+
+    let input_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#text-in"))?)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${input_id}/clear", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${input_id}/property/value", .None)?.as_str() == .Some("")
+    // HTML attribute 'value' stays 'initial' while live property 'value' is ''
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${input_id}/attribute/value", .None)?.as_str() == .Some("initial")
+
+    // Test Shift + 'a' -> 'A', Key.Null releases Shift -> 'b', plus Unicode + Backspace
+    let typing = thirtyfour.protocol.TypingData.new()
+    typing.push_key(.Shift)
+    typing.push_str("a")
+    typing.push_key(.Null)
+    typing.push_str("b-hélloX")
+    typing.push_key(.Backspace)
+    typing.push_str("!")
+    let send_b = std.json.object()
+    send_b.push("text", thirtyfour.protocol.val_str(typing.to_str()))
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${input_id}/value", .Some(send_b.finish().encode()))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${input_id}/property/value", .None)?.as_str() == .Some("Ab-héllo!")
+
+    // Non-interactable send_keys fails and does NOT type into previously focused #text-in
+    let disabled_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#disabled-in"))?)
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/element/${disabled_id}/value",
+        .Some(r#"{"text":"oops"}"#),
+        400u16,
+        "element not interactable",
+    )?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${input_id}/property/value", .None)?.as_str() == .Some("Ab-héllo!")
+
+    let opt_b_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#opt-b"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${opt_b_id}/selected", .None)?.as_bool() == .Some(false)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${opt_b_id}/click", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${opt_b_id}/selected", .None)?.as_bool() == .Some(true)
+
+    let file_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#file-in"))?)
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/element/${file_id}/value",
+        .Some(r#"{"text":"/nonexistent/path/to/missing-file.txt"}"#),
+        400u16,
+        "invalid argument",
+    )?
+    let multi_b = std.json.object()
+    multi_b.push("text", thirtyfour.protocol.val_str("${upload_file_path}\n${upload_file_path_2}"))
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/element/${file_id}/value",
+        .Some(multi_b.finish().encode()),
+        400u16,
+        "invalid argument",
+    )?
+    let file_b = std.json.object()
+    file_b.push("text", thirtyfour.protocol.val_str(upload_file_path))
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${file_id}/value", .Some(file_b.finish().encode()))?
+    let uploaded_name = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return document.getElementById('file-in').files[0].name;","args":[]}"#),
+    )?
+    assert uploaded_name.as_str() == .Some("upload-sample.txt")
+
+    // 5. Element state (including hidden text == "", optgroup/fieldset disabled) + stale element
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${h1_id}/text", .None)?.as_str() == .Some("Welcome Direct")
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${h1_id}/name", .None)?.as_str() == .Some("h1")
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${h1_id}/attribute/data-testid", .None)?.as_str() == .Some("hero")
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${h1_id}/css/color", .None)?.as_str() == .Some("rgb(255, 0, 0)")
+    let h1_rect = dispatch_ok(mut sess, .Get, "/session/${sid}/element/${h1_id}/rect", .None)?
+    assert h1_rect.is_object() && (h1_rect.get_view("width") is .Some(_))
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${h1_id}/displayed", .None)?.as_bool() == .Some(true)
+
+    let hidden_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#hidden-div"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${hidden_id}/displayed", .None)?.as_bool() == .Some(false)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${hidden_id}/text", .None)?.as_str() == .Some("")
+
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${input_id}/enabled", .None)?.as_bool() == .Some(true)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${disabled_id}/enabled", .None)?.as_bool() == .Some(false)
+    let opt_dis_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#opt-dis"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${opt_dis_id}/enabled", .None)?.as_bool() == .Some(false)
+    let fs_in_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#fs-in"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${fs_in_id}/enabled", .None)?.as_bool() == .Some(false)
+    let legend_in_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#legend-in"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${legend_in_id}/enabled", .None)?.as_bool() == .Some(true)
+
+    let cb_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#cb"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${cb_id}/selected", .None)?.as_bool() == .Some(false)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${cb_id}/click", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${cb_id}/selected", .None)?.as_bool() == .Some(true)
+
+    let eph_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#ephemeral"))?)
+    let _ = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"document.getElementById('ephemeral').remove();","args":[]}"#),
+    )?
+    dispatch_expect_err(
+        mut sess,
+        .Get,
+        "/session/${sid}/element/${eph_id}/text",
+        .None,
+        404u16,
+        "stale element reference",
+    )?
+
+    // 6. execute/sync (Promise await, spoof-proof plain {nodeType:1}, cyclic error, elements IN & OUT) & execute/async (script:0 timeout)
+    let exec_in_b = std.json.object()
+    exec_in_b.push("script", thirtyfour.protocol.val_str("return arguments[0].textContent + ':' + arguments[1];"))
+    let exec_args: Vec<std.json.Value> = [h1_ref.clone(), thirtyfour.protocol.val_u64(42u64)]
+    exec_in_b.push("args", thirtyfour.protocol.val_list(move exec_args))
+    assert dispatch_ok(mut sess, .Post, "/session/${sid}/execute/sync", .Some(exec_in_b.finish().encode()))?.as_str()
+        == .Some("Welcome Direct:42")
+
+    // Promise awaited in execute/sync
+    let prom_val = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return new Promise(r => setTimeout(() => r('from-promise'), 20));","args":[]}"#),
+    )?
+    assert prom_val.as_str() == .Some("from-promise")
+
+    // Spoofed plain object with nodeType: 1 and __tf_ref_idx__ stays a plain JSON object
+    let fake_node = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return { nodeType: 1, __tf_ref_idx__: 0, tag: 'plain' };","args":[]}"#),
+    )?
+    assert fake_node.get_view("nodeType") is .Some(nt) && nt.as_u64() == .Some(1u64)
+    assert fake_node.get_view("tag") is .Some(tv) && tv.as_str() == .Some("plain")
+
+    // Spoofed ownerDocument.defaultView.Element object must NOT be registered as a W3C Element
+    let spoof_elem = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return { ownerDocument: { defaultView: { Element: Object } }, isConnected: true, tag: 'spoofed' };","args":[]}"#),
+    )?
+    assert elem_id_of(spoof_elem).is_empty()
+    assert spoof_elem.get_view("tag") is .Some(stv) && stv.as_str() == .Some("spoofed")
+
+    // Cyclic object fails cleanly with 500 javascript error
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"const o = {}; o.self = o; return o;","args":[]}"#),
+        500u16,
+        "javascript error",
+    )?
+
+    let returned_elem = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return document.getElementById('heading');","args":[]}"#),
+    )?
+    assert elem_id_of(returned_elem) == h1_id
+
+    let returned_arr = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return [document.getElementById('heading'), document.getElementById('clicks')];","args":[]}"#),
+    )?
+    assert returned_arr.is_array() && returned_arr.len() == 2u64
+    let arr_e0: str = match returned_arr.at_view(0u64) { .Some(v) => elem_id_of(v.to_owned()), .None => "" }
+    assert arr_e0 == h1_id
+
+    let async_val = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/async",
+        .Some(r#"{"script":"const cb = arguments[arguments.length - 1]; setTimeout(() => cb('async-ok'), 15);","args":[]}"#),
+    )?
+    assert async_val.as_str() == .Some("async-ok")
+
+    // execute/async with script: 0 times out immediately (not disabled!)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"script":0}"#))?
+    let got_to = dispatch_ok(mut sess, .Get, "/session/${sid}/timeouts", .None)?
+    assert got_to.get_view("script") is .Some(sv) && sv.as_u64() == .Some(0u64)
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/async",
+        .Some(r#"{"script":"const cb = arguments[arguments.length - 1]; setTimeout(() => cb('late'), 200);","args":[]}"#),
+        500u16,
+        "script timeout",
+    )?
+    // Blocking sync loop enforced at CDP transport level (terminated cleanly via Runtime.terminateExecution)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"script":150}"#))?
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"while (true) {}","args":[]}"#),
+        500u16,
+        "script timeout",
+    )?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/timeouts", .Some(r#"{"script":30000}"#))?
+    // Verify session recovers cleanly after Runtime.terminateExecution
+    let recovered = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return 7 * 6;","args":[]}"#),
+    )?
+    assert recovered.as_u64() == .Some(42u64)
+}
+
+priv fn run_e2e_phase_2(
+    mut sess: DirectSession,
+    base_url: str,
+    alt_base_url: str,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let sid: str = sess.session_id.clone()
+    let index_url: str = "${base_url}/index"
+    let page2_url: str = "${base_url}/page2"
+    let alt_index_url: str = "${alt_base_url}/index"
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${index_url}\"}"))?
+    let h1_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#heading"))?)
+
+    // 7. Windows & tabs (verify real Browser.getWindowForTarget windowIds for tab vs window)
+    let orig_win: str = dispatch_ok(mut sess, .Get, "/session/${sid}/window", .None)?.as_str() ?? ""
+    assert !orig_win.is_empty()
+    let new_tab_v = dispatch_ok(mut sess, .Post, "/session/${sid}/window/new", .Some(r#"{"type":"tab"}"#))?
+    let new_tab: str = match new_tab_v.get_view("handle") { .Some(hv) => hv.as_str() ?? "", .None => "" }
+    assert !new_tab.is_empty() && new_tab != orig_win
+    assert new_tab_v.get_view("type") is .Some(tv) && tv.as_str() == .Some("tab")
+
+    let new_win_v = dispatch_ok(mut sess, .Post, "/session/${sid}/window/new", .Some(r#"{"type":"window"}"#))?
+    let new_win: str = match new_win_v.get_view("handle") { .Some(hv) => hv.as_str() ?? "", .None => "" }
+    assert !new_win.is_empty() && new_win != orig_win && new_win != new_tab
+    assert new_win_v.get_view("type") is .Some(tv) && tv.as_str() == .Some("window")
+
+    let orig_win_p = std.json.object()
+    orig_win_p.push("targetId", thirtyfour.protocol.val_str(orig_win))
+    let orig_win_info = sess.cdp_send_raw("Browser.getWindowForTarget", orig_win_p.finish())?
+    let tab_win_p = std.json.object()
+    tab_win_p.push("targetId", thirtyfour.protocol.val_str(new_tab))
+    let tab_win_info = sess.cdp_send_raw("Browser.getWindowForTarget", tab_win_p.finish())?
+    let win_win_p = std.json.object()
+    win_win_p.push("targetId", thirtyfour.protocol.val_str(new_win))
+    let win_win_info = sess.cdp_send_raw("Browser.getWindowForTarget", win_win_p.finish())?
+    let orig_wid: i64 = match orig_win_info.get_view("windowId") { .Some(v) => v.as_i64() ?? -1i64, .None => -1i64 }
+    let tab_wid: i64 = match tab_win_info.get_view("windowId") { .Some(v) => v.as_i64() ?? -2i64, .None => -2i64 }
+    let new_wid: i64 = match win_win_info.get_view("windowId") { .Some(v) => v.as_i64() ?? -3i64, .None => -3i64 }
+    assert orig_wid >= 0i64 && tab_wid == orig_wid && new_wid != orig_wid
+
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/window", .Some("{\"handle\":\"${new_win}\"}"))?
+    let _ = dispatch_ok(mut sess, .Delete, "/session/${sid}/window", .None)?
+    // Subsequent command without switching returns 404 no such window
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/title", .None, 404u16, "no such window")?
+
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/window", .Some("{\"handle\":\"${new_tab}\"}"))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${page2_url}\"}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?.as_str() == .Some("Page Two")
+    let remaining = dispatch_ok(mut sess, .Delete, "/session/${sid}/window", .None)?
+    assert remaining.is_array() && remaining.len() >= 1u64
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/window", .Some("{\"handle\":\"${orig_win}\"}"))?
+    let win_rect = dispatch_ok(mut sess, .Get, "/session/${sid}/window/rect", .None)?
+    assert win_rect.is_object() && (win_rect.get_view("width") is .Some(_))
+
+    // 8. Frames: by index, parent, by element, cross-origin iframe, and removed frame detection
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame", .Some(r#"{"id":0}"#))?
+    let frame_p_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#frame-text"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${frame_p_id}/text", .None)?.as_str() == .Some("Inside Iframe")
+    // Main-frame element must be stale while focused in iframe
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/element/${h1_id}/text", .None, 404u16, "stale element reference")?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame/parent", .Some("{}"))?
+    let iframe_ref = dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#subframe"))?
+    let f_body = std.json.object()
+    f_body.push("id", iframe_ref)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame", .Some(f_body.finish().encode()))?
+    let frame_p2_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#frame-text"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${frame_p2_id}/text", .None)?.as_str() == .Some("Inside Iframe")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame", .Some(r#"{"id":null}"#))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${h1_id}/text", .None)?.as_str() == .Some("Welcome Direct")
+
+    // Cross-origin iframe (localhost inside 127.0.0.1 page): OOPIF attachment, click, exact pixel screenshot, and iframe-scoped cookies
+    let ref_green_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#ref-green-box"))?)
+    let ref_green_b64: str = dispatch_ok(mut sess, .Get, "/session/${sid}/element/${ref_green_id}/screenshot", .None)?.as_str() ?? ""
+    let ref_green_png: Vec<u8> = try {
+        std.enc.base64_decode_vec(std.bytes.of_str(ref_green_b64).view_of(), std.enc.Base64.Standard)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.DecodeError { msg: std.text.show(err) },
+    }
+    let xo_script = "const f = document.createElement('iframe'); f.id = 'xo-frame'; f.style.marginLeft = '40px'; f.style.border = '4px solid #333'; f.width = '240'; f.height = '120'; f.src = '${alt_base_url}/iframe'; return new Promise(r => { f.onload = () => r(true); document.body.appendChild(f); });"
+    let xo_b = std.json.object()
+    xo_b.push("script", thirtyfour.protocol.val_str(xo_script))
+    xo_b.push("args", thirtyfour.protocol.val_list(Vec.new<std.json.Value>()))
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/execute/sync", .Some(xo_b.finish().encode()))?
+    let xo_ref = dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#xo-frame"))?
+    let xof_b = std.json.object()
+    xof_b.push("id", xo_ref)
+    let xof_body: str = xof_b.finish().encode()
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame", .Some(xof_body.clone()))?
+    // Verify genuine cross-origin OOPIF target attachment (distinct CDP session ID)
+    let all_targets = sess.cdp_send_raw("Target.getTargets", thirtyfour.protocol.obj_empty())?
+    let saw_oopif_target: bool = false
+    if all_targets.get_view("targetInfos") is .Some(tarr) {
+        if tarr.is_array() {
+            for ti in 0u64..tarr.len() {
+                if tarr.at_view(ti) is .Some(tv) {
+                    let ttype: str = match tv.get_view("type") { .Some(v) => v.as_str() ?? "", .None => "" }
+                    let turl: str = match tv.get_view("url") { .Some(v) => v.as_str() ?? "", .None => "" }
+                    if ttype == "iframe" && turl.contains("localhost") {
+                        saw_oopif_target = true
+                    }
+                }
+            }
+        }
+    }
+    assert saw_oopif_target
+    assert sess.current_frame_cdp_session() != sess.active_session_id
+    let xo_p_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#frame-text"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${xo_p_id}/text", .None)?.as_str() == .Some("Inside Iframe")
+
+    // Click button inside cross-origin OOPIF iframe (requires CDP DOM.getFrameOwner offsets)
+    let xo_btn_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#frame-btn"))?)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${xo_btn_id}/click", .Some("{}"))?
+    let xo_clicks_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#frame-clicks"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${xo_clicks_id}/text", .None)?.as_str() == .Some("1")
+
+    // Element screenshot inside cross-origin OOPIF iframe must match reference 100x32 solid green PNG byte-for-byte
+    let xo_png_b64: str = dispatch_ok(mut sess, .Get, "/session/${sid}/element/${xo_btn_id}/screenshot", .None)?.as_str() ?? ""
+    let xo_png: Vec<u8> = try {
+        std.enc.base64_decode_vec(std.bytes.of_str(xo_png_b64).view_of(), std.enc.Base64.Standard)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.DecodeError { msg: std.text.show(err) },
+    }
+    assert xo_png.len() > 24u64 && xo_png[0u64] == 0x89u8 && xo_png[1u64] == 0x50u8 && xo_png[2u64] == 0x4Eu8 && xo_png[3u64] == 0x47u8
+    let xo_w: u32 = ((xo_png[16u64].to_u32()) << 24u32)
+        | ((xo_png[17u64].to_u32()) << 16u32)
+        | ((xo_png[18u64].to_u32()) << 8u32)
+        | (xo_png[19u64].to_u32())
+    let xo_h: u32 = ((xo_png[20u64].to_u32()) << 24u32)
+        | ((xo_png[21u64].to_u32()) << 16u32)
+        | ((xo_png[22u64].to_u32()) << 8u32)
+        | (xo_png[23u64].to_u32())
+    assert xo_w == 100u32 && xo_h == 32u32
+    assert xo_png == ref_green_png
+
+    // Leaving and re-entering OOPIF must invalidate element IDs from the detached OOPIF session
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame/parent", .Some("{}"))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame", .Some(xof_body))?
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/element/${xo_btn_id}/text", .None, 404u16, "stale element reference")?
+
+    // Cookie operations inside cross-origin iframe target iframe's origin (localhost), not top-level (127.0.0.1)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/cookie", .Some(r#"{"cookie":{"name":"xo_iframe_c","value":"from-xo"}}"#))?
+    let got_xo_c = dispatch_ok(mut sess, .Get, "/session/${sid}/cookie/xo_iframe_c", .None)?
+    assert got_xo_c.get_view("value") is .Some(v) && v.as_str() == .Some("from-xo")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/frame", .Some(r#"{"id":null}"#))?
+    // Top-level document is 127.0.0.1 -> must NOT see localhost iframe cookie!
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/cookie/xo_iframe_c", .None, 404u16, "no such cookie")?
+
+    // Non-iframe element rejected with 400 no such frame
+    let bad_f_b = std.json.object()
+    bad_f_b.push("id", elem_ref_json(h1_id, false))
+    dispatch_expect_err(mut sess, .Post, "/session/${sid}/frame", .Some(bad_f_b.finish().encode()), 400u16, "no such frame")?
+
+    // 9. Document-scoped cookies & cross-origin cookie isolation
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/cookie", .Some(r#"{"cookie":{"name":"origin_a","value":"keep_me"}}"#))?
+    dispatch_expect_err(
+        mut sess,
+        .Post,
+        "/session/${sid}/cookie",
+        .Some(r#"{"cookie":{"name":"bad","value":"x","domain":"evil.com"}}"#),
+        400u16,
+        "invalid cookie domain",
+    )?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${alt_index_url}\"}"))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/cookie", .Some(r#"{"cookie":{"name":"origin_b","value":"drop_me"}}"#))?
+    // origin_a (127.0.0.1) must NOT appear on localhost
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/cookie/origin_a", .None, 404u16, "no such cookie")?
+    // DELETE /cookie on localhost must NOT wipe 127.0.0.1 cookies
+    let _ = dispatch_ok(mut sess, .Delete, "/session/${sid}/cookie", .None)?
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/cookie/origin_b", .None, 404u16, "no such cookie")?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${index_url}\"}"))?
+    let got_a = dispatch_ok(mut sess, .Get, "/session/${sid}/cookie/origin_a", .None)?
+    assert got_a.get_view("value") is .Some(cv) && cv.as_str() == .Some("keep_me")
+    let _ = dispatch_ok(mut sess, .Delete, "/session/${sid}/cookie/origin_a", .None)?
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/cookie/origin_a", .None, 404u16, "no such cookie")?
+
+    // 10. Synchronous onclick="alert('sync-alert')" (no deadlock!) + unexpected alert open + prompt/confirm
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/alert/text", .None, 404u16, "no such alert")?
+    let sync_alert_btn_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#sync-alert-btn"))?)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${sync_alert_btn_id}/click", .Some("{}"))?
+    // Normal command while alert is open MUST fail with 500 unexpected alert open
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/title", .None, 500u16, "unexpected alert open")?
+    // Sending text to non-prompt alert MUST fail with 400 element not interactable
+    dispatch_expect_err(mut sess, .Post, "/session/${sid}/alert/text", .Some(r#"{"text":"nope"}"#), 400u16, "element not interactable")?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/alert/text", .None)?.as_str() == .Some("sync-alert")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/alert/accept", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?.as_str() == .Some("Thirtyfour Direct Test")
+
+    let confirm_btn_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#confirm-btn"))?)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${confirm_btn_id}/click", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/alert/text", .None)?.as_str() == .Some("sure?")
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/alert/dismiss", .Some("{}"))?
+    let dlg_res_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#dialog-result"))?)
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${dlg_res_id}/text", .None)?.as_str() == .Some("confirm:false")
+
+    let prompt_btn_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#prompt-btn"))?)
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/element/${prompt_btn_id}/click", .Some("{}"))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/alert/text", .Some(r#"{"text":"blood-rocks"}"#))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/alert/accept", .Some("{}"))?
+    assert dispatch_ok(mut sess, .Get, "/session/${sid}/element/${dlg_res_id}/text", .None)?.as_str() == .Some("prompt:blood-rocks")
+
+    // 11. Screenshots (verifying PNG IHDR dimensions for #sized-box 120x60) & Print PDF
+    let full_png_b64: str = dispatch_ok(mut sess, .Get, "/session/${sid}/screenshot", .None)?.as_str() ?? ""
+    let full_png: Vec<u8> = try {
+        std.enc.base64_decode_vec(std.bytes.of_str(full_png_b64).view_of(), std.enc.Base64.Standard)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.DecodeError { msg: std.text.show(err) },
+    }
+    assert full_png.len() > 24u64 && full_png[0u64] == 0x89u8 && full_png[1u64] == 0x50u8 && full_png[2u64] == 0x4Eu8 && full_png[3u64] == 0x47u8
+
+    let box_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#sized-box"))?)
+    let elem_png_b64: str = dispatch_ok(mut sess, .Get, "/session/${sid}/element/${box_id}/screenshot", .None)?.as_str() ?? ""
+    let elem_png: Vec<u8> = try {
+        std.enc.base64_decode_vec(std.bytes.of_str(elem_png_b64).view_of(), std.enc.Base64.Standard)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.DecodeError { msg: std.text.show(err) },
+    }
+    assert elem_png.len() > 24u64 && elem_png[0u64] == 0x89u8 && elem_png[1u64] == 0x50u8 && elem_png[2u64] == 0x4Eu8 && elem_png[3u64] == 0x47u8
+    let png_w: u32 = read_be_u32(elem_png, 16u64)
+    let png_h: u32 = read_be_u32(elem_png, 20u64)
+    assert png_w == 120u32 && png_h == 60u32
+
+    let pdf_b64: str = dispatch_ok(mut sess, .Post, "/session/${sid}/print", .Some("{}"))?.as_str() ?? ""
+    let pdf_bytes: Vec<u8> = try {
+        std.enc.base64_decode_vec(std.bytes.of_str(pdf_b64).view_of(), std.enc.Base64.Standard)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.DecodeError { msg: std.text.show(err) },
+    }
+    assert pdf_bytes.len() > 5u64
+        && pdf_bytes[0u64] == 0x25u8
+        && pdf_bytes[1u64] == 0x50u8
+        && pdf_bytes[2u64] == 0x44u8
+        && pdf_bytes[3u64] == 0x46u8
+        && pdf_bytes[4u64] == 0x2Du8
+
+    // 12. W3C Actions: wheel scroll (verify scrollY == 0 before scroll and > 0 after!), held-button drag, reverse release
+    let _ = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"window.scrollTo(0, 0);","args":[]}"#),
+    )?
+    let scroll_before = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return window.scrollY;","args":[]}"#),
+    )?
+    assert (scroll_before.as_f64() ?? -1.0f64) == 0.0f64
+    let wheel_payload: str = r#"{"actions":[{"type":"wheel","id":"wheel1","actions":[{"type":"scroll","x":100,"y":100,"deltaX":0,"deltaY":300,"duration":0}]}]}"#
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/actions", .Some(wheel_payload))?
+    let scroll_y = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return window.scrollY;","args":[]}"#),
+    )?
+    assert (scroll_y.as_f64() ?? 0.0f64) > 0.0f64
+
+    let drag_id: str = elem_id_of(dispatch_ok(mut sess, .Post, "/session/${sid}/element", css_body("#drag-area"))?)
+    let drag_ptr = thirtyfour.protocol.PointerActionSource.new("drag-mouse", .Mouse, .Some(0u64))
+    drag_ptr.move_to_element_center(thirtyfour.protocol.ElementId.new(drag_id))
+    drag_ptr.click_and_hold()
+    drag_ptr.move_by(20i64, 0i64)
+    drag_ptr.release()
+    let drag_acts = thirtyfour.protocol.Actions.new()
+    drag_acts.push_pointer_source(drag_ptr)
+    let drag_b = std.json.object()
+    drag_b.push("actions", drag_acts.to_json())
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/actions", .Some(drag_b.finish().encode()))?
+    let saw_held_btn = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return window.__dragButtons.indexOf(1) !== -1;","args":[]}"#),
+    )?
+    assert saw_held_btn.as_bool() == .Some(true)
+
+    // Hold key 'a' first, then pointerDown(0) second -> DELETE /actions MUST release mouseup BEFORE keyup:a!
+    let _ = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"window.__releaseOrder = [];","args":[]}"#),
+    )?
+    let hold_payload: str = r#"{"actions":[{"type":"key","id":"kb_rel","actions":[{"type":"keyDown","value":"a"},{"type":"pause","duration":0}]},{"type":"pointer","id":"ptr_rel","parameters":{"pointerType":"mouse"},"actions":[{"type":"pause","duration":0},{"type":"pointerDown","button":0}]}]}"#
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/actions", .Some(hold_payload))?
+    let _ = dispatch_ok(mut sess, .Delete, "/session/${sid}/actions", .None)?
+    let rel_order = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return window.__releaseOrder.join(',');","args":[]}"#),
+    )?
+    assert rel_order.as_str() == .Some("mouseup,keyup:a")
+
+    // 13. Direct CDP passthrough + CDP event preservation (Network.* NOT discarded by dispatch!) + /log
+    let _ = sess.cdp_send_raw("Network.enable", thirtyfour.protocol.obj_empty())?
+    let _ = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/execute/sync",
+        .Some(r#"{"script":"return fetch('/page2').then(r => r.status);","args":[]}"#),
+    )?
+    // Run another W3C command (which pumps internal events) before reading Network event!
+    let _ = dispatch_ok(mut sess, .Get, "/session/${sid}/title", .None)?
+    let net_ev = sess.next_cdp_event_for("Network.requestWillBeSent", 2_000u64)?
+    assert net_ev is .Some(_)
+
+    let st_v = dispatch_ok(mut sess, .Get, "/status", .None)?
+    assert st_v.get_view("ready") is .Some(rv) && rv.as_bool() == .Some(true)
+    let log_types = dispatch_ok(mut sess, .Get, "/session/${sid}/log/types", .None)?
+    assert log_types.is_array() && log_types.len() >= 1u64
+    let ver_v = dispatch_ok(
+        mut sess,
+        .Post,
+        "/session/${sid}/goog/cdp/execute",
+        .Some(r#"{"cmd":"Browser.getVersion","params":{}}"#),
+    )?
+    assert ver_v.get_view("product") is .Some(_)
+
+    // 14. Isolated BrowserContexts
+    let bc_a = sess.create_browser_context()?
+    let bc_b = sess.create_browser_context()?
+    let tab_a = sess.new_tab_in_context(bc_a)?
+    let tab_b = sess.new_tab_in_context(bc_b)?
+
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/window", .Some("{\"handle\":\"${tab_a.id}\"}"))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${index_url}\"}"))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/cookie", .Some(r#"{"cookie":{"name":"ctx_secret","value":"alpha"}}"#))?
+    let a_c = dispatch_ok(mut sess, .Get, "/session/${sid}/cookie/ctx_secret", .None)?
+    assert a_c.get_view("value") is .Some(v) && v.as_str() == .Some("alpha")
+
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/window", .Some("{\"handle\":\"${tab_b.id}\"}"))?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/url", .Some("{\"url\":\"${index_url}\"}"))?
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/cookie/ctx_secret", .None, 404u16, "no such cookie")?
+
+    // Disposing the active BrowserContext invalidates the active window until switching back
+    sess.dispose_browser_context(bc_b)?
+    dispatch_expect_err(mut sess, .Get, "/session/${sid}/title", .None, 404u16, "no such window")?
+    let _ = dispatch_ok(mut sess, .Post, "/session/${sid}/window", .Some("{\"handle\":\"${orig_win}\"}"))?
+    sess.dispose_browser_context(bc_a)?
+}
+
+test "DirectSession E2E 1: navigation, dedup, shadow isolation, implicit waits, hit-testing, atoms, and JS marshaling" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_live_chrome_server(1u32)?
+    }
+}
+
+test "DirectSession E2E 2: windows, cross-origin frames, scoped cookies, sync alerts, screenshot dims, actions, CDP events, and contexts" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        with_live_chrome_server(2u32)?
+    }
+}
+
+test "DirectSession fails fast with sanitized diagnostics on real crashing script and deep-merges caller Preferences" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-chrome-crash-prefs")?
+        defer tmp.close_quiet()
+
+        // 1. Real executable temp script exiting 42 with sensitive credentials in stderr
+        let crash_script_path: str = std.path.join(tmp.path(), "fake-chrome-crash.sh")
+        let script_src: str = "#!/bin/sh\necho \"intentional-crash-marker https://alice:topsecret@example.com/p?tok=xyz\" >&2\nexit 42\n"
+        let fd: std.os.Fd = std.sys.Fs.open_mode_os(
+            std.path.OsPath.from_str(crash_script_path),
+            .CreateNew,
+            493u32,
+        )?
+        let w_res: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.write_all(fd, std.bytes.of_str(script_src).view_of())?
+            .Ok(())
+        } catch {
+            err => .Err(err),
+        }
+        match move w_res {
+            .Ok(()) => std.sys.Fs.close(move fd)?,
+            .Err(err) => {
+                std.sys.Fs.close_quiet(move fd)
+                fail err
+            },
+        }
+
+        let timer: std.time.Timer = std.time.Timer.start()
+        let fail_opts = LaunchOptions {
+            browser: .Chrome,
+            binary: .Some(crash_script_path),
+            startup_timeout_ms: 10_000u64,
+        }
+        let fail_res: Result<DirectSession, thirtyfour.protocol.WebDriverError> = try {
+            .Ok(DirectSession.launch(move fail_opts)?)
+        } catch {
+            err => .Err(err),
+        }
+        let elapsed_ms: u64 = timer.elapsed_ms()
+        assert elapsed_ms < 3_000u64
+        match move fail_res {
+            .Ok(s) => {
+                let _ = try s.close()
+                assert false
+            },
+            .Err(err) => {
+                assert err is .SessionCreateError { .. }
+                let emsg: str = std.text.show(err)
+                assert emsg.contains("42")
+                assert emsg.contains("intentional-crash-marker")
+                assert !emsg.contains("topsecret")
+                assert !emsg.contains("tok=xyz")
+            },
+        }
+
+        // 2. Caller-supplied user_data_dir with pre-existing Default/Preferences preserved & deep-merged
+        let custom_dir: str = std.path.join(tmp.path(), "my-profile")
+        let default_dir: str = std.path.join(custom_dir, "Default")
+        std.sys.Fs.make_dir_all(default_dir)?
+        let prefs_path: str = std.path.join(default_dir, "Preferences")
+        std.sys.Fs.write_atomic(
+            prefs_path,
+            std.bytes.of_str(r#"{"existing_keep":"yes","download":{"prompt_for_download":false}}"#).view_of(),
+        )?
+
+        let sink = thirtyfour.manager.DriverLogSink.new()
+        defer sink.release()
+        let prefs_b = std.json.object()
+        prefs_b.push("custom_flag", thirtyfour.protocol.val_bool(true))
+        prefs_b.push("download.default_directory", thirtyfour.protocol.val_str("/tmp/tf-dl"))
+        let opts = LaunchOptions {
+            browser: .Chrome,
+            headless: true,
+            user_data_dir: .Some(custom_dir.clone()),
+            prefs: .Some(prefs_b.finish()),
+            startup_timeout_ms: 15_000u64,
+            shutdown_timeout_ms: 10_000u64,
+            log_sink: .Some(sink.share()),
+        }
+        let sess: DirectSession = DirectSession.launch(move opts)?
+        assert !sess.proc.owns_profile_dir
+        sess.proc.drain_logs()
+        sess.close()?
+
+        assert (try std.sys.Fs.exists(custom_dir)) == .Ok(true)
+        let prefs_text: str = std.sys.Fs.read_text(prefs_path)?
+        let parsed_prefs: std.json.Value = std.json.Value.parse(prefs_text)?
+        assert parsed_prefs.get_view("existing_keep") is .Some(ek) && ek.as_str() == .Some("yes")
+        assert parsed_prefs.get_view("custom_flag") is .Some(cf) && cf.as_bool() == .Some(true)
+        assert parsed_prefs.get_view("download") is .Some(dl)
+            && dl.get_view("prompt_for_download") is .Some(pf) && pf.as_bool() == .Some(false)
+            && dl.get_view("default_directory") is .Some(dd) && dd.as_str() == .Some("/tmp/tf-dl")
+        assert sink.len() > 0u64
+    }
+}

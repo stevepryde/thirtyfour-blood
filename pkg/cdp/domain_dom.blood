@@ -50,6 +50,8 @@ pub struct DomNode {
     pub attributes: Option<Vec<str>> = .None,
     pub document_url: Option<str> = .None,
     pub base_url: Option<str> = .None,
+    pub frame_id: Option<FrameId> = .None,
+    pub shadow_root_type: Option<str> = .None,
 }
 
 pub fn DomNode.from_json(v: std.json.Value) -> DomNode fails { Error } {
@@ -84,6 +86,11 @@ pub fn DomNode.from_json(v: std.json.Value) -> DomNode fails { Error } {
     let attributes: Option<Vec<str>> = cdp_opt_str_list(v, "attributes", ctx)?
     let document_url: Option<str> = cdp_opt_str(v, "documentURL", ctx)?
     let base_url: Option<str> = cdp_opt_str(v, "baseURL", ctx)?
+    let frame_id: Option<FrameId> = match cdp_opt_str(v, "frameId", ctx)? {
+        .Some(fid) => .Some(FrameId.new(fid)),
+        .None => .None,
+    }
+    let shadow_root_type: Option<str> = cdp_opt_str(v, "shadowRootType", ctx)?
     DomNode {
         node_id,
         backend_node_id,
@@ -96,6 +103,8 @@ pub fn DomNode.from_json(v: std.json.Value) -> DomNode fails { Error } {
         attributes: move attributes,
         document_url: move document_url,
         base_url: move base_url,
+        frame_id: move frame_id,
+        shadow_root_type: move shadow_root_type,
     }
 }
 

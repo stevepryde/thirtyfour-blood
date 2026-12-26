@@ -1,0 +1,769 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+/// Find a single element from `this` (Document, Element, or ShadowRoot).
+/// Throws `__TF_STALE__`, `__TF_DETACHED_SHADOW__`, `__TF_INVALID_SEL__:<msg>`, or `__TF_NO_ELEM__:<msg>`.
+pub const JS_FIND_ELEMENT: str = r#"function(using, value, isShadow) {
+  const shadow = isShadow || (typeof ShadowRoot !== 'undefined' && this instanceof ShadowRoot);
+  if (shadow) {
+    if (!this || !this.host || !this.host.isConnected) {
+      throw new Error('__TF_DETACHED_SHADOW__');
+    }
+  } else if (this && this.nodeType === 1 && !this.isConnected) {
+    throw new Error('__TF_STALE__');
+  }
+  if (using === 'css selector') {
+    let el = null;
+    try {
+      el = this.querySelector(value);
+    } catch (e) {
+      throw new Error('__TF_INVALID_SEL__:' + (e && e.message ? e.message : String(e)));
+    }
+    if (!el) throw new Error('__TF_NO_ELEM__:no element matching css selector ' + value);
+    return el;
+  }
+  if (using === 'xpath') {
+    if (shadow) {
+      throw new Error('__TF_INVALID_SEL__:xpath locator strategy is not supported inside a ShadowRoot');
+    }
+    const doc = this.nodeType === 9 ? this : this.ownerDocument;
+    if (!doc) throw new Error('__TF_STALE__');
+    let res = null;
+    try {
+      res = doc.evaluate(value, this, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+    } catch (e) {
+      throw new Error('__TF_INVALID_SEL__:' + (e && e.message ? e.message : String(e)));
+    }
+    const node = res ? res.singleNodeValue : null;
+    if (!node || node.nodeType !== 1) {
+      throw new Error('__TF_NO_ELEM__:no element matching xpath ' + value);
+    }
+    return node;
+  }
+  if (using === 'link text' || using === 'partial link text') {
+    const links = this.querySelectorAll('a');
+    const partial = using === 'partial link text';
+    for (let i = 0; i < links.length; i++) {
+      const a = links[i];
+      const txt = (typeof a.innerText === 'string' ? a.innerText : (a.textContent || '')).trim();
+      if (partial ? txt.indexOf(value) !== -1 : txt === value) {
+        return a;
+      }
+    }
+    throw new Error('__TF_NO_ELEM__:no anchor matching ' + using + ' ' + value);
+  }
+  throw new Error('__TF_INVALID_SEL__:unsupported locator strategy ' + using);
+}"#
+
+/// Find all matching elements from `this` (Document, Element, or ShadowRoot).
+pub const JS_FIND_ELEMENTS: str = r#"function(using, value, isShadow) {
+  const shadow = isShadow || (typeof ShadowRoot !== 'undefined' && this instanceof ShadowRoot);
+  if (shadow) {
+    if (!this || !this.host || !this.host.isConnected) {
+      throw new Error('__TF_DETACHED_SHADOW__');
+    }
+  } else if (this && this.nodeType === 1 && !this.isConnected) {
+    throw new Error('__TF_STALE__');
+  }
+  if (using === 'css selector') {
+    try {
+      return Array.prototype.slice.call(this.querySelectorAll(value));
+    } catch (e) {
+      throw new Error('__TF_INVALID_SEL__:' + (e && e.message ? e.message : String(e)));
+    }
+  }
+  if (using === 'xpath') {
+    if (shadow) {
+      throw new Error('__TF_INVALID_SEL__:xpath locator strategy is not supported inside a ShadowRoot');
+    }
+    const doc = this.nodeType === 9 ? this : this.ownerDocument;
+    if (!doc) throw new Error('__TF_STALE__');
+    let snap = null;
+    try {
+      snap = doc.evaluate(value, this, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    } catch (e) {
+      throw new Error('__TF_INVALID_SEL__:' + (e && e.message ? e.message : String(e)));
+    }
+    const out = [];
+    for (let i = 0; i < snap.snapshotLength; i++) {
+      const node = snap.snapshotItem(i);
+      if (node && node.nodeType === 1) out.push(node);
+    }
+    return out;
+  }
+  if (using === 'link text' || using === 'partial link text') {
+    const links = this.querySelectorAll('a');
+    const partial = using === 'partial link text';
+    const out = [];
+    for (let i = 0; i < links.length; i++) {
+      const a = links[i];
+      const txt = (typeof a.innerText === 'string' ? a.innerText : (a.textContent || '')).trim();
+      if (partial ? txt.indexOf(value) !== -1 : txt === value) {
+        out.push(a);
+      }
+    }
+    return out;
+  }
+  throw new Error('__TF_INVALID_SEL__:unsupported locator strategy ' + using);
+}"#
+
+/// Check W3C element visibility (`isDisplayed`).
+pub const JS_IS_DISPLAYED: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const tag = (this.tagName || '').toUpperCase();
+  if (tag === 'INPUT' && (this.type || '').toLowerCase() === 'hidden') return false;
+  if (tag === 'OPTION' || tag === 'OPTGROUP') {
+    const sel = this.closest('select');
+    if (!sel) return false;
+    const win = (sel.ownerDocument && sel.ownerDocument.defaultView) || window;
+    let cur = sel;
+    while (cur && cur.nodeType === 1) {
+      const st = win.getComputedStyle(cur);
+      if (!st || st.display === 'none') return false;
+      cur = cur.parentElement;
+    }
+    const st = win.getComputedStyle(sel);
+    return st.visibility !== 'hidden' && st.visibility !== 'collapse';
+  }
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  let cur = this;
+  while (cur && cur.nodeType === 1) {
+    if (cur.hidden) return false;
+    const st = win.getComputedStyle(cur);
+    if (!st || st.display === 'none') return false;
+    if (parseFloat(st.opacity) === 0) return false;
+    cur = cur.parentElement;
+  }
+  const selfStyle = win.getComputedStyle(this);
+  if (!selfStyle || selfStyle.visibility === 'hidden' || selfStyle.visibility === 'collapse') {
+    return false;
+  }
+  const rect = this.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) return true;
+  const rects = this.getClientRects();
+  for (let i = 0; i < rects.length; i++) {
+    if (rects[i].width > 0 && rects[i].height > 0) return true;
+  }
+  return false;
+}"#
+
+/// Check W3C element enabled state (`isEnabled`), honoring disabled `<optgroup>`
+/// and `<fieldset disabled>` (excluding the first `<legend>` child).
+pub const JS_IS_ENABLED: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const tag = (this.tagName || '').toUpperCase();
+  const formTags = ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTGROUP', 'OPTION', 'FIELDSET'];
+  if (formTags.indexOf(tag) === -1) return true;
+  if (this.disabled) return false;
+  let parent = this.parentElement;
+  while (parent) {
+    const ptag = (parent.tagName || '').toUpperCase();
+    if (ptag === 'OPTGROUP' && parent.disabled) {
+      return false;
+    }
+    if (ptag === 'FIELDSET' && parent.disabled) {
+      let firstLegend = null;
+      for (let i = 0; i < parent.children.length; i++) {
+        if ((parent.children[i].tagName || '').toUpperCase() === 'LEGEND') {
+          firstLegend = parent.children[i];
+          break;
+        }
+      }
+      if (!firstLegend || !firstLegend.contains(this)) return false;
+    }
+    parent = parent.parentElement;
+  }
+  return true;
+}"#
+
+/// Check W3C element selected state (`isSelected`).
+pub const JS_IS_SELECTED: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const tag = (this.tagName || '').toUpperCase();
+  if (tag === 'OPTION') return Boolean(this.selected);
+  if (tag === 'INPUT') {
+    const t = (this.type || '').toLowerCase();
+    if (t === 'checkbox' || t === 'radio') return Boolean(this.checked);
+  }
+  return false;
+}"#
+
+/// W3C `Get Element Attribute`: returns the actual HTML attribute value with
+/// W3C boolean attribute normalization (`"true"` when present, `null` when absent),
+/// never conflating with live JS properties (`Get Element Property`).
+pub const JS_GET_ATTRIBUTE: str = r#"function(name) {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const lower = String(name).toLowerCase();
+  const boolAttrs = {
+    'async': 1, 'autofocus': 1, 'autoplay': 1, 'checked': 1, 'compact': 1,
+    'complete': 1, 'controls': 1, 'declare': 1, 'defaultchecked': 1,
+    'defaultselected': 1, 'defer': 1, 'disabled': 1, 'ended': 1,
+    'formnovalidate': 1, 'hidden': 1, 'indeterminate': 1, 'iscontenteditable': 1,
+    'ismap': 1, 'itemscope': 1, 'loop': 1, 'multiple': 1, 'muted': 1,
+    'nohref': 1, 'noresize': 1, 'noshade': 1, 'novalidate': 1, 'nowrap': 1,
+    'open': 1, 'paused': 1, 'pubdate': 1, 'readonly': 1, 'required': 1,
+    'reversed': 1, 'scoped': 1, 'seamless': 1, 'seeking': 1, 'selected': 1,
+    'truespeed': 1, 'willvalidate': 1
+  };
+  if (Object.prototype.hasOwnProperty.call(boolAttrs, lower)) {
+    return this.hasAttribute(name) ? 'true' : null;
+  }
+  return this.hasAttribute(name) ? this.getAttribute(name) : null;
+}"#
+
+/// W3C `Get Element Property`.
+pub const JS_GET_PROPERTY: str = r#"function(name) {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const v = this[name];
+  if (v === undefined) return null;
+  return v;
+}"#
+
+/// W3C `Get Element CSS Value`.
+pub const JS_GET_CSS_VALUE: str = r#"function(name) {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  const st = win.getComputedStyle(this);
+  return st ? (st.getPropertyValue(name) || '') : '';
+}"#
+
+/// W3C `Get Element Rect` (document coordinates).
+pub const JS_GET_RECT: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const r = this.getBoundingClientRect();
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  return {
+    x: r.left + (win.scrollX || 0),
+    y: r.top + (win.scrollY || 0),
+    width: r.width,
+    height: r.height
+  };
+}"#
+
+/// Frame-local viewport bounding rect for CDP mouse clicks and element screenshots.
+/// Cumulative ancestor iframe offsets (for both same-origin and cross-origin OOPIFs)
+/// are computed on the CDP side via `DOM.getFrameOwner`.
+pub const JS_GET_VIEWPORT_RECT: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const r = this.getBoundingClientRect();
+  return {
+    x: r.left,
+    y: r.top,
+    width: r.width,
+    height: r.height
+  };
+}"#
+
+/// Content-box viewport origin `{ x, y }` of an `<iframe>` / `<frame>` owner element
+/// inside its parent document's viewport (accounting for border and padding).
+pub const JS_IFRAME_CONTENT_OFFSET: str = r#"function() {
+  const r = this.getBoundingClientRect();
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  const cs = win.getComputedStyle(this);
+  const bl = cs ? (parseFloat(cs.borderLeftWidth) || 0) : 0;
+  const bt = cs ? (parseFloat(cs.borderTopWidth) || 0) : 0;
+  const pl = cs ? (parseFloat(cs.paddingLeft) || 0) : 0;
+  const pt = cs ? (parseFloat(cs.paddingTop) || 0) : 0;
+  return {
+    x: r.left + bl + pl,
+    y: r.top + bt + pt
+  };
+}"#
+
+/// Scroll an ancestor `<iframe>` into view and wait for compositor hit-test commit
+/// (two animation frames, capped at 60ms) when the parent scroll position changed,
+/// so Chromium's Viz OOPIF input hit-test regions reflect the updated viewport position.
+pub const JS_SCROLL_IFRAME_AND_SETTLE: str = r#"function() {
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  const sx0 = win.scrollX || 0;
+  const sy0 = win.scrollY || 0;
+  this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const moved = (win.scrollX || 0) !== sx0 || (win.scrollY || 0) !== sy0;
+  if (!moved) return true;
+  return new Promise(r => {
+    const t = win.setTimeout(() => r(true), 60);
+    win.requestAnimationFrame(() => win.requestAnimationFrame(() => { win.clearTimeout(t); r(true); }));
+  });
+}"#
+
+/// W3C `Get Element Text` using `innerText` and respecting CSS visibility so
+/// hidden (`display: none` / `visibility: hidden`) elements return `""`.
+pub const JS_GET_TEXT: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  let cur = this;
+  while (cur && cur.nodeType === 1) {
+    if (cur.hidden) return '';
+    const st = win.getComputedStyle(cur);
+    if (!st || st.display === 'none') return '';
+    cur = cur.parentElement;
+  }
+  const selfSt = win.getComputedStyle(this);
+  if (!selfSt || selfSt.visibility === 'hidden' || selfSt.visibility === 'collapse') {
+    return '';
+  }
+  const raw = typeof this.innerText === 'string' ? this.innerText : '';
+  return raw.trim();
+}"#
+
+/// W3C `Get Element Tag Name`.
+pub const JS_GET_TAG_NAME: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  return String(this.tagName || '').toLowerCase();
+}"#
+
+/// W3C `Element Clear` (rejecting disabled, readonly, or non-editable elements).
+pub const JS_CLEAR: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  if (this.disabled || this.readOnly) {
+    throw new Error('__TF_INVALID_STATE__:element is disabled or read-only');
+  }
+  const tag = (this.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    const t = (this.type || '').toLowerCase();
+    const nonClearable = ['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'image'];
+    if (tag === 'INPUT' && nonClearable.indexOf(t) !== -1) {
+      throw new Error('__TF_INVALID_STATE__:input type ' + t + ' cannot be cleared');
+    }
+    this.focus();
+    this.value = '';
+    this.dispatchEvent(new Event('input', { bubbles: true }));
+    this.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  if (this.isContentEditable) {
+    this.focus();
+    this.textContent = '';
+    this.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+  throw new Error('__TF_INVALID_STATE__:element cannot be cleared');
+}"#
+
+/// Select an `<option>` inside its parent `<select>` and dispatch `input`/`change`.
+pub const JS_CLICK_OPTION: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const sel = this.closest('select');
+  if (sel && sel.disabled) return false;
+  if (this.disabled) return false;
+  if (sel && sel.multiple) {
+    this.selected = !this.selected;
+  } else {
+    this.selected = true;
+  }
+  if (sel) {
+    sel.dispatchEvent(new Event('input', { bubbles: true }));
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  return true;
+}"#
+
+/// Check element connectedness, click kind (`option`, `not_interactable`, `normal`),
+/// and scroll into view.
+pub const JS_CHECK_CLICK_KIND: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const tag = (this.tagName || '').toUpperCase();
+  if (tag === 'OPTION') return 'option';
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  let cur = this;
+  while (cur && cur.nodeType === 1) {
+    if (cur.hidden) return 'not_interactable';
+    const st = win.getComputedStyle(cur);
+    if (!st || st.display === 'none') return 'not_interactable';
+    cur = cur.parentElement;
+  }
+  const selfSt = win.getComputedStyle(this);
+  if (!selfSt || selfSt.visibility === 'hidden' || selfSt.visibility === 'collapse') {
+    return 'not_interactable';
+  }
+  this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const r = this.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return 'not_interactable';
+  return 'normal';
+}"#
+
+/// Perform W3C click hit-testing at local viewport coordinates `(lx, ly)`.
+/// Verifies that the element at `(lx, ly)` is `this`, a descendant of `this`,
+/// or inside `this`'s shadow tree. Throws `__TF_CLICK_INTERCEPTED__:<desc>` if
+/// obscured by another element, or `__TF_NOT_INTERACTABLE__:<msg>` if unclickable.
+pub const JS_HIT_TEST_CLICK: str = r#"function(lx, ly) {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const doc = this.ownerDocument || document;
+  let hit = doc.elementFromPoint(lx, ly);
+  if (!hit) {
+    throw new Error('__TF_NOT_INTERACTABLE__:element center is outside the viewport');
+  }
+  // Walk into shadow roots if the target lies inside a shadow DOM.
+  let guard = 0;
+  while (hit && hit.shadowRoot && guard < 16) {
+    guard++;
+    const deeper = hit.shadowRoot.elementFromPoint(lx, ly);
+    if (!deeper || deeper === hit) break;
+    hit = deeper;
+  }
+  // Walk up from hit through parentNode and shadow host to check if we reach `this`.
+  let cur = hit;
+  while (cur) {
+    if (cur === this) return true;
+    if (cur.parentNode) {
+      cur = cur.parentNode;
+    } else if (cur.host) {
+      cur = cur.host;
+    } else {
+      break;
+    }
+  }
+  const desc = (hit.tagName || 'unknown').toLowerCase() +
+    (hit.id ? '#' + hit.id : '') +
+    (typeof hit.className === 'string' && hit.className.trim() ? '.' + hit.className.trim().split(/\s+/).join('.') : '');
+  throw new Error('__TF_CLICK_INTERCEPTED__:element click intercepted by <' + desc + '>');
+}"#
+
+/// Check connectedness and file-input metadata `{ isFile, multiple }`.
+pub const JS_FILE_INPUT_INFO: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const isFile = (this.tagName || '').toUpperCase() === 'INPUT' && (this.type || '').toLowerCase() === 'file';
+  return { isFile: isFile, multiple: Boolean(this.multiple) };
+}"#
+
+/// Strictly validate interactability & focus element for W3C `Element Send Keys`.
+/// Throws `__TF_NOT_INTERACTABLE__:<reason>` if hidden, disabled, readonly,
+/// non-editable, or if focus does not land on the element (or its shadow tree).
+pub const JS_FOCUS_FOR_SEND_KEYS: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const win = (this.ownerDocument && this.ownerDocument.defaultView) || window;
+  let cur = this;
+  while (cur && cur.nodeType === 1) {
+    if (cur.hidden) throw new Error('__TF_NOT_INTERACTABLE__:element is hidden');
+    const st = win.getComputedStyle(cur);
+    if (!st || st.display === 'none') {
+      throw new Error('__TF_NOT_INTERACTABLE__:element is not displayed');
+    }
+    cur = cur.parentElement;
+  }
+  const selfSt = win.getComputedStyle(this);
+  if (!selfSt || selfSt.visibility === 'hidden' || selfSt.visibility === 'collapse') {
+    throw new Error('__TF_NOT_INTERACTABLE__:element is not visible');
+  }
+  if (this.disabled) {
+    throw new Error('__TF_NOT_INTERACTABLE__:element is disabled');
+  }
+  if (this.readOnly) {
+    throw new Error('__TF_NOT_INTERACTABLE__:element is read-only');
+  }
+  const tag = (this.tagName || '').toUpperCase();
+  const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(this.isContentEditable) || this.tabIndex >= 0;
+  if (!isEditable) {
+    throw new Error('__TF_NOT_INTERACTABLE__:element is not keyboard-interactable');
+  }
+  this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  if (typeof this.focus === 'function') this.focus();
+  const doc = this.ownerDocument || document;
+  let active = doc.activeElement;
+  let guard = 0;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement && guard < 16) {
+    guard++;
+    active = active.shadowRoot.activeElement;
+  }
+  if (active !== this && !(typeof this.contains === 'function' && this.contains(active))) {
+    throw new Error('__TF_NOT_INTERACTABLE__:element could not receive focus');
+  }
+  if ((tag === 'INPUT' || tag === 'TEXTAREA') && typeof this.setSelectionRange === 'function') {
+    try {
+      const len = (this.value || '').length;
+      this.setSelectionRange(len, len);
+    } catch (_) {}
+  }
+  return true;
+}"#
+
+/// Scroll element into view instantly.
+pub const JS_SCROLL_INTO_VIEW: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  return true;
+}"#
+
+/// Return an element's `ShadowRoot` or throw `__TF_NO_SHADOW__`.
+pub const JS_GET_SHADOW_ROOT: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  if (!this.shadowRoot) throw new Error('__TF_NO_SHADOW__');
+  return this.shadowRoot;
+}"#
+
+/// Verify that a `ShadowRoot` is still attached to a connected host element.
+pub const JS_CHECK_SHADOW_CONNECTED: str = r#"function() {
+  return Boolean(this && this.host && this.host.isConnected);
+}"#
+
+/// Return the document's active element.
+pub const JS_GET_ACTIVE_ELEMENT: str = r#"function() {
+  const el = this.activeElement || this.body || this.documentElement;
+  if (!el) throw new Error('__TF_NO_ELEM__:no active element');
+  return el;
+}"#
+
+/// Resolve the `idx`-th child frame element (`<iframe>` / `<frame>`) in the current document.
+pub const JS_FRAME_ELEM_BY_INDEX: str = r#"function(index) {
+  const win = this.defaultView || window;
+  if (!win || !win.frames || index < 0 || index >= win.frames.length) {
+    throw new Error('__TF_NO_FRAME__:frame index out of range: ' + index);
+  }
+  try {
+    const fe = win.frames[index].frameElement;
+    if (fe) return fe;
+  } catch (_) {}
+  const list = this.querySelectorAll('iframe, frame');
+  if (index < list.length) return list[index];
+  throw new Error('__TF_NO_FRAME__:frame element unavailable at index ' + index);
+}"#
+
+/// Validate that `this` is a connected `<iframe>` or `<frame>` element.
+pub const JS_VALIDATE_FRAME_ELEM: str = r#"function() {
+  if (!this.isConnected) throw new Error('__TF_STALE__');
+  const tag = (this.tagName || '').toUpperCase();
+  if (tag !== 'IFRAME' && tag !== 'FRAME') {
+    throw new Error('__TF_NO_FRAME__:element is not an iframe or frame: ' + tag);
+  }
+  return true;
+}"#
+
+/// Shared JS helper code snippet embedded inside `JS_EXECUTE_SYNC` and `JS_EXECUTE_ASYNC`
+/// that resolves unforgeable per-invocation sentinel element args and packs return values
+/// using native Blink/V8 DOM prototype getters (immune to `ownerDocument.defaultView`
+/// spoofing), cycle detection, max depth 64 enforcement, and detached shadow-root detection.
+priv const JS_MARSHAL_HELPERS: str = r#"
+  const _nodeTypeDesc = win.Node && win.Node.prototype ? Object.getOwnPropertyDescriptor(win.Node.prototype, 'nodeType') : null;
+  const _getNodeType = _nodeTypeDesc && typeof _nodeTypeDesc.get === 'function' ? _nodeTypeDesc.get : null;
+  const _isConnDesc = win.Node && win.Node.prototype ? Object.getOwnPropertyDescriptor(win.Node.prototype, 'isConnected') : null;
+  const _getIsConnected = _isConnDesc && typeof _isConnDesc.get === 'function' ? _isConnDesc.get : null;
+  const _hostDesc = win.ShadowRoot && win.ShadowRoot.prototype ? Object.getOwnPropertyDescriptor(win.ShadowRoot.prototype, 'host') : null;
+  const _getShadowHost = _hostDesc && typeof _hostDesc.get === 'function' ? _hostDesc.get : null;
+  const _RealElement = typeof win.Element === 'function' ? win.Element : null;
+  const _RealShadowRoot = typeof win.ShadowRoot === 'function' ? win.ShadowRoot : null;
+  const _RealNodeList = typeof win.NodeList === 'function' ? win.NodeList : null;
+  const _RealHTMLCollection = typeof win.HTMLCollection === 'function' ? win.HTMLCollection : null;
+  function nativeNodeType(v) {
+    if (!v || typeof v !== 'object') return 0;
+    if (_getNodeType) {
+      try { return _getNodeType.call(v); } catch (_) { return 0; }
+    }
+    return 0;
+  }
+  function isRealElement(v) {
+    if (!v || typeof v !== 'object') return false;
+    if (_getNodeType) return nativeNodeType(v) === 1;
+    try { return Boolean(_RealElement && v instanceof _RealElement); } catch (_) { return false; }
+  }
+  function isRealShadowRoot(v) {
+    if (!v || typeof v !== 'object') return false;
+    if (_getNodeType && _getShadowHost) {
+      if (nativeNodeType(v) !== 11) return false;
+      try { return Boolean(_getShadowHost.call(v)); } catch (_) { return false; }
+    }
+    try { return Boolean(_RealShadowRoot && v instanceof _RealShadowRoot); } catch (_) { return false; }
+  }
+  function isRealNode(v) {
+    return nativeNodeType(v) !== 0;
+  }
+  function isNodeConnected(v) {
+    if (_getIsConnected) {
+      try { return Boolean(_getIsConnected.call(v)); } catch (_) { return false; }
+    }
+    return Boolean(v && v.isConnected);
+  }
+  function getShadowHost(v) {
+    if (_getShadowHost) {
+      try { return _getShadowHost.call(v); } catch (_) { return null; }
+    }
+    return v ? v.host : null;
+  }
+  function resolveArg(v) {
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map(resolveArg);
+    if (Object.prototype.hasOwnProperty.call(v, sentinel)) {
+      const obj = refs[v[sentinel]];
+      if (isRealShadowRoot(obj)) {
+        const host = getShadowHost(obj);
+        if (!host || !isNodeConnected(host)) throw new Error('__TF_DETACHED_SHADOW__');
+        return obj;
+      }
+      if (isRealElement(obj) && !isNodeConnected(obj)) {
+        throw new Error('__TF_STALE__');
+      }
+      return obj;
+    }
+    const out = {};
+    const keys = Object.keys(v);
+    for (let i = 0; i < keys.length; i++) {
+      out[keys[i]] = resolveArg(v[keys[i]]);
+    }
+    return out;
+  }
+  function packReturn(rootVal) {
+    const outRefs = [];
+    const outKinds = [];
+    const ancestors = new Set();
+    function walk(v, depth) {
+      if (depth > 64) {
+        throw new Error('__TF_MAX_DEPTH__:maximum serialization depth (64) exceeded');
+      }
+      if (v === null || v === undefined) return null;
+      const t = typeof v;
+      if (t === 'boolean' || t === 'string') return v;
+      if (t === 'number') return Number.isFinite(v) ? v : null;
+      if (t !== 'object') return null;
+      if (isRealShadowRoot(v)) {
+        const host = getShadowHost(v);
+        if (!host || !isNodeConnected(host)) {
+          throw new Error('__TF_DETACHED_SHADOW__');
+        }
+        const idx = outRefs.length;
+        outRefs.push(v);
+        outKinds.push('shadow');
+        const m = {};
+        m[sentinel] = idx;
+        return m;
+      }
+      if (isRealElement(v)) {
+        if (!isNodeConnected(v)) {
+          throw new Error('__TF_STALE__');
+        }
+        const idx = outRefs.length;
+        outRefs.push(v);
+        outKinds.push('element');
+        const m = {};
+        m[sentinel] = idx;
+        return m;
+      }
+      if (isRealNode(v)) {
+        return null;
+      }
+      if (ancestors.has(v)) {
+        throw new Error('__TF_CIRCULAR__:circular reference in script result');
+      }
+      ancestors.add(v);
+      try {
+        const isSeq = Array.isArray(v) ||
+          (_RealNodeList !== null && v instanceof _RealNodeList) ||
+          (_RealHTMLCollection !== null && v instanceof _RealHTMLCollection);
+        if (isSeq) {
+          const arr = [];
+          for (let i = 0; i < v.length; i++) {
+            arr.push(walk(v[i], depth + 1));
+          }
+          return arr;
+        }
+        const obj = {};
+        const keys = Object.keys(v);
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          const fv = v[k];
+          if (fv !== undefined && typeof fv !== 'function' && typeof fv !== 'symbol') {
+            obj[k] = walk(fv, depth + 1);
+          }
+        }
+        return obj;
+      } finally {
+        ancestors.delete(v);
+      }
+    }
+    const tree = walk(rootVal, 0);
+    return { tree: tree, refs: outRefs, kinds: outKinds };
+  }
+"#
+
+/// Execute synchronous user script (awaiting returned Promises per W3C §15.2.1
+/// and enforcing `timeoutMs` including `0` while treating `null` as infinite).
+pub fn js_execute_sync_src() -> str {
+    let b = std.text.Builder.new()
+    b.push_str("function(script, tplArgs, sentinel, timeoutMs) {\n  const refs = Array.prototype.slice.call(arguments, 4);\n  const win = this.defaultView || window;\n")
+    b.push_str(JS_MARSHAL_HELPERS)
+    b.push_str(r#"
+  const realArgs = Array.isArray(tplArgs) ? tplArgs.map(resolveArg) : [];
+  const fn = new win.Function(script);
+  const ret = fn.apply(null, realArgs);
+  if (ret && typeof ret.then === 'function') {
+    return new win.Promise(function(resolve, reject) {
+      let settled = false;
+      const timer = (timeoutMs !== null && timeoutMs !== undefined) ? win.setTimeout(function() {
+        if (!settled) {
+          settled = true;
+          reject(new Error('__TF_SCRIPT_TIMEOUT__'));
+        }
+      }, timeoutMs) : null;
+      ret.then(function(val) {
+        if (!settled) {
+          settled = true;
+          if (timer !== null) win.clearTimeout(timer);
+          try {
+            resolve(packReturn(val));
+          } catch (e) {
+            reject(e);
+          }
+        }
+      }, function(err) {
+        if (!settled) {
+          settled = true;
+          if (timer !== null) win.clearTimeout(timer);
+          reject(err);
+        }
+      });
+    });
+  }
+  return packReturn(ret);
+}"#)
+    b.finish()
+}
+
+/// Execute asynchronous user script with trailing callback `done(val)` and strict
+/// timeout guard (honoring `timeoutMs === 0` and only disabling timer for `null`).
+pub fn js_execute_async_src() -> str {
+    let b = std.text.Builder.new()
+    b.push_str("function(script, tplArgs, sentinel, timeoutMs) {\n  const refs = Array.prototype.slice.call(arguments, 4);\n  const win = this.defaultView || window;\n")
+    b.push_str(JS_MARSHAL_HELPERS)
+    b.push_str(r#"
+  const realArgs = Array.isArray(tplArgs) ? tplArgs.map(resolveArg) : [];
+  return new win.Promise(function(resolve, reject) {
+    let settled = false;
+    const timer = (timeoutMs !== null && timeoutMs !== undefined) ? win.setTimeout(function() {
+      if (!settled) {
+        settled = true;
+        reject(new Error('__TF_SCRIPT_TIMEOUT__'));
+      }
+    }, timeoutMs) : null;
+    const done = function(val) {
+      if (!settled) {
+        settled = true;
+        if (timer !== null) win.clearTimeout(timer);
+        try {
+          resolve(packReturn(val));
+        } catch (e) {
+          reject(e);
+        }
+      }
+    };
+    realArgs.push(done);
+    try {
+      const fn = new win.Function(script);
+      const ret = fn.apply(null, realArgs);
+      if (ret && typeof ret.then === 'function') {
+        ret.then(function() {}, function(err) {
+          if (!settled) {
+            settled = true;
+            if (timer !== null) win.clearTimeout(timer);
+            reject(err);
+          }
+        });
+      }
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        if (timer !== null) win.clearTimeout(timer);
+        reject(err);
+      }
+    }
+  });
+}"#)
+    b.finish()
+}

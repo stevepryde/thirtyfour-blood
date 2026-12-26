@@ -1,0 +1,933 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const TEMP_LOG_MODE: u32 = 384u32 // 0o600
+priv const PROFILE_DIR_MODE: u32 = 448u32 // 0o700
+priv const LOG_READ_CHUNK_BYTES: u64 = 16_384u64
+priv const MAX_STARTUP_DIAG_BYTES: u64 = 16_384u64
+priv const MAX_LOG_DRAIN_BYTES_PER_PASS: u64 = 262_144u64
+priv const MAX_PARTIAL_LINE_BYTES: u64 = 65_536u64
+priv const PROFILE_DIR_PREFIX: str = "thirtyfour-chrome-"
+priv const MARKER_FILE_PREFIX: str = ".thirtyfour-owned-"
+priv const ACTIVE_PORT_MAX_BYTES: u64 = 4_096u64
+priv const MARKER_MAX_BYTES: u64 = 256u64
+
+/// Ownership record for a temporary Chrome profile directory created by `DirectProcess`.
+/// Used to re-verify containment, identity (`FileId`), non-symlink ancestry, and the
+/// private ownership nonce marker file before every recursive removal attempt.
+@derive(std.Eq)
+pub struct OwnedTempProfile {
+    pub canonical_root: str,
+    pub path: str,
+    pub basename: str,
+    pub file_id: Option<std.sys.FileId>,
+    pub marker_name: str,
+    pub marker_nonce: str,
+}
+
+/// Pre-spawn snapshot of `<profile_dir>/DevToolsActivePort` used to distinguish
+/// a freshly-written endpoint from a stale file belonging to an already-running browser.
+@derive(std.Eq)
+pub struct ActivePortSnapshot {
+    pub exists: bool,
+    pub len: u64,
+    pub modified: Option<std.time.Timestamp>,
+    pub content: Vec<u8>,
+}
+
+priv fn hex_digit_lower(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+/// Generate `n_bytes` of cryptographic randomness encoded as lowercase hex.
+pub fn random_hex_nonce(
+    n_bytes: u64,
+) -> str needs { std.sys.Random } fails { thirtyfour.protocol.WebDriverError } {
+    let raw: Vec<u8> = try {
+        std.sys.Random.bytes(n_bytes)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.IoError {
+            msg: "failed reading OS entropy: ${std.text.show(err)}",
+        },
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(n_bytes * 2u64)
+    for i in 0u64..raw.len() {
+        let b: u8 = raw[i]
+        out.push(hex_digit_lower((b >> 4u8) & 0x0Fu8))
+        out.push(hex_digit_lower(b & 0x0Fu8))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn resolve_temp_base_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("TMPDIR") {
+        .Some(v) => {
+            let trimmed: str = std.text.trim(v)
+            if !trimmed.is_empty() {
+                while trimmed.len() > 1u64 && trimmed.ends_with("/") {
+                    let nl: u64 = trimmed.len() - 1u64
+                    trimmed = trimmed[0u64..nl].clone()
+                }
+                move trimmed
+            } else {
+                "/tmp"
+            }
+        },
+        .None => "/tmp",
+    }
+}
+
+/// Atomically create a `0o700` temporary Chrome profile directory beneath the
+/// canonicalized temp root, write a `0o600` random ownership marker file inside it,
+/// and capture its `lstat` `FileId` identity.
+pub fn create_owned_profile_dir() -> OwnedTempProfile
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let raw_base: str = resolve_temp_base_dir()
+    let canonical_root: str = try {
+        std.path.resolve(raw_base)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.IoError {
+            msg: "failed to canonicalize temp root '$raw_base': ${std.text.show(err)}",
+        },
+    }
+    let root_trimmed: str = std.path.trim_dir_in(std.path.host_flavor(), canonical_root)
+    let (seed_pid, seed_nonce): (i32, u64) = std.sys.Fs.temp_seed("thirtyfour-chrome")
+    let marker_nonce: str = random_hex_nonce(16u64)?
+    let short_nonce: str = marker_nonce[0u64..8u64].clone()
+    let marker_name: str = "${MARKER_FILE_PREFIX}${marker_nonce}"
+
+    for attempt in 0u64..32u64 {
+        let nonce: u64 = seed_nonce + attempt
+        let name: str = "${PROFILE_DIR_PREFIX}${seed_pid}-${nonce}-${short_nonce}"
+        let dir_path: str = std.path.join(root_trimmed, name)
+        let res: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.create_dir_mode(dir_path, PROFILE_DIR_MODE)?
+            .Ok(())
+        } catch {
+            err => .Err(err),
+        }
+        match move res {
+            .Ok(()) => {
+                let st: std.sys.Stat = try {
+                    std.sys.Fs.lstat(dir_path)?
+                } catch {
+                    err => {
+                        let _ = remove_file_quiet(dir_path)
+                        fail thirtyfour.protocol.WebDriverError.IoError {
+                            msg: "failed to lstat newly created profile dir '$dir_path': ${std.text.show(err)}",
+                        }
+                    },
+                }
+                if !(st.kind is .Dir) {
+                    fail thirtyfour.protocol.WebDriverError.IoError {
+                        msg: "newly created profile dir '$dir_path' is not a directory",
+                    }
+                }
+                let dir_file_id: std.sys.FileId = match st.file_id() {
+                    .Some(fid) => fid,
+                    .None => {
+                        let _ = remove_file_quiet(dir_path)
+                        fail thirtyfour.protocol.WebDriverError.IoError {
+                            msg: "newly created profile dir '$dir_path' did not yield a filesystem FileId",
+                        }
+                    },
+                }
+                let marker_path: str = std.path.join(dir_path, marker_name)
+                let marker_os: std.path.OsPath = std.path.OsPath.from_str(marker_path)
+                let marker_res: Result<(), std.sys.IoError> = try {
+                    let fd: std.os.Fd = std.sys.Fs.open_mode_os(marker_os, .CreateNew, TEMP_LOG_MODE)?
+                    let w_res: Result<(), std.sys.IoError> = try {
+                        std.sys.Fs.write_all(fd, std.bytes.of_str(marker_nonce).view_of())?
+                        .Ok(())
+                    } catch {
+                        err => .Err(err),
+                    }
+                    match move w_res {
+                        .Ok(()) => {
+                            std.sys.Fs.close(move fd)?
+                            .Ok(())
+                        },
+                        .Err(err) => {
+                            std.sys.Fs.close_quiet(move fd)
+                            .Err(err)
+                        },
+                    }
+                } catch {
+                    err => .Err(err),
+                }
+                if marker_res is .Err(err) {
+                    let _ = remove_file_quiet(marker_path)
+                    let _ = remove_file_quiet(dir_path)
+                    fail thirtyfour.protocol.WebDriverError.IoError {
+                        msg: "failed to write ownership marker in '$dir_path': ${std.text.show(err)}",
+                    }
+                }
+                return OwnedTempProfile {
+                    canonical_root: move root_trimmed,
+                    path: move dir_path,
+                    basename: move name,
+                    file_id: .Some(dir_file_id),
+                    marker_name: move marker_name,
+                    marker_nonce: move marker_nonce,
+                }
+            },
+            .Err(std.sys.IoError { kind, path }) => {
+                if kind is .Exists {
+                    continue
+                }
+                fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "failed to create temp Chrome profile dir '$path': ${std.text.show(std.sys.IoError { kind, path })}",
+                }
+            },
+        }
+    }
+    fail thirtyfour.protocol.WebDriverError.IoError {
+        msg: "failed to allocate unique temp Chrome profile directory in $root_trimmed",
+    }
+}
+
+pub fn create_temp_stderr_file(base: str) -> str
+    needs { std.sys.Fs }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let (seed_pid, seed_nonce): (i32, u64) = std.sys.Fs.temp_seed("thirtyfour-chrome-err")
+    for attempt in 0u64..16u64 {
+        let nonce: u64 = seed_nonce + attempt
+        let name: str = "thirtyfour-chrome-stderr-${seed_pid}-${nonce}.log"
+        let full: str = std.path.join(base, name)
+        let os_p: std.path.OsPath = std.path.OsPath.from_str(full)
+        let res: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Fs.open_mode_os(os_p, .CreateNew, TEMP_LOG_MODE)?)
+        } catch {
+            err => .Err(err),
+        }
+        match move res {
+            .Ok(fd) => {
+                std.sys.Fs.close_quiet(move fd)
+                return move full
+            },
+            .Err(std.sys.IoError { kind, path }) => {
+                if kind is .Exists {
+                    continue
+                }
+                fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "failed to create temp stderr log '$path': ${std.text.show(std.sys.IoError { kind, path })}",
+                }
+            },
+        }
+    }
+    fail thirtyfour.protocol.WebDriverError.IoError {
+        msg: "failed to allocate unique temp Chrome stderr log file in $base",
+    }
+}
+
+pub fn remove_file_quiet(path: str) -> Option<thirtyfour.protocol.WebDriverError> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        .None
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            if kind is .NotFound {
+                .None
+            } else {
+                .Some(thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "failed to remove '$ep': ${std.text.show(std.sys.IoError { kind, path: ep })}",
+                })
+            }
+        },
+    }
+}
+
+priv fn verify_owned_profile_dir(
+    owned: OwnedTempProfile,
+) -> Result<bool, thirtyfour.protocol.WebDriverError> needs { std.sys.Fs } {
+    if owned.path.is_empty()
+        || owned.canonical_root.is_empty()
+        || owned.basename.is_empty()
+        || owned.marker_name.is_empty()
+        || owned.marker_nonce.is_empty()
+        || owned.path == "/"
+        || std.path.is_root(owned.path) {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove invalid or root profile dir '${owned.path}'",
+        })
+    }
+    if !owned.basename.starts_with(PROFILE_DIR_PREFIX)
+        || owned.basename.contains("/")
+        || owned.basename.contains("\\")
+        || owned.basename == "."
+        || owned.basename == ".." {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove unowned profile basename '${owned.basename}'",
+        })
+    }
+    if !owned.marker_name.starts_with(MARKER_FILE_PREFIX)
+        || owned.marker_name.contains("/")
+        || owned.marker_name.contains("\\") {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir with invalid marker name '${owned.marker_name}'",
+        })
+    }
+    let actual_base: str = thirtyfour.manager.path_basename(owned.path)
+    if actual_base != owned.basename {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '${owned.path}' whose basename does not match '${owned.basename}'",
+        })
+    }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let norm_root: str = std.path.trim_dir_in(flavor, owned.canonical_root)
+    let norm_path: str = std.path.trim_dir_in(flavor, owned.path)
+    if norm_path == norm_root || !std.path.is_under_in(flavor, norm_path, norm_root) {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path' outside trusted temp root '$norm_root'",
+        })
+    }
+    let resolved_root: str = try {
+        std.path.trim_dir_in(flavor, std.path.resolve(norm_root)?)
+    } catch {
+        err => return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "failed to verify trusted temp root '$norm_root': ${std.text.show(err)}",
+        }),
+    }
+    if resolved_root != norm_root {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir: trusted temp root '$norm_root' resolved to '$resolved_root'",
+        })
+    }
+    let rel: str = std.path.relative_in(flavor, norm_root, norm_path)
+    if rel.is_empty() || rel.starts_with("..") || rel.starts_with("/") {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path' with unsafe relative path '$rel'",
+        })
+    }
+    let parts: Vec<str> = std.text.split(rel, "/")
+    let cur: str = norm_root.clone()
+    for i in 0u64..parts.len() {
+        let seg: str = parts[i].clone()
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains("\\") {
+            return .Err(thirtyfour.protocol.WebDriverError.IoError {
+                msg: "refusing to remove profile dir '$norm_path' with unsafe component '$seg'",
+            })
+        }
+        cur = std.path.join(cur, seg)
+        let cst_opt: Option<std.sys.Stat> = try {
+            .Some(std.sys.Fs.lstat(cur)?)
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .NotFound {
+                    return .Ok(false)
+                }
+                return .Err(thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "failed to inspect profile path component '$path': ${std.text.show(std.sys.IoError { kind, path })}",
+                })
+            },
+        }
+        if cst_opt is .Some(cst) {
+            if cst.kind is .Symlink || !(cst.kind is .Dir) {
+                return .Err(thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "refusing to remove profile dir with symlinked or non-directory component '$cur'",
+                })
+            }
+        }
+    }
+    let st: std.sys.Stat = try {
+        std.sys.Fs.lstat(norm_path)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound {
+                return .Ok(false)
+            }
+            return .Err(thirtyfour.protocol.WebDriverError.IoError {
+                msg: "failed to inspect profile dir '$path': ${std.text.show(std.sys.IoError { kind, path })}",
+            })
+        },
+    }
+    if st.kind is .Symlink || !(st.kind is .Dir) {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove non-directory or symlinked profile dir '$norm_path'",
+        })
+    }
+    let expected_fid: std.sys.FileId = match owned.file_id {
+        .Some(fid) => fid,
+        .None => return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path': missing expected filesystem FileId",
+        }),
+    }
+    let cur_fid: std.sys.FileId = match st.file_id() {
+        .Some(fid) => fid,
+        .None => return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path': lstat did not yield a filesystem FileId",
+        }),
+    }
+    if cur_fid != expected_fid {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path': filesystem identity mismatch",
+        })
+    }
+    let marker_path: str = std.path.join(norm_path, owned.marker_name)
+    let mst: std.sys.Stat = try {
+        std.sys.Fs.lstat(marker_path)?
+    } catch {
+        err => return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path': ownership marker missing or unreadable (${std.text.show(err)})",
+        }),
+    }
+    if mst.kind is .Symlink || !(mst.kind is .File) {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path': ownership marker is not a regular file",
+        })
+    }
+    if !(std.os.target() is .Wasm) && !(std.os.target() is .Windows) {
+        if (mst.mode & 511u16) != 384u16 {
+            return .Err(thirtyfour.protocol.WebDriverError.IoError {
+                msg: "refusing to remove profile dir '$norm_path': ownership marker permissions are not 0o600",
+            })
+        }
+    }
+    let marker_bytes: std.bytes.Bytes = try {
+        std.sys.Fs.read_regular_bounded_nofollow(marker_path, MARKER_MAX_BYTES)?
+    } catch {
+        err => return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path': failed reading ownership marker (${std.text.show(err)})",
+        }),
+    }
+    let marker_text: str = std.text.from_utf8_lossy(marker_bytes.view_of())
+    if marker_text != owned.marker_nonce {
+        return .Err(thirtyfour.protocol.WebDriverError.IoError {
+            msg: "refusing to remove profile dir '$norm_path': ownership marker nonce mismatch",
+        })
+    }
+    .Ok(true)
+}
+
+/// Safely remove an owned temporary Chrome profile directory, re-verifying containment,
+/// non-symlink ancestry, `FileId` identity, and private `0o600` ownership nonce marker
+/// before EVERY removal attempt, without sleeping past `deadline_ns`.
+pub fn safe_remove_owned_profile_dir(
+    owned: OwnedTempProfile,
+    deadline_ns: u64,
+) -> Option<thirtyfour.protocol.WebDriverError> needs { std.sys.Fs, std.sys.Clock } {
+    let last_err: Option<thirtyfour.protocol.WebDriverError> = .None
+    for attempt in 0u64..8u64 {
+        if attempt > 0u64 && std.sys.Clock.now() >= deadline_ns {
+            break
+        }
+        let ver_res: Result<bool, thirtyfour.protocol.WebDriverError> = verify_owned_profile_dir(owned)
+        match ver_res {
+            .Ok(false) => return .None,
+            .Ok(true) => (),
+            .Err(err) => return .Some(err.clone()),
+        }
+        let rm_err: Option<thirtyfour.protocol.WebDriverError> = try {
+            std.sys.Fs.remove_tree(owned.path)?
+            .None
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .NotFound {
+                    .None
+                } else {
+                    .Some(thirtyfour.protocol.WebDriverError.IoError {
+                        msg: "failed to remove profile dir '$path': ${std.text.show(std.sys.IoError { kind, path })}",
+                    })
+                }
+            },
+        }
+        if rm_err is .None {
+            return .None
+        }
+        last_err = move rm_err
+        if attempt + 1u64 < 8u64 {
+            let now: u64 = std.sys.Clock.now()
+            if now >= deadline_ns {
+                break
+            }
+            let left_ns: u64 = deadline_ns - now
+            let step_ns: u64 = std.num.min<u64>(50_000_000u64, left_ns)
+            std.sys.Clock.sleep(std.time.nanos(step_ns))
+        }
+    }
+    last_err
+}
+
+/// Capture the pre-spawn state of `<profile_dir>/DevToolsActivePort`.
+/// Only `IoKind.NotFound` produces `exists: false`; any other I/O error fails immediately.
+pub fn snapshot_active_port(
+    profile_dir: str,
+) -> ActivePortSnapshot needs { std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    let port_file: str = std.path.join(profile_dir, "DevToolsActivePort")
+    let st_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(port_file)?)
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound {
+                .None
+            } else {
+                fail thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "failed to inspect '$path': ${std.text.show(std.sys.IoError { kind, path })}",
+                }
+            }
+        },
+    }
+    let st: std.sys.Stat = match st_opt {
+        .Some(s) => s,
+        .None => return ActivePortSnapshot {
+            exists: false,
+            len: 0u64,
+            modified: .None,
+            content: Vec.new<u8>(),
+        },
+    }
+    if st.kind is .Symlink || !(st.kind is .File) {
+        fail thirtyfour.protocol.WebDriverError.IoError {
+            msg: "DevToolsActivePort '$port_file' is not a regular file",
+        }
+    }
+    let raw_bytes: Vec<u8> = try {
+        let b: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(port_file, ACTIVE_PORT_MAX_BYTES)?
+        let v: Vec<u8> = Vec.with_capacity<u8>(b.len())
+        let sl: [u8] = b.view_of()
+        for i in 0u64..sl.len() {
+            v.push(sl[i])
+        }
+        move v
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound {
+                return ActivePortSnapshot {
+                    exists: false,
+                    len: 0u64,
+                    modified: .None,
+                    content: Vec.new<u8>(),
+                }
+            }
+            fail thirtyfour.protocol.WebDriverError.IoError {
+                msg: "failed to read '$path': ${std.text.show(std.sys.IoError { kind, path })}",
+            }
+        },
+    }
+    ActivePortSnapshot {
+        exists: true,
+        len: st.len,
+        modified: .Some(st.modified),
+        content: move raw_bytes,
+    }
+}
+
+/// Read `<profile_dir>/DevToolsActivePort` ONLY if it is fresh relative to `pre_snap`
+/// (or if `require_fresh == false`, e.g., for an owned freshly-created temp profile dir).
+/// Propagates non-`NotFound` snapshot I/O errors immediately so startup fails fast instead
+/// of retrying until timeout.
+pub fn read_fresh_active_port_ws_url(
+    profile_dir: str,
+    pre_snap: ActivePortSnapshot,
+    require_fresh: bool,
+) -> Option<str> needs { std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    let cur: ActivePortSnapshot = snapshot_active_port(profile_dir)?
+    if !cur.exists || cur.content.is_empty() {
+        return .None
+    }
+    if require_fresh && pre_snap.exists {
+        let same_content: bool = cur.content == pre_snap.content
+        let same_meta: bool = cur.len == pre_snap.len && cur.modified == pre_snap.modified
+        if same_content && same_meta {
+            return .None
+        }
+    }
+    let text: str = std.text.from_utf8_lossy(cur.content)
+    parse_devtools_active_port(text)
+}
+
+priv fn is_url_delim(b: u8) -> bool {
+    b <= 32u8 || b == 34u8 || b == 39u8 || b == 60u8 || b == 62u8 || b == 41u8 || b == 93u8 || b == 44u8
+}
+
+priv fn is_data_uri_delim(b: u8) -> bool {
+    b <= 32u8 || b == 34u8 || b == 39u8 || b == 60u8 || b == 62u8 || b == 41u8 || b == 93u8
+}
+
+priv fn is_scheme_prefix_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 43u8
+        || b == 45u8
+        || b == 46u8
+        || b == 95u8
+}
+
+/// Scan the end index of a URL token starting at `start`, preserving matched `[` / `]`
+/// pairs inside IPv6 authority literals (`ws://[::1]:9222/devtools/browser/tok`) while
+/// still terminating on an unmatched closing `]`.
+priv fn scan_url_end(s: str, start: u64) -> u64 {
+    let n: u64 = s.len()
+    let end: u64 = start
+    let bracket_depth: u32 = 0u32
+    while end < n {
+        let b: u8 = s.byte(end)
+        if b == 91u8 {
+            bracket_depth += 1u32
+            end += 1u64
+            continue
+        }
+        if b == 93u8 {
+            if bracket_depth > 0u32 {
+                bracket_depth -= 1u32
+                end += 1u64
+                continue
+            }
+            break
+        }
+        if is_url_delim(b) {
+            break
+        }
+        end += 1u64
+    }
+    end
+}
+
+priv fn match_ascii_ci_at(s: str, at: u64, pat_lower: str) -> bool {
+    let pn: u64 = pat_lower.len()
+    if at + pn > s.len() {
+        return false
+    }
+    for i in 0u64..pn {
+        let b: u8 = s.byte(at + i)
+        if b >= 65u8 && b <= 90u8 {
+            b += 32u8
+        }
+        if b != pat_lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn redact_url_slice(raw_url: str) -> str {
+    let scheme_end: u64 = match (try std.text.find(raw_url, "://")) {
+        .Ok(idx) => idx + 3u64,
+        .Err(_) => return raw_url.clone(),
+    }
+    let scheme_prefix: str = raw_url[0u64..scheme_end].clone()
+    let after: str = raw_url[scheme_end..raw_url.len()].clone()
+
+    // Split authority vs path+query+frag
+    let path_start: u64 = after.len()
+    for i in 0u64..after.len() {
+        let b: u8 = after.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            path_start = i
+            break
+        }
+    }
+    let auth: str = after[0u64..path_start].clone()
+    let rest: str = after[path_start..after.len()].clone()
+
+    // Redact userinfo in authority (user:pass@host -> ***@host)
+    let clean_auth: str = match (try std.text.find(auth, "@")) {
+        .Ok(at_idx) => {
+            let host_part: str = auth[(at_idx + 1u64)..auth.len()].clone()
+            "***@${host_part}"
+        },
+        .Err(_) => move auth,
+    }
+
+    // Separate query / fragment from path
+    let q_idx: u64 = rest.len()
+    let has_query: bool = false
+    for i in 0u64..rest.len() {
+        let b: u8 = rest.byte(i)
+        if b == 63u8 {
+            q_idx = i
+            has_query = true
+            break
+        }
+        if b == 35u8 {
+            q_idx = i
+            break
+        }
+    }
+    let path_only: str = rest[0u64..q_idx].clone()
+    let clean_path: str = if path_only.starts_with("/devtools/browser/") {
+        "/devtools/browser/***"
+    } else if path_only.starts_with("/devtools/page/") {
+        "/devtools/page/***"
+    } else {
+        move path_only
+    }
+    if has_query {
+        "${scheme_prefix}${clean_auth}${clean_path}?***"
+    } else {
+        "${scheme_prefix}${clean_auth}${clean_path}"
+    }
+}
+
+/// Sanitize a URL for error messages (redacting credentials, query strings,
+/// fragments, DevTools tokens, and `data:` payloads).
+pub fn sanitize_url_for_error(url: str) -> str {
+    let trimmed: str = std.text.trim(url)
+    let low: str = std.text.lower(trimmed)
+    if low.starts_with("data:") {
+        return "data:<redacted>"
+    }
+    if low.contains("://") {
+        return redact_url_slice(trimmed)
+    }
+    match (try std.text.find(trimmed, "?")) {
+        .Ok(idx) => "${trimmed[0u64..idx]}?***",
+        .Err(_) => move trimmed,
+    }
+}
+
+/// Sanitize diagnostic strings (such as Chrome stderr snippets) before embedding
+/// them in error messages or log sinks: redacts URL credentials, query strings,
+/// IPv4/IPv6 DevTools WebSocket tokens, `data:` payloads, and `Bearer` / `Authorization` tokens.
+pub fn sanitize_diagnostic(s: str) -> str {
+    let n: u64 = s.len()
+    let out = std.text.Builder.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        if match_ascii_ci_at(s, i, "http://")
+            || match_ascii_ci_at(s, i, "https://")
+            || match_ascii_ci_at(s, i, "ws://")
+            || match_ascii_ci_at(s, i, "wss://")
+            || match_ascii_ci_at(s, i, "ftp://") {
+            let end: u64 = scan_url_end(s, i)
+            out.push_str(redact_url_slice(s[i..end].clone()))
+            i = end
+            continue
+        }
+        let prev_allows_scheme: bool = i == 0u64 || !is_scheme_prefix_byte(s.byte(i - 1u64))
+        if prev_allows_scheme && match_ascii_ci_at(s, i, "data:") {
+            out.push_str("data:<redacted>")
+            i += 5u64
+            while i < n && !is_data_uri_delim(s.byte(i)) {
+                i += 1u64
+            }
+            continue
+        }
+        if match_ascii_ci_at(s, i, "bearer ") {
+            out.push_str("Bearer ***")
+            i += 7u64
+            while i < n && s.byte(i) == 32u8 {
+                i += 1u64
+            }
+            while i < n && !is_url_delim(s.byte(i)) {
+                i += 1u64
+            }
+            continue
+        }
+        if match_ascii_ci_at(s, i, "authorization:") {
+            out.push_str("Authorization: ***")
+            i += 14u64
+            while i < n && s.byte(i) != 10u8 && s.byte(i) != 13u8 {
+                i += 1u64
+            }
+            continue
+        }
+        let dec = std.text.decode_char(s, i)
+        let _ = out.push_scalar(dec.c)
+        i += dec.len
+    }
+    out.finish()
+}
+
+pub fn append_diag_line(mut diag: str, line: str) {
+    if diag.len() >= MAX_STARTUP_DIAG_BYTES {
+        return
+    }
+    if !diag.is_empty() {
+        diag.push("\n")
+    }
+    let avail: u64 = MAX_STARTUP_DIAG_BYTES - diag.len()
+    if line.len() <= avail {
+        diag.push(line)
+    } else {
+        let raw: [u8] = line
+        let b = std.text.Builder.with_capacity(avail)
+        b.push_utf8_lossy(raw[0u64..avail])
+        diag.push(b.finish())
+    }
+}
+
+priv fn emit_stderr_line(
+    slice: [u8],
+    browser: thirtyfour.manager.BrowserKind,
+    log_sink: Option<thirtyfour.manager.DriverLogSink>,
+    mut diag: str,
+    collect_diag: bool,
+    mut found_ws_url: Option<str>,
+) {
+    let b = std.text.Builder.with_capacity(slice.len())
+    b.push_utf8_lossy(slice)
+    let line: str = b.finish()
+    if found_ws_url is .None {
+        if parse_devtools_listening_line(line) is .Some(ws) {
+            found_ws_url = .Some(move ws)
+        }
+    }
+    let safe_line: str = sanitize_diagnostic(line)
+    if collect_diag {
+        append_diag_line(mut diag, safe_line)
+    }
+    if log_sink is .Some(sink) {
+        sink.push(thirtyfour.manager.DriverLogLine {
+            driver_id: thirtyfour.manager.DriverId.new(0u64),
+            browser,
+            version: "direct",
+            port: 0u16,
+            stream: .Stderr,
+            line: move safe_line,
+        })
+    }
+}
+
+priv fn flush_stderr_buf(
+    mut pending: std.bytes.Bytes,
+    mut truncating_long_line: bool,
+    flush_partial: bool,
+    browser: thirtyfour.manager.BrowserKind,
+    log_sink: Option<thirtyfour.manager.DriverLogSink>,
+    mut diag: str,
+    collect_diag: bool,
+    mut found_ws_url: Option<str>,
+) {
+    let raw: [u8] = pending.view_of()
+    let n: u64 = raw.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if raw[i] == 10u8 {
+            if truncating_long_line {
+                // Discard continuation chunks of an oversized line so split `data:` or
+                // secret payloads are never emitted unredacted past the truncation boundary.
+                truncating_long_line = false
+            } else {
+                let line_end: u64 = if i > start && raw[i - 1u64] == 13u8 { i - 1u64 } else { i }
+                emit_stderr_line(
+                    raw[start..line_end],
+                    browser,
+                    log_sink,
+                    mut diag,
+                    collect_diag,
+                    mut found_ws_url,
+                )
+            }
+            start = i + 1u64
+        } else if !truncating_long_line && (i - start + 1u64) >= MAX_PARTIAL_LINE_BYTES {
+            let chunk_end: u64 = i + 1u64
+            let truncated: std.bytes.Bytes = std.bytes.Bytes.with_capacity((chunk_end - start) + 12u64)
+            truncated.push_bytes(raw[start..chunk_end])
+            truncated.push_bytes(std.bytes.of_str(" [truncated]").view_of())
+            emit_stderr_line(
+                truncated.view_of(),
+                browser,
+                log_sink,
+                mut diag,
+                collect_diag,
+                mut found_ws_url,
+            )
+            truncating_long_line = true
+            start = chunk_end
+        } else if truncating_long_line {
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if flush_partial && start < n && !truncating_long_line {
+        let line_end: u64 = if raw[n - 1u64] == 13u8 { n - 1u64 } else { n }
+        emit_stderr_line(
+            raw[start..line_end],
+            browser,
+            log_sink,
+            mut diag,
+            collect_diag,
+            mut found_ws_url,
+        )
+        start = n
+    } else if flush_partial && truncating_long_line {
+        start = n
+        truncating_long_line = false
+    }
+    if start > 0u64 {
+        let rest: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n - start)
+        if start < n {
+            rest.push_bytes(raw[start..n])
+        }
+        pending = move rest
+    }
+}
+
+/// Options controlling how `drain_stderr_file` flushes lines and collects startup diagnostics.
+@derive(Copy, std.Eq)
+pub struct DrainMode {
+    pub flush_partial: bool = false,
+    pub collect_diag: bool = false,
+}
+
+pub fn drain_stderr_file(
+    path: str,
+    mut offset: u64,
+    mut pending: std.bytes.Bytes,
+    mut truncating_long_line: bool,
+    mode: DrainMode,
+    browser: thirtyfour.manager.BrowserKind,
+    log_sink: Option<thirtyfour.manager.DriverLogSink>,
+    mut diag: str,
+    mut found_ws_url: Option<str>,
+) needs { std.sys.Fs } {
+    let fd_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Fs.open(path, .ReadNonBlockNoFollow)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let fd: std.os.Fd = match move fd_opt {
+        .Some(f) => move f,
+        .None => return,
+    }
+    let total_read: u64 = 0u64
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(LOG_READ_CHUNK_BYTES)
+    loop {
+        if total_read >= MAX_LOG_DRAIN_BYTES_PER_PASS {
+            break
+        }
+        let step: u64 = std.num.min<u64>(
+            LOG_READ_CHUNK_BYTES,
+            MAX_LOG_DRAIN_BYTES_PER_PASS - total_read,
+        )
+        chunk.clear()
+        let got: u64 = try {
+            std.sys.Fs.read_at(fd, offset, step, mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if got == 0u64 {
+            break
+        }
+        offset += got
+        total_read += got
+        pending.push_bytes(chunk.view_of())
+        flush_stderr_buf(
+            mut pending,
+            mut truncating_long_line,
+            false,
+            browser,
+            log_sink,
+            mut diag,
+            mode.collect_diag,
+            mut found_ws_url,
+        )
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if mode.flush_partial {
+        flush_stderr_buf(
+            mut pending,
+            mut truncating_long_line,
+            true,
+            browser,
+            log_sink,
+            mut diag,
+            mode.collect_diag,
+            mut found_ws_url,
+        )
+    }
+}

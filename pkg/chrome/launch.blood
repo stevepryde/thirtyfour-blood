@@ -1,0 +1,611 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const POSIX_EXEC_MASK: u16 = 73u16 // 0o111
+
+/// Configuration for launching Chrome/Chromium/Edge directly without `chromedriver`.
+pub struct LaunchOptions {
+    pub browser: thirtyfour.manager.BrowserKind = .Chrome,
+    pub binary: Option<str> = .None,
+    pub headless: bool = false,
+    pub user_data_dir: Option<str> = .None,
+    pub extra_args: Vec<str> = Vec.new<str>(),
+    pub prefs: Option<std.json.Value> = .None,
+    pub accept_insecure_certs: bool = false,
+    pub startup_timeout_ms: u64 = 30_000u64,
+    pub shutdown_timeout_ms: u64 = 10_000u64,
+    pub log_sink: Option<thirtyfour.manager.DriverLogSink> = .None,
+}
+
+/// Default direct Chrome launch options.
+pub fn LaunchOptions.default() -> LaunchOptions {
+    LaunchOptions {}
+}
+
+/// Release any `DriverLogSink` handle held by `options`.
+pub fn LaunchOptions.release(move options: LaunchOptions) {
+    let LaunchOptions {
+        browser: _,
+        binary: _,
+        headless: _,
+        user_data_dir: _,
+        extra_args: _,
+        prefs: _,
+        accept_insecure_certs: _,
+        startup_timeout_ms: _,
+        shutdown_timeout_ms: _,
+        log_sink,
+    } = move options
+    if move log_sink is .Some(sink) {
+        sink.release()
+    }
+}
+
+priv fn invalid_arg_err(msg: str) -> thirtyfour.protocol.WebDriverError {
+    thirtyfour.protocol.WebDriverError.InvalidArgument {
+        info: thirtyfour.protocol.WebDriverErrorInfo {
+            status: 400u16,
+            error: "invalid argument",
+            value: thirtyfour.protocol.WebDriverErrorValue {
+                message: msg.clone(),
+                error: .Some("invalid argument"),
+                stacktrace: .None,
+                data: .None,
+            },
+        },
+    }
+}
+
+priv fn trim_leading_dashes(s: str) -> str {
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i < n && s.byte(i) == 45u8 {
+        i += 1u64
+    }
+    s[i..n].clone()
+}
+
+priv fn is_loopback_bind_addr(val: str) -> bool {
+    let v: str = std.text.trim(val)
+    v == "127.0.0.1" || v == "::1" || v == "[::1]"
+}
+
+/// Validate that user-supplied Chrome args do not contain conflicting remote-debugging
+/// flags that would hijack or break DevTools loopback endpoint binding.
+pub fn validate_chrome_user_args(
+    args: Vec<str>,
+) fails { thirtyfour.protocol.WebDriverError } {
+    let i: u64 = 0u64
+    let n: u64 = args.len()
+    while i < n {
+        let trimmed: str = trim_leading_dashes(args[i])
+        let low: str = std.text.lower(trimmed)
+        if low == "remote-debugging-pipe" || low.starts_with("remote-debugging-pipe=") {
+            fail invalid_arg_err(
+                "conflicting Chrome arg '${args[i]}': direct launcher requires loopback WebSocket debugging",
+            )
+        }
+        if low == "remote-debugging-port" {
+            let next_val: str = if i + 1u64 < n { std.text.trim(args[i + 1u64]) } else { "" }
+            if next_val != "0" {
+                fail invalid_arg_err(
+                    "conflicting Chrome arg '--remote-debugging-port $next_val': direct launcher manages --remote-debugging-port=0",
+                )
+            }
+            i += 2u64
+            continue
+        }
+        if low.starts_with("remote-debugging-port=") {
+            let val: str = std.text.trim(trimmed[22u64..trimmed.len()])
+            if val != "0" {
+                fail invalid_arg_err(
+                    "conflicting Chrome arg '${args[i]}': direct launcher manages --remote-debugging-port=0",
+                )
+            }
+            i += 1u64
+            continue
+        }
+        if low == "remote-debugging-address" {
+            let next_val: str = if i + 1u64 < n { args[i + 1u64].clone() } else { "" }
+            if !is_loopback_bind_addr(next_val) {
+                fail invalid_arg_err(
+                    "conflicting Chrome arg '--remote-debugging-address $next_val': non-loopback debug binding is forbidden",
+                )
+            }
+            i += 2u64
+            continue
+        }
+        if low.starts_with("remote-debugging-address=") {
+            let val: str = trimmed[25u64..trimmed.len()].clone()
+            if !is_loopback_bind_addr(val) {
+                fail invalid_arg_err(
+                    "conflicting Chrome arg '${args[i]}': non-loopback debug binding is forbidden",
+                )
+            }
+            i += 1u64
+            continue
+        }
+        i += 1u64
+    }
+}
+
+priv fn browser_kind_from_caps_opt(
+    caps: thirtyfour.protocol.Capabilities,
+) -> Option<thirtyfour.manager.BrowserKind> {
+    let raw_name: str = match caps.get("browserName") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => move s,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let lowered: str = std.text.lower(raw_name)
+    match lowered {
+        "chrome" | "chromium" => .Some(.Chrome),
+        "microsoftedge" | "msedge" | "edge" => .Some(.Edge),
+        _ => .None,
+    }
+}
+
+priv fn vendor_options_key(browser: thirtyfour.manager.BrowserKind) -> str {
+    match browser {
+        .Edge => "ms:edgeOptions",
+        _ => "goog:chromeOptions",
+    }
+}
+
+/// Returns `true` when `caps` should launch directly via Chrome CDP (`D-15`).
+///
+/// Returns `true` iff `!force_webdriver`, `browserName` is Chrome/Chromium/Edge,
+/// `"webSocketUrl"` (W3C BiDi) is not enabled, and `debuggerAddress` is not set.
+pub fn should_use_direct_chrome(
+    caps: thirtyfour.protocol.Capabilities,
+    force_webdriver: bool,
+) -> bool {
+    if force_webdriver {
+        return false
+    }
+    let browser: thirtyfour.manager.BrowserKind = match browser_kind_from_caps_opt(caps) {
+        .Some(b) => b,
+        .None => return false,
+    }
+    if caps.get("webSocketUrl") is .Some(ws_v) {
+        if !ws_v.is_null() && ws_v.as_bool() != .Some(false) {
+            return false
+        }
+    }
+    let vendor_key: str = vendor_options_key(browser)
+    if caps.browser_option(vendor_key, "debuggerAddress") is .Some(dbg) {
+        if !dbg.is_null() {
+            return false
+        }
+    }
+    if browser is .Edge {
+        if caps.browser_option("goog:chromeOptions", "debuggerAddress") is .Some(dbg) {
+            if !dbg.is_null() {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Parse `LaunchOptions` from W3C WebDriver `Capabilities`.
+pub fn LaunchOptions.from_capabilities(
+    caps: thirtyfour.protocol.Capabilities,
+) -> LaunchOptions fails { thirtyfour.protocol.WebDriverError } {
+    let browser: thirtyfour.manager.BrowserKind = match browser_kind_from_caps_opt(caps) {
+        .Some(b) => b,
+        .None => {
+            let name_desc: str = match caps.get("browserName") {
+                .Some(v) => v.as_str() ?? v.encode(),
+                .None => "<missing>",
+            }
+            fail invalid_arg_err(
+                "direct Chrome launcher only supports Chrome/Chromium/Edge, got browserName='$name_desc'",
+            )
+        },
+    }
+    if caps.get("proxy") is .Some(pv) {
+        if !pv.is_null() {
+            fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                msg: "direct Chrome launcher does not support W3C 'proxy' capability",
+            }
+        }
+    }
+    let vendor_key: str = vendor_options_key(browser)
+    if caps.browser_option(vendor_key, "extensions") is .Some(ev) {
+        if !ev.is_null() && (!ev.is_array() || ev.len() > 0u64) {
+            fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                msg: "direct Chrome launcher does not support '$vendor_key.extensions' capability",
+            }
+        }
+    }
+
+    let accept_insecure: bool = false
+    if caps.get("acceptInsecureCerts") is .Some(v) {
+        if v.as_bool() is .Some(b) {
+            accept_insecure = b
+        }
+    } else if caps.get("acceptSslCerts") is .Some(v) {
+        if v.as_bool() is .Some(b) {
+            accept_insecure = b
+        }
+    }
+
+    let binary: Option<str> = match caps.browser_option(vendor_key, "binary") {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+    let prefs: Option<std.json.Value> = match caps.browser_option(vendor_key, "prefs") {
+        .Some(v) => if v.is_object() { .Some(v.to_owned()) } else { .None },
+        .None => .None,
+    }
+
+    let raw_args: Vec<str> = caps.browser_str_list(vendor_key, "args")
+    validate_chrome_user_args(raw_args)?
+
+    let headless: bool = false
+    let user_data_dir: Option<str> = .None
+    let extra_args: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    let n: u64 = raw_args.len()
+    while i < n {
+        let arg: str = raw_args[i].clone()
+        let trimmed: str = trim_leading_dashes(arg)
+        let lower_trimmed: str = std.text.lower(trimmed)
+        if lower_trimmed == "headless"
+            || lower_trimmed == "headless=new"
+            || lower_trimmed == "headless=old" {
+            headless = true
+            i += 1u64
+            continue
+        }
+        if lower_trimmed == "user-data-dir" {
+            if i + 1u64 < n {
+                user_data_dir = .Some(raw_args[i + 1u64].clone())
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+        if lower_trimmed.starts_with("user-data-dir=") {
+            let val: str = trimmed[14u64..trimmed.len()].clone()
+            if !val.is_empty() {
+                user_data_dir = .Some(move val)
+            }
+            i += 1u64
+            continue
+        }
+        if lower_trimmed == "ignore-certificate-errors" {
+            accept_insecure = true
+            i += 1u64
+            continue
+        }
+        if lower_trimmed == "remote-debugging-port" {
+            if i + 1u64 < n {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+        if lower_trimmed.starts_with("remote-debugging-port=") {
+            i += 1u64
+            continue
+        }
+        extra_args.push(move arg)
+        i += 1u64
+    }
+
+    LaunchOptions {
+        browser,
+        binary: move binary,
+        headless,
+        user_data_dir: move user_data_dir,
+        extra_args: move extra_args,
+        prefs: move prefs,
+        accept_insecure_certs: accept_insecure,
+    }
+}
+
+priv fn is_absolute_path(path: str) -> bool {
+    if path.starts_with("/") {
+        return true
+    }
+    if path.len() >= 3u64
+        && path.byte(1u64) == 58u8
+        && (path.byte(2u64) == 92u8 || path.byte(2u64) == 47u8) {
+        return true
+    }
+    false
+}
+
+priv fn is_executable_regular_file(
+    path: str,
+    is_windows: bool,
+) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if !(st.kind is .File) {
+        return false
+    }
+    if !is_windows && st.mode != 0u16 && (st.mode & POSIX_EXEC_MASK) == 0u16 {
+        return false
+    }
+    true
+}
+
+priv fn find_in_path_env(
+    cmd_name: str,
+    is_windows: bool,
+) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let path_env: str = match std.sys.Env.var("PATH") {
+        .Some(v) => move v,
+        .None => return .None,
+    }
+    let sep: str = if is_windows { ";" } else { ":" }
+    let dirs: Vec<str> = std.text.split(path_env, sep)
+    for dir in dirs {
+        if dir.is_empty() {
+            continue
+        }
+        let full: str = std.path.join(dir, cmd_name)
+        if is_executable_regular_file(full, is_windows) {
+            return .Some(move full)
+        }
+    }
+    .None
+}
+
+/// Resolve the Chrome/Chromium/Edge binary path from an explicit override or
+/// well-known host OS install locations and `PATH`, verifying that the candidate
+/// resolves to a regular executable file (not a directory or non-executable file).
+pub fn resolve_browser_binary(
+    browser: thirtyfour.manager.BrowserKind,
+    explicit: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Env } fails { thirtyfour.protocol.WebDriverError } {
+    if !(browser is .Chrome || browser is .Edge) {
+        fail invalid_arg_err("direct Chrome launcher only supports Chrome or Edge")
+    }
+    let platform: thirtyfour.manager.HostPlatform = thirtyfour.manager.HostPlatform.detect()
+    let is_win: bool = platform.is_windows()
+    if explicit is .Some(p) {
+        if !p.is_empty() {
+            if is_absolute_path(p) || p.contains("/") || p.contains("\\") {
+                if !is_executable_regular_file(p, is_win) {
+                    fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                        msg: "configured browser binary '$p' does not exist or is not an executable regular file",
+                    }
+                }
+                return p.clone()
+            }
+            if find_in_path_env(p, is_win) is .Some(found) {
+                return move found
+            }
+            fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                msg: "configured browser binary '$p' not found as an executable in PATH",
+            }
+        }
+    }
+    let candidates: Vec<str> = thirtyfour.manager.candidate_browser_paths(platform, browser)
+    for cand in candidates {
+        if is_absolute_path(cand) {
+            if is_executable_regular_file(cand, is_win) {
+                return cand.clone()
+            }
+        } else if find_in_path_env(cand, is_win) is .Some(found) {
+            return move found
+        }
+    }
+    fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+        msg: "could not find installed ${browser.display_name()} binary; set LaunchOptions.binary or install Chrome/Edge",
+    }
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_valid_token_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 45u8
+        || b == 95u8
+        || b == 46u8
+        || b == 126u8
+}
+
+priv fn parse_valid_port(port_str: str) -> Option<u16> {
+    if port_str.is_empty() || port_str.len() > 5u64 {
+        return .None
+    }
+    for i in 0u64..port_str.len() {
+        let b: u8 = port_str.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+    }
+    let port: u16 = try {
+        std.num.parse_u16(port_str)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if port == 0u16 {
+        return .None
+    }
+    .Some(port)
+}
+
+priv fn is_valid_devtools_browser_path(path: str) -> bool {
+    let prefix: str = "/devtools/browser/"
+    if !path.starts_with(prefix) {
+        return false
+    }
+    let token: str = path[prefix.len()..path.len()].clone()
+    if token.is_empty() || token == "." || token == ".." || token.contains("..") {
+        return false
+    }
+    for i in 0u64..token.len() {
+        if !is_valid_token_byte(token.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Strictly validate a discovered browser-level DevTools WebSocket URL:
+/// - scheme MUST be `"ws"` (never `"wss"`, `"http"`, etc.)
+/// - host MUST be a literal loopback address (`127.0.0.1` or `[::1]`, NOT `"localhost"`)
+/// - port MUST be `1..=65535`
+/// - no userinfo (`@`), query (`?`), fragment (`#`), whitespace, or control chars
+/// - path MUST match `/devtools/browser/<non-empty-single-token>`
+pub fn is_valid_devtools_ws_url(url: str) -> bool {
+    if !url.starts_with("ws://") {
+        return false
+    }
+    let rest: str = url[5u64..url.len()].clone()
+    if rest.is_empty() {
+        return false
+    }
+    for i in 0u64..rest.len() {
+        let b: u8 = rest.byte(i)
+        if b <= 32u8 || b >= 127u8 || b == 64u8 || b == 63u8 || b == 35u8 {
+            return false
+        }
+    }
+    let slash_idx: u64 = match (try std.text.find(rest, "/")) {
+        .Ok(idx) => idx,
+        .Err(_) => return false,
+    }
+    let authority: str = rest[0u64..slash_idx].clone()
+    let path: str = rest[slash_idx..rest.len()].clone()
+
+    // Validate loopback literal host + port
+    let port_str: str = if authority.starts_with("[::1]:") {
+        authority[6u64..authority.len()].clone()
+    } else if authority.starts_with("127.0.0.1:") {
+        authority[10u64..authority.len()].clone()
+    } else {
+        return false
+    }
+    if parse_valid_port(port_str) is .None {
+        return false
+    }
+
+    // Validate canonical `/devtools/browser/<token>` path
+    is_valid_devtools_browser_path(path)
+}
+
+/// Parse a validated loopback `ws://...` URL from Chrome stderr output containing
+/// `DevTools listening on ws://...`.
+pub fn parse_devtools_listening_line(text: str) -> Option<str> {
+    let marker: str = "DevTools listening on "
+    let lines: Vec<str> = std.text.lines(text)
+    for line in lines {
+        let idx_res: Result<u64, std.NotFound> = try {
+            .Ok(std.text.find(line, marker)?)
+        } catch {
+            err => .Err(err),
+        }
+        if idx_res is .Ok(idx) {
+            let start: u64 = idx + marker.len()
+            let tail: str = std.text.trim(line[start..line.len()])
+            let end: u64 = tail.len()
+            for i in 0u64..tail.len() {
+                if is_ascii_ws(tail.byte(i)) {
+                    end = i
+                    break
+                }
+            }
+            let url: str = tail[0u64..end].clone()
+            if is_valid_devtools_ws_url(url) {
+                return .Some(move url)
+            }
+        }
+    }
+    .None
+}
+
+/// Parse Chrome's `<user-data-dir>/DevToolsActivePort` file into a strictly
+/// validated loopback `ws://127.0.0.1:<port>/devtools/browser/<token>` URL.
+pub fn parse_devtools_active_port(text: str) -> Option<str> {
+    let lines: Vec<str> = std.text.lines(text)
+    if lines.len() < 2u64 {
+        return .None
+    }
+    let port_str: str = std.text.trim(lines[0u64])
+    let path_str: str = std.text.trim(lines[1u64])
+    let port: u16 = match parse_valid_port(port_str) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if !is_valid_devtools_browser_path(path_str) {
+        return .None
+    }
+    let url: str = "ws://127.0.0.1:${port}${path_str}"
+    if !is_valid_devtools_ws_url(url) {
+        return .None
+    }
+    .Some(move url)
+}
+
+/// Build the command-line flags passed to Chrome/Chromium/Edge after validating
+/// user-supplied `extra_args` against conflicting debug flags.
+pub fn build_chrome_args(
+    options: LaunchOptions,
+    profile_dir: str,
+) -> Vec<str> fails { thirtyfour.protocol.WebDriverError } {
+    validate_chrome_user_args(options.extra_args)?
+    let args: Vec<str> = Vec.new<str>()
+    args.push("--remote-debugging-port=0")
+    args.push("--user-data-dir=${profile_dir}")
+    args.push("--no-first-run")
+    args.push("--no-default-browser-check")
+    args.push("--disable-background-networking")
+    args.push("--disable-default-apps")
+    args.push("--disable-popup-blocking")
+    args.push("--disable-sync")
+    args.push("--metrics-recording-only")
+    args.push("--password-store=basic")
+    args.push("--use-mock-keychain")
+    if options.headless {
+        args.push("--headless=new")
+    }
+    if options.accept_insecure_certs {
+        args.push("--ignore-certificate-errors")
+    }
+    let i: u64 = 0u64
+    let n: u64 = options.extra_args.len()
+    while i < n {
+        let a: str = options.extra_args[i].clone()
+        let low: str = std.text.lower(trim_leading_dashes(a))
+        if low == "remote-debugging-port" || low == "user-data-dir" {
+            if i + 1u64 < n {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+        if low.starts_with("remote-debugging-port=")
+            || low.starts_with("user-data-dir=")
+            || low == "headless"
+            || low == "headless=new"
+            || low == "headless=old" {
+            i += 1u64
+            continue
+        }
+        if !args.contains(a) {
+            args.push(move a)
+        }
+        i += 1u64
+    }
+    args
+}

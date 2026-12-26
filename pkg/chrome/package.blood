@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+Package {
+    name: "thirtyfour.chrome"
+    caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "thirtyfour.protocol", source: .Path { path: "../protocol" } }
+        Dep { name: "thirtyfour.cdp", source: .Path { path: "../cdp" }, caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler] }
+        Dep { name: "thirtyfour.manager", source: .Path { path: "../manager" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

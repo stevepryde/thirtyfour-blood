@@ -1,0 +1,760 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.chrome
+
+priv const MAX_W3C_TIMEOUT_MS: u64 = 9_007_199_254_740_991u64
+
+priv fn parse_w3c_timeout_field(
+    v: view std.json.Value,
+    field: str,
+) -> Option<u64> fails { BridgeError } {
+    if v.is_null() {
+        return .None
+    }
+    let enc: str = v.encode()
+    if enc.contains(".") || enc.contains("e") || enc.contains("E") {
+        fail bridge_err(400u16, "invalid argument", "timeout '$field' must be null or a non-negative integer")
+    }
+    match v.as_u64() {
+        .Some(ms) => {
+            if ms > MAX_W3C_TIMEOUT_MS {
+                fail bridge_err(400u16, "invalid argument", "timeout '$field' exceeds MAX_SAFE_INTEGER")
+            }
+            .Some(ms)
+        },
+        .None => fail bridge_err(400u16, "invalid argument", "timeout '$field' must be null or a non-negative integer"),
+    }
+}
+
+priv fn dispatch_element_subroute(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    segs: Vec<str>,
+    body_opt: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let n: u64 = segs.len()
+    if n < 2u64 {
+        fail bridge_err(404u16, "unknown command", "unknown element route")
+    }
+    let elem_id: str = segs[1u64].clone()
+    if n == 2u64 && elem_id == "active" && (method is .Get) {
+        let (doc_sid, doc_oid, rel): (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool) = s.current_doc_object()?
+        let res: Result<thirtyfour.cdp.RemoteObject, BridgeError> = try {
+            .Ok(s.call_fn_remote_on(doc_sid, doc_oid, JS_GET_ACTIVE_ELEMENT, Vec.new<std.json.Value>(), false)?)
+        } catch {
+            err => .Err(err),
+        }
+        if rel {
+            release_object_on_quiet(mut s.cdp, doc_sid, doc_oid)
+        }
+        let obj: thirtyfour.cdp.RemoteObject = res?
+        match obj.object_id {
+            .Some(oid) => {
+                let eid: str = s.register_element_on(doc_sid, oid, false)?
+                return elem_ref_json(eid, false)
+            },
+            .None => fail bridge_err(404u16, "no such element", "no active element"),
+        }
+    }
+    if n < 3u64 {
+        fail bridge_err(404u16, "unknown command", "unknown element route")
+    }
+    let sub: str = segs[2u64].clone()
+    if n == 3u64 {
+        if method is .Post {
+            if sub == "click" { return handle_element_click(mut s, elem_id)? }
+            if sub == "clear" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                let _ = s.call_fn_value_or_dialog_on(
+                    rec.session_id,
+                    rec.object_id,
+                    JS_CLEAR,
+                    Vec.new<std.json.Value>(),
+                    15_000u64,
+                )?
+                return .Null
+            }
+            if sub == "value" { return handle_element_send_keys(mut s, elem_id, body_opt)? }
+            if sub == "element" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                let (u, v): (str, str) = parse_locator_body(body_opt)?
+                return s.find_one_from(rec.session_id, rec.object_id, false, u, v)?
+            }
+            if sub == "elements" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                let (u, v): (str, str) = parse_locator_body(body_opt)?
+                return s.find_all_from(rec.session_id, rec.object_id, false, u, v)?
+            }
+        } else if method is .Get {
+            if sub == "text" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                return s.call_fn_value_on(rec.session_id, rec.object_id, JS_GET_TEXT, Vec.new<std.json.Value>())?
+            }
+            if sub == "name" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                return s.call_fn_value_on(rec.session_id, rec.object_id, JS_GET_TAG_NAME, Vec.new<std.json.Value>())?
+            }
+            if sub == "rect" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                return s.call_fn_value_on(rec.session_id, rec.object_id, JS_GET_RECT, Vec.new<std.json.Value>())?
+            }
+            if sub == "displayed" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                return s.call_fn_value_on(rec.session_id, rec.object_id, JS_IS_DISPLAYED, Vec.new<std.json.Value>())?
+            }
+            if sub == "enabled" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                return s.call_fn_value_on(rec.session_id, rec.object_id, JS_IS_ENABLED, Vec.new<std.json.Value>())?
+            }
+            if sub == "selected" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                return s.call_fn_value_on(rec.session_id, rec.object_id, JS_IS_SELECTED, Vec.new<std.json.Value>())?
+            }
+            if sub == "screenshot" {
+                return handle_element_screenshot(mut s, elem_id)?
+            }
+            if sub == "shadow" {
+                let rec: ElementRecord = s.lookup_element(elem_id)?
+                let sr: thirtyfour.cdp.RemoteObject = s.call_fn_remote_on(
+                    rec.session_id,
+                    rec.object_id,
+                    JS_GET_SHADOW_ROOT,
+                    Vec.new<std.json.Value>(),
+                    false,
+                )?
+                match sr.object_id {
+                    .Some(oid) => {
+                        let sid: str = s.register_element_on(rec.session_id, oid, true)?
+                        return elem_ref_json(sid, true)
+                    },
+                    .None => fail bridge_err(404u16, "no such shadow root", "no shadow root"),
+                }
+            }
+        }
+    }
+    if n == 4u64 && (method is .Get) {
+        let name: str = segs[3u64].clone()
+        let rec: ElementRecord = s.lookup_element(elem_id)?
+        let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        args.push(call_arg_value(thirtyfour.protocol.val_str(name)))
+        if sub == "attribute" {
+            return s.call_fn_value_on(rec.session_id, rec.object_id, JS_GET_ATTRIBUTE, args)?
+        }
+        if sub == "property" {
+            return s.call_fn_value_on(rec.session_id, rec.object_id, JS_GET_PROPERTY, args)?
+        }
+        if sub == "css" {
+            return s.call_fn_value_on(rec.session_id, rec.object_id, JS_GET_CSS_VALUE, args)?
+        }
+    }
+    fail bridge_err(404u16, "unknown command", "unsupported element command")
+}
+
+priv fn dispatch_alert_subroute(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    sub: str,
+    body_opt: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    s.poll_dialog_events(250u64)
+    let dlg: ActiveDialog = match s.active_dialog {
+        .Some(d) => d.clone(),
+        .None => fail bridge_err(404u16, "no such alert", "no alert is currently open"),
+    }
+    if sub == "text" && (method is .Get) {
+        return thirtyfour.protocol.val_str(dlg.message)
+    }
+    if (sub == "text" || sub == "value") && (method is .Post) {
+        if !(dlg.dialog_type is .Prompt) {
+            fail bridge_err(
+                400u16,
+                "element not interactable",
+                "user prompt of type '${dlg.dialog_type.as_str()}' cannot accept text",
+            )
+        }
+        let body: std.json.Value = parse_body_obj(body_opt)?
+        let text: str = match body.get_view("text") {
+            .Some(tv) => match tv.as_str() {
+                .Some(st) => move st,
+                .None => fail bridge_err(400u16, "invalid argument", "'text' for alert must be a string"),
+            },
+            .None => fail bridge_err(400u16, "invalid argument", "missing 'text' for alert"),
+        }
+        s.active_dialog = .Some(ActiveDialog {
+            prompt_input: .Some(move text),
+            ..dlg
+        })
+        return .Null
+    }
+    if sub == "accept" && (method is .Post) {
+        let prompt_text: Option<str> = dlg.prompt_input
+        try {
+            s.cdp.page_handle_javascript_dialog(thirtyfour.cdp.PageHandleJavaScriptDialog {
+                accept: true,
+                prompt_text,
+            })?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        s.active_dialog = .None
+        return .Null
+    }
+    if sub == "dismiss" && (method is .Post) {
+        try {
+            s.cdp.page_handle_javascript_dialog(thirtyfour.cdp.PageHandleJavaScriptDialog {
+                accept: false,
+            })?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        s.active_dialog = .None
+        return .Null
+    }
+    fail bridge_err(404u16, "unknown command", "unknown alert route '$sub'")
+}
+
+priv fn dispatch_cookie_subroute(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    segs: Vec<str>,
+    body_opt: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    if segs.len() == 1u64 {
+        if method is .Get {
+            let (cur_url, _): (str, str) = match active_document_http_origin(mut s)? {
+                .Some(pair) => move pair,
+                .None => return thirtyfour.protocol.val_list(Vec.new<std.json.Value>()),
+            }
+            let cookies: Vec<thirtyfour.cdp.Cookie> = try {
+                s.cdp.network_get_cookies(thirtyfour.cdp.NetworkGetCookies {
+                    urls: .Some([cur_url]),
+                })?
+            } catch {
+                err => fail cdp_to_bridge_err(err),
+            }
+            let out: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(cookies.len())
+            for c in move cookies {
+                out.push(cdp_cookie_to_w3c_json(c))
+            }
+            return thirtyfour.protocol.val_list(move out)
+        }
+        if method is .Post {
+            return handle_add_cookie(mut s, body_opt)?
+        }
+        if method is .Delete {
+            // Document-scoped delete all cookies: delete ONLY cookies visible to the active URL.
+            let (cur_url, _): (str, str) = match active_document_http_origin(mut s)? {
+                .Some(pair) => move pair,
+                .None => return .Null,
+            }
+            let cookies: Vec<thirtyfour.cdp.Cookie> = try {
+                s.cdp.network_get_cookies(thirtyfour.cdp.NetworkGetCookies {
+                    urls: .Some([cur_url]),
+                })?
+            } catch {
+                err => fail cdp_to_bridge_err(err),
+            }
+            for c in move cookies {
+                try {
+                    s.cdp.network_delete_cookies(thirtyfour.cdp.NetworkDeleteCookies {
+                        name: c.name,
+                        domain: .Some(c.domain),
+                        path: .Some(c.path),
+                    })?
+                } catch {
+                    err => fail cdp_to_bridge_err(err),
+                }
+            }
+            return .Null
+        }
+    }
+    if segs.len() == 2u64 {
+        let name: str = segs[1u64].clone()
+        if method is .Get {
+            let (cur_url, _): (str, str) = match active_document_http_origin(mut s)? {
+                .Some(pair) => move pair,
+                .None => fail bridge_err(404u16, "no such cookie", "no cookie named '$name'"),
+            }
+            let cookies: Vec<thirtyfour.cdp.Cookie> = try {
+                s.cdp.network_get_cookies(thirtyfour.cdp.NetworkGetCookies {
+                    urls: .Some([cur_url]),
+                })?
+            } catch {
+                err => fail cdp_to_bridge_err(err),
+            }
+            for c in move cookies {
+                if c.name == name {
+                    return cdp_cookie_to_w3c_json(c)
+                }
+            }
+            fail bridge_err(404u16, "no such cookie", "no cookie named '$name'")
+        }
+        if method is .Delete {
+            let (cur_url, _): (str, str) = match active_document_http_origin(mut s)? {
+                .Some(pair) => move pair,
+                .None => return .Null,
+            }
+            let cookies: Vec<thirtyfour.cdp.Cookie> = try {
+                s.cdp.network_get_cookies(thirtyfour.cdp.NetworkGetCookies {
+                    urls: .Some([cur_url]),
+                })?
+            } catch {
+                err => fail cdp_to_bridge_err(err),
+            }
+            for c in move cookies {
+                if c.name == name {
+                    try {
+                        s.cdp.network_delete_cookies(thirtyfour.cdp.NetworkDeleteCookies {
+                            name: c.name,
+                            domain: .Some(c.domain),
+                            path: .Some(c.path),
+                        })?
+                    } catch {
+                        err => fail cdp_to_bridge_err(err),
+                    }
+                }
+            }
+            return .Null
+        }
+    }
+    fail bridge_err(404u16, "unknown command", "unknown cookie route")
+}
+
+priv fn dispatch_window_subroute(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    segs: Vec<str>,
+    body_opt: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    if segs.len() == 1u64 {
+        if method is .Get {
+            if !s.active_window_open {
+                fail bridge_err(404u16, "no such window", "current window has been closed")
+            }
+            return thirtyfour.protocol.val_str(s.active_target_id.id)
+        }
+        if method is .Post {
+            let body: std.json.Value = parse_body_obj(body_opt)?
+            let handle: str = match body.get_view("handle") {
+                .Some(hv) => match hv.as_str() {
+                    .Some(h) => move h,
+                    .None => fail bridge_err(400u16, "invalid argument", "'handle' must be a string"),
+                },
+                .None => fail bridge_err(400u16, "invalid argument", "missing 'handle'"),
+            }
+            switch_to_target(mut s, handle)?
+            return .Null
+        }
+        if method is .Delete {
+            if !s.active_window_open {
+                fail bridge_err(404u16, "no such window", "current window has already been closed")
+            }
+            let closing: str = s.active_target_id.id.clone()
+            try {
+                let _closed = s.cdp.close_target_root(s.active_target_id.clone())?
+            } catch {
+                err => fail cdp_to_bridge_err(err),
+            }
+            let _ = s.target_sessions.remove(closing)
+            s.purge_elements(closing, .None, false)
+            clear_frame_stack(mut s)
+            s.active_dialog = .None
+            s.active_window_open = false
+            s.cdp.set_active_session(.None)
+            let remaining: Vec<str> = list_page_handles(mut s)?
+            return thirtyfour.protocol.val_str_list(remaining)
+        }
+    }
+    if segs.len() == 2u64 {
+        let sub: str = segs[1u64].clone()
+        if sub == "handles" && (method is .Get) {
+            return thirtyfour.protocol.val_str_list(list_page_handles(mut s)?)
+        }
+        if sub == "new" && (method is .Post) {
+            let body: std.json.Value = parse_body_obj(body_opt)?
+            let kind: str = match body.get_view("type") {
+                .Some(tv) => {
+                    if tv.is_null() {
+                        "tab"
+                    } else {
+                        match tv.as_str() {
+                            .Some(k) => {
+                                if k != "tab" && k != "window" {
+                                    fail bridge_err(400u16, "invalid argument", "'type' must be 'tab' or 'window'")
+                                }
+                                move k
+                            },
+                            .None => fail bridge_err(400u16, "invalid argument", "'type' must be 'tab' or 'window'"),
+                        }
+                    }
+                },
+                .None => "tab",
+            }
+            let new_win_flag: Option<bool> = .Some(kind == "window")
+            let tid: thirtyfour.cdp.TargetId = try {
+                s.cdp.create_target_with_options("about:blank", .None, new_win_flag)?
+            } catch {
+                err => fail cdp_to_bridge_err(err),
+            }
+            let out = std.json.object()
+            out.push("handle", thirtyfour.protocol.val_str(tid.id))
+            out.push("type", thirtyfour.protocol.val_str(kind))
+            return out.finish()
+        }
+        if !s.active_window_open {
+            fail bridge_err(404u16, "no such window", "current window has been closed")
+        }
+        if sub == "rect" && (method is .Get) {
+            return handle_window_rect_get(mut s)?
+        }
+        if sub == "rect" && (method is .Post) {
+            return handle_window_rect_set(mut s, body_opt)?
+        }
+        if sub == "maximize" && (method is .Post) {
+            return handle_window_state(mut s, .Maximized)?
+        }
+        if sub == "minimize" && (method is .Post) {
+            return handle_window_state(mut s, .Minimized)?
+        }
+        if sub == "fullscreen" && (method is .Post) {
+            return handle_window_state(mut s, .Fullscreen)?
+        }
+    }
+    fail bridge_err(404u16, "unknown command", "unknown window route")
+}
+
+priv fn dispatch_extension_subroute(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    segs: Vec<str>,
+    body_opt: Option<str>,
+) -> Option<std.json.Value>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let head: str = segs[0u64].clone()
+    let n: u64 = segs.len()
+    if head == "goog" && n == 3u64 && segs[1u64] == "cdp" && segs[2u64] == "execute" && (method is .Post) {
+        let body: std.json.Value = parse_body_obj(body_opt)?
+        let cmd_name: str = match body.get_view("cmd") {
+            .Some(cv) => match cv.as_str() {
+                .Some(c) => move c,
+                .None => fail bridge_err(400u16, "invalid argument", "'cmd' must be a string"),
+            },
+            .None => fail bridge_err(400u16, "invalid argument", "missing 'cmd'"),
+        }
+        let params: std.json.Value = match body.get_view("params") {
+            .Some(pv) => pv.to_owned(),
+            .None => thirtyfour.protocol.obj_empty(),
+        }
+        let res: std.json.Value = try {
+            if cmd_name.starts_with("Browser.") || cmd_name.starts_with("Target.") {
+                s.cdp.send_root_raw(cmd_name, params)?
+            } else {
+                s.cdp.send_raw(cmd_name, params)?
+            }
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        return .Some(move res)
+    }
+    if head == "thirtyfour" && n == 3u64 && segs[1u64] == "browser_context" && (method is .Post) {
+        let action: str = segs[2u64].clone()
+        if action == "create" {
+            let bc: thirtyfour.cdp.BrowserContextId = try {
+                s.create_browser_context()?
+            } catch {
+                err => fail bridge_err(500u16, "unknown error", std.text.show(err)),
+            }
+            let out = std.json.object()
+            out.push("browserContextId", thirtyfour.protocol.val_str(bc.id))
+            return .Some(out.finish())
+        }
+        if action == "dispose" {
+            let body: std.json.Value = parse_body_obj(body_opt)?
+            let bc_id: str = match body.get_view("browserContextId") {
+                .Some(v) => v.as_str() ?? "",
+                .None => fail bridge_err(400u16, "invalid argument", "missing 'browserContextId'"),
+            }
+            try {
+                s.dispose_browser_context(thirtyfour.cdp.BrowserContextId.new(bc_id))?
+            } catch {
+                err => fail bridge_err(500u16, "unknown error", std.text.show(err)),
+            }
+            return .Some(.Null)
+        }
+        if action == "new_tab" {
+            let body: std.json.Value = parse_body_obj(body_opt)?
+            let bc_id: str = match body.get_view("browserContextId") {
+                .Some(v) => v.as_str() ?? "",
+                .None => fail bridge_err(400u16, "invalid argument", "missing 'browserContextId'"),
+            }
+            let tid: thirtyfour.cdp.TargetId = try {
+                s.new_tab_in_context(thirtyfour.cdp.BrowserContextId.new(bc_id))?
+            } catch {
+                err => fail bridge_err(500u16, "unknown error", std.text.show(err)),
+            }
+            let out = std.json.object()
+            out.push("handle", thirtyfour.protocol.val_str(tid.id))
+            return .Some(out.finish())
+        }
+    }
+    if head == "log" {
+        if n == 2u64 && segs[1u64] == "types" && (method is .Get) {
+            return .Some(thirtyfour.protocol.val_str_list(["browser"]))
+        }
+        if n == 1u64 && (method is .Post) {
+            let body: std.json.Value = parse_body_obj(body_opt)?
+            let log_type: str = match body.get_view("type") {
+                .Some(v) => match v.as_str() {
+                    .Some(lt) => move lt,
+                    .None => fail bridge_err(400u16, "invalid argument", "'type' must be a string"),
+                },
+                .None => fail bridge_err(400u16, "invalid argument", "missing 'type'"),
+            }
+            if log_type != "browser" {
+                fail bridge_err(400u16, "invalid argument", "unsupported log type '$log_type'")
+            }
+            s.drain_internal_events()
+            let drained: Vec<std.json.Value> = std.mem.replace(
+                mut s.browser_logs,
+                Vec.new<std.json.Value>(),
+            )
+            return .Some(thirtyfour.protocol.val_list(move drained))
+        }
+    }
+    .None
+}
+
+priv fn route_allowed_while_dialog_open(
+    method: thirtyfour.protocol.RequestMethod,
+    segs: Vec<str>,
+) -> bool {
+    let n: u64 = segs.len()
+    if n == 0u64 && (method is .Delete) {
+        return true
+    }
+    if n == 0u64 {
+        return false
+    }
+    let head: str = segs[0u64].clone()
+    if head == "status" && n == 1u64 && (method is .Get) {
+        return true
+    }
+    if head == "alert" {
+        return true
+    }
+    if head == "goog" && n == 3u64 && segs[1u64] == "cdp" && segs[2u64] == "execute" {
+        return true
+    }
+    false
+}
+
+priv fn route_requires_open_window(
+    method: thirtyfour.protocol.RequestMethod,
+    segs: Vec<str>,
+) -> bool {
+    let n: u64 = segs.len()
+    if n == 0u64 {
+        return false
+    }
+    let head: str = segs[0u64].clone()
+    if head == "status" || head == "timeouts" || head == "goog" || head == "thirtyfour" {
+        return false
+    }
+    if head == "window" {
+        if n == 1u64 && (method is .Post) {
+            return false
+        }
+        if n == 2u64 && (segs[1u64] == "handles" || segs[1u64] == "new") {
+            return false
+        }
+    }
+    true
+}
+
+/// Top-level route dispatcher for `DirectSession.dispatch`.
+pub fn dispatch_route(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    route: NormalizedRoute,
+    body_opt: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { BridgeError } {
+    let segs: Vec<str> = route.segments
+    let n: u64 = segs.len()
+
+    // Non-blocking check for any dialog event already waiting on the wire.
+    if s.active_window_open {
+        s.poll_dialog_events(0u64)
+    }
+    if s.active_dialog is .Some(dlg) {
+        if !route_allowed_while_dialog_open(method, segs) {
+            fail bridge_err(
+                500u16,
+                "unexpected alert open",
+                "unexpected alert open: {Alert text : ${dlg.message}}",
+            )
+        }
+    }
+
+    if n == 0u64 {
+        if method is .Delete {
+            return .Null
+        }
+        fail bridge_err(404u16, "unknown command", "empty route")
+    }
+    let head: str = segs[0u64].clone()
+    if head == "status" && n == 1u64 && (method is .Get) {
+        let out = std.json.object()
+        out.push("ready", thirtyfour.protocol.val_bool(true))
+        out.push("message", thirtyfour.protocol.val_str("thirtyfour.chrome ready"))
+        return out.finish()
+    }
+    if head == "timeouts" && n == 1u64 {
+        if method is .Get {
+            return s.timeouts.to_json()
+        }
+        if method is .Post {
+            let body: std.json.Value = parse_body_obj(body_opt)?
+            let next_script: Option<Option<u64>> = match body.get_view("script") {
+                .Some(v) => .Some(parse_w3c_timeout_field(v, "script")?),
+                .None => .None,
+            }
+            let next_page_load: Option<Option<u64>> = match body.get_view("pageLoad") {
+                .Some(v) => .Some(parse_w3c_timeout_field(v, "pageLoad")?),
+                .None => .None,
+            }
+            let next_implicit: Option<Option<u64>> = match body.get_view("implicit") {
+                .Some(v) => .Some(parse_w3c_timeout_field(v, "implicit")?),
+                .None => .None,
+            }
+            if next_script is .Some(val) {
+                s.timeouts.set_script(val)
+            }
+            if next_page_load is .Some(val) {
+                s.timeouts.set_page_load(val)
+            }
+            if next_implicit is .Some(val) {
+                s.timeouts.set_implicit(val)
+            }
+            return .Null
+        }
+    }
+
+    if !s.active_window_open && route_requires_open_window(method, segs) {
+        fail bridge_err(404u16, "no such window", "current window has been closed; switch to another handle")
+    }
+
+    if head == "url" && n == 1u64 {
+        if method is .Post { return handle_navigate(mut s, body_opt)? }
+        if method is .Get { return thirtyfour.protocol.val_str(eval_page_str(mut s, "window.location.href")?) }
+    }
+    if head == "title" && n == 1u64 && (method is .Get) {
+        return thirtyfour.protocol.val_str(eval_page_str(mut s, "document.title")?)
+    }
+    if head == "source" && n == 1u64 && (method is .Get) {
+        return thirtyfour.protocol.val_str(
+            eval_page_str(mut s, "document.documentElement ? document.documentElement.outerHTML : ''")?,
+        )
+    }
+    if head == "back" && n == 1u64 && (method is .Post) { return handle_history_step(mut s, -1i64)? }
+    if head == "forward" && n == 1u64 && (method is .Post) { return handle_history_step(mut s, 1i64)? }
+    if head == "refresh" && n == 1u64 && (method is .Post) { return handle_refresh(mut s)? }
+    if head == "window" { return dispatch_window_subroute(mut s, method, segs, body_opt)? }
+    if head == "frame" {
+        if n == 1u64 && (method is .Post) { return handle_switch_frame(mut s, body_opt)? }
+        if n == 2u64 && segs[1u64] == "parent" && (method is .Post) {
+            if !s.frame_stack.is_empty() {
+                let last_idx: u64 = s.frame_stack.len() - 1u64
+                if (try s.frame_stack.remove(last_idx)) is .Ok(entry) {
+                    if entry.owns_session {
+                        s.purge_elements_local(s.active_target_id.id, .Some(entry.frame_id))
+                        s.clear_frame_contexts_for_session(entry.session_id)
+                        let _det: bool = try {
+                            s.cdp.detach_session_with_timeout_opt(entry.session_id, .Some(5_000u64))?
+                            true
+                        } catch {
+                            thirtyfour.cdp.Error { .. } => false,
+                        }
+                    }
+                }
+            }
+            return .Null
+        }
+    }
+    if head == "element" {
+        if n == 1u64 && (method is .Post) {
+            let (u, v): (str, str) = parse_locator_body(body_opt)?
+            let (doc_sid, doc_oid, rel): (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool) = s.current_doc_object()?
+            let res: Result<std.json.Value, BridgeError> = try {
+                .Ok(s.find_one_from(doc_sid, doc_oid, false, u, v)?)
+            } catch {
+                err => .Err(err),
+            }
+            if rel { release_object_on_quiet(mut s.cdp, doc_sid, doc_oid) }
+            return res?
+        }
+        return dispatch_element_subroute(mut s, method, segs, body_opt)?
+    }
+    if head == "elements" && n == 1u64 && (method is .Post) {
+        let (u, v): (str, str) = parse_locator_body(body_opt)?
+        let (doc_sid, doc_oid, rel): (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool) = s.current_doc_object()?
+        let res: Result<std.json.Value, BridgeError> = try {
+            .Ok(s.find_all_from(doc_sid, doc_oid, false, u, v)?)
+        } catch {
+            err => .Err(err),
+        }
+        if rel { release_object_on_quiet(mut s.cdp, doc_sid, doc_oid) }
+        return res?
+    }
+    if head == "shadow" && n == 3u64 && (method is .Post) {
+        let sid: str = segs[1u64].clone()
+        let sub: str = segs[2u64].clone()
+        let rec: ElementRecord = s.lookup_shadow_root(sid)?
+        let (u, v): (str, str) = parse_locator_body(body_opt)?
+        if sub == "element" { return s.find_one_from(rec.session_id, rec.object_id, true, u, v)? }
+        if sub == "elements" { return s.find_all_from(rec.session_id, rec.object_id, true, u, v)? }
+    }
+    if head == "execute" && n == 2u64 && (method is .Post) {
+        if segs[1u64] == "sync" { return handle_execute_script(mut s, body_opt, false)? }
+        if segs[1u64] == "async" { return handle_execute_script(mut s, body_opt, true)? }
+    }
+    if head == "cookie" { return dispatch_cookie_subroute(mut s, method, segs, body_opt)? }
+    if head == "alert" && n == 2u64 { return dispatch_alert_subroute(mut s, method, segs[1u64], body_opt)? }
+    if head == "screenshot" && n == 1u64 && (method is .Get) {
+        let shot: thirtyfour.cdp.ScreenshotData = try {
+            s.cdp.page_capture_screenshot(thirtyfour.cdp.PageCaptureScreenshot { format: .Some(.Png) })?
+        } catch {
+            err => fail cdp_to_bridge_err(err),
+        }
+        return thirtyfour.protocol.val_str(shot.data)
+    }
+    if head == "print" && n == 1u64 && (method is .Post) { return handle_print_pdf(mut s, body_opt)? }
+    if head == "actions" && n == 1u64 {
+        if method is .Post {
+            let body: std.json.Value = parse_body_obj(body_opt)?
+            let acts: std.json.Value = match body.get_view("actions") {
+                .Some(v) => v.to_owned(),
+                .None => fail bridge_err(400u16, "invalid argument", "missing 'actions'"),
+            }
+            perform_w3c_actions(mut s, acts)?
+            return .Null
+        }
+        if method is .Delete {
+            release_w3c_actions(mut s)?
+            return .Null
+        }
+    }
+    if dispatch_extension_subroute(mut s, method, segs, body_opt)? is .Some(ext_val) {
+        return move ext_val
+    }
+    fail bridge_err(404u16, "unknown command", "unknown command: ${method} /${route.raw_rel}")
+}
