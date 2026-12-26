@@ -1,5 +1,7 @@
 # Thirtyfour for Blood
 
+> **Using Rust?** See the original Rust crate at [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour).
+
 **Thirtyfour** — a complete W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed browser driver, testing, and component-automation library and CLI toolkit ported to [Blood `0.0.22`](https://github.com/anomalyco/blood).
 
 Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with **100% pure Blood (zero custom C FFI)**, strict package-level capability isolation, and explicit linear resource ownership.
