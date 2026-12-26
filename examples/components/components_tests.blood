@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace example.components
+
+priv layer StubComponentHttp: thirtyfour.WebDriverHttp {
+    fn send(req: thirtyfour.WireRequest) -> thirtyfour.WireResponse fails { thirtyfour.protocol.WebDriverError } {
+        let body: str = if req.url.ends_with("/elements") {
+            match req.body {
+                .Some(b) => {
+                    if b.contains("ul.results > li") {
+                        r#"{"value":[{"element-6066-11e4-a52e-4f735466cecf":"li-1"},{"element-6066-11e4-a52e-4f735466cecf":"li-2"}]}"#
+                    } else if b.contains("checkbox") {
+                        r#"{"value":[{"element-6066-11e4-a52e-4f735466cecf":"cb-input"}]}"#
+                    } else {
+                        r#"{"value":[{"element-6066-11e4-a52e-4f735466cecf":"cb-label"}]}"#
+                    }
+                },
+                .None => r#"{"value":[]}"#,
+            }
+        } else if req.url.ends_with("/name") {
+            r#"{"value":"input"}"#
+        } else if req.url.ends_with("/property/checked") {
+            r#"{"value":"true"}"#
+        } else if req.url.ends_with("/text") {
+            r#"{"value":"Enable alerts"}"#
+        } else {
+            r#"{"value":null}"#
+        }
+        thirtyfour.WireResponse {
+            status: 200u16,
+            body: std.bytes.of_str(body),
+        }
+    }
+}
+
+test "generated CheckboxComponent and SearchPanel construct, resolve, expose base_element, and release cleanly" {
+    provide { std.sys.Clock.Fixed, StubComponentHttp } {
+        let handle: thirtyfour.SessionHandle = thirtyfour.SessionHandle.new(
+            "http://127.0.0.1:4444",
+            thirtyfour.protocol.SessionId.new("sess-1"),
+            thirtyfour.protocol.Capabilities.new(),
+            thirtyfour.protocol.WebDriverConfig.default(),
+            .None,
+        )
+
+        let cb_base: thirtyfour.WebElement =
+            thirtyfour.WebElement.new(thirtyfour.protocol.ElementId.new("opt-root"), handle)
+        let checkbox: CheckboxComponent = CheckboxComponent.new(cb_base)
+        defer CheckboxComponent.release(move checkbox)
+        assert thirtyfour.Component.base_element(checkbox).element_id().id == "opt-root"
+        assert checkbox.label.text()? == "Enable alerts"
+        assert checkbox.is_ticked()?
+
+        let panel_base: thirtyfour.WebElement =
+            thirtyfour.WebElement.new(thirtyfour.protocol.ElementId.new("search-root"), handle)
+        let panel: SearchPanel = SearchPanel.new(panel_base)
+        defer SearchPanel.release(move panel)
+        assert thirtyfour.Component.base_element(panel).element_id().id == "search-root"
+        assert panel.result_count()? == 2u64
+    }
+}

@@ -2,27 +2,123 @@
 
 **Thirtyfour** — a complete W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed browser driver, testing, and component-automation library and CLI toolkit ported to [Blood `0.0.22`](https://github.com/anomalyco/blood).
 
-Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with 100% pure Blood (zero custom C FFI) and strict capability isolation.
+Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with **100% pure Blood (zero custom C FFI)**, strict package-level capability isolation, and explicit linear resource ownership.
 
-> **Working with an AI coding agent?** See [`AGENTS.md`](AGENTS.md), [`docs/ai-quickstart.md`](docs/ai-quickstart.md), and [`docs/llms.txt`](docs/llms.txt).
+> **Working with an AI coding agent?** See [`AGENTS.md`](AGENTS.md), [`docs/ai-quickstart.md`](docs/ai-quickstart.md), [`docs/reliable-tests.md`](docs/reliable-tests.md), [`docs/llms.txt`](docs/llms.txt), and [`docs/llms-full.txt`](docs/llms-full.txt).
 
-## Packages
+## Quick Example
+
+```blood
+namespace demo
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { thirtyfour.WebDriverHttp.Live } {
+            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+            caps.set_headless()
+            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+            let res = thirtyfour.run_browser_test(
+                || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+                    try thirtyfour.WebDriver.managed_live(raw_caps)
+                },
+                |mut driver: thirtyfour.WebDriver| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                    try {
+                        driver.goto("https://wikipedia.org")?
+                        let form = driver
+                            .query(thirtyfour.protocol.By.Id("search-form"))
+                            .desc("Wikipedia search form")
+                            .single()?
+                        form.query(thirtyfour.protocol.By.Css("input[id='searchInput']"))
+                            .desc("search input")
+                            .single()?
+                            .send_keys(thirtyfour.protocol.TypingData.from_str("Selenium"))?
+                        form.query(thirtyfour.protocol.By.Css("button[type='submit']"))
+                            .desc("search submit button")
+                            .single()?
+                            .click_when_ready()?
+                        driver
+                            .query(thirtyfour.protocol.By.ClassName("firstHeading"))
+                            .with_text(thirtyfour.protocol.StringMatch.contains("Selenium"))
+                            .and_displayed()
+                            .desc("article heading")
+                            .single()?
+                            .text()?
+                    }
+                },
+            )
+            match move res {
+                .Ok(_) => 0u8,
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("failed: ${std.text.show(err)}")
+                    1u8
+                },
+            }
+        }
+    }
+}
+```
+
+## Workspace Packages
 
 | Package | Path | Capabilities | Purpose |
 | --- | --- | --- | --- |
-| `thirtyfour.protocol` | `pkg/protocol` | `[]` (pure) | W3C commands, capabilities (Chrome, Firefox, Edge, Safari, Opera, IE), actions, keys, cookies, print, errors, `StringMatch` |
-| `thirtyfour.cdp` | `pkg/cdp` | Net/FS/Clock | Typed Chrome DevTools Protocol (12 curated domains) + HTTP & WebSocket event `CdpSession` |
-| `thirtyfour.bidi` | `pkg/bidi` | Net/FS/Clock | Typed W3C WebDriver BiDi (11 modules) + WebSocket event multiplexer |
-| `thirtyfour.manager` | `pkg/manager` | Net/FS/Process/Env | Auto-download, cache, spawn, health-check, startup-retry, and graceful shutdown for `chromedriver` / `geckodriver` / `msedgedriver` |
-| `thirtyfour` | `pkg/thirtyfour` | Full client | `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`, `ChromeDevTools`, `run_browser_test`, `FailureArtifactCollector` |
-| `thirtyfour.cli` | `pkg/cli` | CLI | `thirtyfour` binary: `driver`, `doctor`, `probe`, `component-gen` (Blood equivalent of `thirtyfour-macros`) |
+| `thirtyfour.protocol` | `pkg/protocol` | `[]` (pure) | W3C commands, capabilities (Chrome, Chromium, Firefox, Edge, Safari, Opera, IE), actions, keys, cookies, print, errors, `StringMatch` |
+| `thirtyfour.cdp` | `pkg/cdp` | Net/FS/Clock | Typed Chrome DevTools Protocol (12 curated domains) + HTTP & WebSocket flat-mode `Session` |
+| `thirtyfour.bidi` | `pkg/bidi` | Net/FS/Clock | Typed W3C WebDriver BiDi (11 modules, 63 commands, 24 events) + WebSocket event multiplexer |
+| `thirtyfour.manager` | `pkg/manager` | Net/FS/Process/Env | Auto-download, cache, spawn, `/status` readiness, startup-retry, and graceful shutdown for `chromedriver` / `geckodriver` / `msedgedriver` |
+| `thirtyfour` | `pkg/thirtyfour` | Full client | Pluggable `WebDriverHttp`, linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_browser_test`, `FailureArtifactCollector` |
+| `thirtyfour.cli` | `pkg/cli` | CLI | `thirtyfour` binary: `component-gen`, `doctor`, `driver`, `probe`, `version`, `help` |
 
-## Quick Verification
+## CLI Usage
+
+Build and run the `thirtyfour` CLI binary:
+
+```sh
+blood build thirtyfour.cli.main -o out/thirtyfour
+
+./out/thirtyfour version
+./out/thirtyfour doctor --json
+./out/thirtyfour driver cache-dir
+./out/thirtyfour driver list --json
+./out/thirtyfour driver install chrome --version match-local
+./out/thirtyfour driver clean --browser chrome
+./out/thirtyfour probe http://127.0.0.1:9515 --json
+./out/thirtyfour component-gen examples/components/main.blood
+```
+
+## Runnable Examples
+
+All 6 example packages under [`examples/`](examples/) are workspace members checked and linted with zero findings:
+
+- [`examples/basic_wikipedia`](examples/basic_wikipedia/main.blood) — `WebDriver.managed_live`, `run_browser_test`, scoped queries, `click_when_ready`.
+- [`examples/queries_and_waits`](examples/queries_and_waits/main.blood) — `.or()`, `.nowait()`, `.wait()`, `.not_exists()`, `.wait_until_gone()`, `ElementWaiter`, `SelectElement`, custom poller.
+- [`examples/components`](examples/components/main.blood) — `Component` structs with `ElementResolverSingle`/`Multi` and `/// @component` / `/// @by(...)` annotations.
+- [`examples/cdp_devtools`](examples/cdp_devtools/main.blood) — HTTP `CdpClient`, `Network.emulateNetworkConditions`, `WebElement` CDP ID bridges, and WebSocket `thirtyfour.cdp.Session` events.
+- [`examples/bidi_events`](examples/bidi_events/main.blood) — `enable_bidi()`, `browsingContext`, `log.entryAdded`, and `network.beforeRequestSent` interception.
+- [`examples/remote_and_options`](examples/remote_and_options/main.blood) — External Selenium `WebDriver.new`, Chrome/Firefox options & preferences, `DriverLogSink`/`StatusSink`, `FailureArtifactCollector`, and shadow DOM.
+
+## Documentation
+
+- [Documentation Index](docs/README.md)
+- [Getting Started](docs/getting-started.md)
+- [AI/LLM Quickstart](docs/ai-quickstart.md)
+- [Reliable AI-Generated Tests](docs/reliable-tests.md)
+- [Task-Oriented Recipes (11 Recipes)](docs/recipes.md)
+- [Element Queries & Waiting](docs/queries-and-waiting.md)
+- [Components & `component-gen`](docs/components.md)
+- [WebDriver Manager & CLI](docs/manager.md)
+- [Chrome DevTools Protocol (CDP)](docs/cdp.md)
+- [W3C WebDriver BiDi](docs/bidi.md)
+- [Migration Guide (Rust / Selenium / Playwright)](docs/migration-guide.md)
+
+## Verification
 
 ```sh
 blood check
 blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour thirtyfour.cli
 blood test
+blood build thirtyfour.cli.main -o out/thirtyfour
 ```
 
 ## License

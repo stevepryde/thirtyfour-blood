@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+Package {
+    name: "example.bidi_events"
+    entry: "example.bidi_events.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "thirtyfour", source: .Path { path: "../../pkg/thirtyfour" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "thirtyfour.protocol", source: .Path { path: "../../pkg/protocol" } }
+        Dep { name: "thirtyfour.bidi", source: .Path { path: "../../pkg/bidi" }, caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler] }
+    ]
+}

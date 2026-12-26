@@ -1,0 +1,100 @@
+# Thirtyfour for Blood — Complete AI/LLM Reference
+
+Pure Blood `0.0.22` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C FFI. Strict package-level capability isolation (`thirtyfour.protocol` has `caps: []`).
+
+## Agent Review Checklist (Paste Into Project Agent Instructions)
+
+- Use `thirtyfour.WebDriver.managed_live(...)` (or `WebDriver.managed_with_manager`) for local browsers; use `WebDriver.new(...)` or `WebDriver.builder(...)` only for remote Selenium/Grid servers.
+- Use `driver.query(...)` / `elem.query(...)` for normal lookup. Reserve `find()` / `find_all()` for intentional one-shot lookups.
+- End unique queries with `.single()`, use `.first()` only when picking from multiple allowed matches, and add `.desc(...)` to important queries.
+- Prefer `thirtyfour.protocol.By.Testid(...)` first, then stable semantic `By.Css(...)`; avoid generated classes, fragile DOM-position chains, and `By.XPath(...)` when CSS suffices.
+- Never use fixed sleeps for page readiness. Wait with `query(...)`, `click_when_ready()`, or `elem.wait_until()`.
+- Scope queries through container elements or `Component` structs (generated with `thirtyfour component-gen`), and always call `.release()` on `ElementResolverSingle`, `ElementResolverMulti`, `FailureArtifactCollector`, `StatusSink`, and `DriverLogSink`.
+- Wrap tests in `thirtyfour.run_browser_test(setup_fn, test_fn)` so linear `WebDriver` cleanup (`WebDriver.quit(move driver)`) runs on every path and preserves both body and cleanup failures (`BrowserTestError.BodyAndCleanup`).
+- On failure, capture bounded diagnostics before cleanup via `FailureArtifactCollector.new(driver)` + `collector.capture_with_driver(driver)` + `artifacts.format_report()` (which prints PNG byte length only — never raw bytes or base64).
+- Never share one `WebDriver` session across independent concurrent flows; share a `WebDriverManager` to launch separate sessions per task.
+- Keep Chromium-only CDP (`thirtyfour.cdp`) and cross-browser BiDi (`thirtyfour.bidi`) behind small boundaries, opt BiDi in via `caps.enable_bidi()`, and always consume linear WebSocket sessions via `detach()`/`close()`.
+- When updating driver config/poller (`driver.set_config`/`set_poller`), sync pre-existing `WebElement`s via `driver.sync_element(elem)`, `driver.query_from(elem, by)`, or `driver.wait_for(elem)` (`D-13`).
+
+## Canonical Starter Test (Blood `0.0.22`)
+
+```blood
+namespace my_app.tests
+
+pub fn saves_profile_settings() -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
+    needs { thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+    caps.set_headless()
+    let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+    thirtyfour.run_browser_test(
+        || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+            try thirtyfour.WebDriver.managed_live(raw_caps)
+        },
+        |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+            let collector: thirtyfour.FailureArtifactCollector =
+                thirtyfour.FailureArtifactCollector.new(driver)
+            defer collector.release()
+
+            let res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                driver.goto("https://example.test/settings")?
+                let form: thirtyfour.WebElement = driver
+                    .query(thirtyfour.protocol.By.Testid("profile-settings"))
+                    .desc("profile settings form")
+                    .single()?
+                form.query(thirtyfour.protocol.By.Testid("display-name"))
+                    .desc("display name input")
+                    .single()?
+                    .send_keys(thirtyfour.protocol.TypingData.from_str("Ada"))?
+                form.query(thirtyfour.protocol.By.Testid("save-profile"))
+                    .desc("save profile button")
+                    .single()?
+                    .click_when_ready()?
+                let _ = driver
+                    .query(thirtyfour.protocol.By.Testid("settings-status"))
+                    .with_text(thirtyfour.protocol.StringMatch.exact("Saved"))
+                    .and_displayed()
+                    .desc("saved settings status")
+                    .single()?
+                ()
+            }
+            if res.is_err() {
+                std.sys.Stdio.eprintln(collector.capture_with_driver(driver).format_report())
+            }
+            res
+        },
+    )
+}
+```
+
+## Key Contracts
+
+### `BrowserTestError` Precedence
+- Setup fails -> `BrowserTestError.Setup(e)` (body and quit not run).
+- Body succeeds, quit succeeds -> `Ok(val)`.
+- Body fails, quit succeeds -> `BrowserTestError.Body(body)`.
+- Body succeeds, quit fails -> `BrowserTestError.Cleanup(cleanup)`.
+- Body fails, quit fails -> `BrowserTestError.BodyAndCleanup { body, cleanup }`.
+
+### Absence vs. Staleness (`AI-INT-005`)
+- `query.not_exists()?` -> `bool` (polls current matches across all `.or()` branches and filters without retaining historical matches).
+- `query.wait_until_gone()?` -> fails with `WebDriverError.Timeout` if matches remain.
+- `elem.wait_until().stale()?` -> waits for a specific already-located DOM node handle to detach.
+
+### Component Code Generation (`thirtyfour component-gen`)
+- Annotate named-field non-generic structs with `/// @component`, one `WebElement` field with `/// @base` (or named `base`), and resolver fields (`ElementResolverSingle` / `ElementResolverMulti`) with `/// @by(...)`.
+- Selectors: `id`, `tag`, `link`, `partial_link`, `css`, `xpath`, `name`, `class`, `testid`.
+- Options: `single`, `first`, `multi`, `not_empty`, `allow_empty`, `ignore_errors`, `description = "..."`, `wait(timeout_ms = <u64>, interval_ms = <u64>)`, `nowait`, `custom = <fn>`.
+- Emits `<Name>.new(base)`, `<Name>.release(move c)`, and `impl thirtyfour.Component for <Name>`.
+- CLI: `thirtyfour component-gen <in.blood> [--out <out.blood> | --check <existing.blood>]`.
+
+### CLI Commands
+- `thirtyfour doctor [--cache-dir DIR] [--json]`
+- `thirtyfour driver cache-dir|list|install|clean`
+- `thirtyfour probe <url> [--timeout-ms N] [--json]`
+- `thirtyfour component-gen <input.blood> [--out <output.blood> | --check <existing.blood>]`
+- `thirtyfour version` / `thirtyfour help`
+
+### Protocols
+- **CDP (`thirtyfour.cdp`, Chromium-only):** 12 domains (`browser`, `dom`, `emulation`, `fetch`, `input`, `log`, `network`, `page`, `performance`, `runtime`, `storage` [`ClearDataForOrigin`, `ClearCookies`], `target`) + `send_raw` (for commands outside the curated set such as `Storage.getCookies` / `Storage.setCookies`). HTTP via `driver.cdp()`, WebSocket flat-mode via `driver.cdp_connect()?`, element bridges via `elem.cdp_remote_object_id()?` and `elem.cdp_backend_node_id()?`.
+- **BiDi (`thirtyfour.bidi`, cross-browser):** 11 modules (`session`, `browser`, `browsingContext` [13 commands including `setBypassCSP`, 14 events], `emulation`, `input`, `log`, `network`, `permissions`, `script`, `storage`, `webExtension`; 63 commands, 24 events) + `send_raw`. Opt in via `caps.enable_bidi()`, connect via `driver.bidi_connect()?`, use refcounted `subscribe`/`unsubscribe` and `next_event`/`next_event_for`, close via `bidi.close()`.

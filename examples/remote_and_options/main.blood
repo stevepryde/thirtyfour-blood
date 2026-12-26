@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace example.remote_and_options
+
+priv fn log_out(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: ${std.text.show(err)}"),
+    }
+}
+
+/// Build Chrome capabilities with custom arguments, logging prefs, and optional
+/// remote debugging address (`goog:chromeOptions.debuggerAddress`).
+pub fn build_chrome_caps(debugger_addr: Option<str>) -> thirtyfour.protocol.Capabilities {
+    let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+    caps.set_headless()
+    caps.set_no_sandbox()
+    caps.set_disable_dev_shm_usage()
+    caps.set_browser_log_level(.All)
+    if debugger_addr is .Some(addr) {
+        caps.set_debugger_address(addr)
+    }
+    caps.into_capabilities()
+}
+
+/// Build Firefox capabilities with typed `FirefoxPreferences`.
+pub fn build_firefox_caps(user_agent: str) -> thirtyfour.protocol.Capabilities {
+    let prefs = thirtyfour.protocol.FirefoxPreferences.new()
+    prefs.set_user_agent(user_agent)
+    prefs.set_accept_untrusted_certs(true)
+    prefs.set_log_driver(.Info)
+
+    let caps = thirtyfour.protocol.DesiredCapabilities.firefox()
+    caps.set_headless()
+    caps.set_preferences(prefs)
+    caps.into_capabilities()
+}
+
+/// Demonstrate connecting to an external Selenium / Grid endpoint (`WebDriver.new`),
+/// querying inside a Shadow DOM (`get_shadow_root`), and capturing bounded failure
+/// artifacts via `FailureArtifactCollector`.
+pub fn run_remote_shadow_dom_session(
+    server_url: str,
+) -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
+    needs { thirtyfour.WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    let raw_caps: thirtyfour.protocol.Capabilities = build_chrome_caps(.None)
+    thirtyfour.run_browser_test(
+        || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+            try thirtyfour.WebDriver.new(server_url, raw_caps)
+        },
+        |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+            let collector: thirtyfour.FailureArtifactCollector =
+                thirtyfour.FailureArtifactCollector.new(driver)
+            defer collector.release()
+
+            let res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                let html: str = "data:text/html,<html><body><div%20id='host'></div><script>const%20root=document.getElementById('host').attachShadow({mode:'open'});root.innerHTML='<button%20data-testid=\"shadow-btn\">Inside%20Shadow</button>';</script></body></html>"
+                driver.goto(html)?
+                let host: thirtyfour.WebElement = driver
+                    .query(thirtyfour.protocol.By.Id("host"))
+                    .desc("shadow host element")
+                    .single()?
+                let shadow_root: thirtyfour.WebElement = host.get_shadow_root()?
+                let btn: thirtyfour.WebElement = shadow_root
+                    .query(thirtyfour.protocol.By.Testid("shadow-btn"))
+                    .desc("shadow DOM button")
+                    .single()?
+                log_out("Shadow button text: ${btn.text()?}")
+                ()
+            }
+            if res.is_err() {
+                let report: thirtyfour.FailureArtifacts = collector.capture_with_driver(driver)
+                std.sys.Stdio.eprintln(report.format_report())
+            }
+            res
+        },
+    )
+}
+
+/// Demonstrate attaching `DriverLogSink` and `StatusSink` to `WebDriverManager`.
+pub fn run_managed_with_sinks() -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
+    needs { thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    let status_sink: thirtyfour.manager.StatusSink = thirtyfour.manager.StatusSink.new(256u64)
+    defer status_sink.release()
+    let log_sink: thirtyfour.manager.DriverLogSink = thirtyfour.manager.DriverLogSink.new(512u64)
+    defer log_sink.release()
+
+    let raw_caps: thirtyfour.protocol.Capabilities = build_chrome_caps(.None)
+    let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+        thirtyfour.run_browser_test(
+            || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+                let builder = thirtyfour.manager.WebDriverManager.builder()
+                    .status_sink(status_sink.share())
+                    .log_sink(log_sink.share())
+                try thirtyfour.WebDriver.managed_live_with_builder(move builder, raw_caps)
+            },
+            |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+                try {
+                    driver.goto("https://example.com")?
+                    driver.drain_driver_logs()
+                    log_out("Title: ${driver.title()?}")
+                    ()
+                }
+            },
+        )
+
+    log_out(
+        "Manager observed ${status_sink.len()} status event(s) and ${log_sink.len()} driver log line(s)",
+    )
+    res
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { thirtyfour.WebDriverHttp.Live } {
+            let ff_caps: thirtyfour.protocol.Capabilities = build_firefox_caps("thirtyfour-blood/0.38.3")
+            let _ = ff_caps.to_json()
+
+            let remote_url: Option<str> = std.sys.Env.var_non_empty("SELENIUM_URL")
+            let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+                match remote_url {
+                    .Some(url) => run_remote_shadow_dom_session(url),
+                    .None => run_managed_with_sinks(),
+                }
+            match move res {
+                .Ok(()) => 0u8,
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("remote_and_options failed: ${std.text.show(err)}")
+                    1u8
+                },
+            }
+        }
+    }
+}

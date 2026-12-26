@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace example.queries_and_waits
+
+priv fn log_out(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: ${std.text.show(err)}"),
+    }
+}
+
+priv fn run_queries_demo(
+    mut driver: thirtyfour.WebDriver,
+) -> Result<(), thirtyfour.protocol.WebDriverError>
+    needs { thirtyfour.WebDriverHttp, std.sys.Clock, std.sys.Stdio } {
+    try {
+        // Configure a custom default poller on the driver.
+        driver.set_poller(.TimeoutWithInterval { timeout_ms: 10_000u64, interval_ms: 200u64 })
+
+        let page_html: str = "data:text/html,<html><body><h1%20data-testid='heading'>Queries%20Demo</h1><select%20id='pet-select'><option%20value='dog'>Dog</option><option%20value='cat'>Cat</option></select><button%20id='remove-btn'%20onclick=\"document.getElementById('banner').remove()\">Dismiss</button><div%20id='banner'>Welcome%20banner</div></body></html>"
+        driver.goto(page_html)?
+
+        // Multi-branch .or() query with .wait() override.
+        let heading: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Testid("missing-heading"))
+            .or(thirtyfour.protocol.By.Testid("heading"))
+            .wait(5_000u64, 100u64)
+            .desc("page heading")
+            .single()?
+        log_out("Heading: ${heading.text()?}")
+
+        // Immediate non-polling .nowait().not_exists() check.
+        let missing_absent: bool = driver
+            .query(thirtyfour.protocol.By.Id("never-exists"))
+            .nowait()
+            .not_exists()?
+        if !missing_absent {
+            fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "expected #never-exists to be absent",
+            }
+        }
+
+        // SelectElement helper for HTML <select>.
+        let select_el: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Id("pet-select"))
+            .desc("pet dropdown")
+            .single()?
+        let select: thirtyfour.SelectElement = thirtyfour.SelectElement.new(select_el)?
+        select.select_by_visible_text("Cat")?
+        let chosen: str = select.first_selected_option()?.text()?
+        log_out("Selected option: $chosen")
+
+        // ElementWaiter .clickable() + .stale(), plus query .wait_until_gone().
+        let banner: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Id("banner"))
+            .and_displayed()
+            .desc("welcome banner")
+            .single()?
+        let dismiss_btn: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Id("remove-btn"))
+            .desc("dismiss banner button")
+            .single()?
+        dismiss_btn.wait_until().clickable()?
+        dismiss_btn.click()?
+
+        banner.wait_until().stale()?
+        driver
+            .query(thirtyfour.protocol.By.Id("banner"))
+            .wait(3_000u64, 100u64)
+            .desc("welcome banner")
+            .wait_until_gone()?
+        log_out("Banner dismissed and verified gone")
+        ()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { thirtyfour.WebDriverHttp.Live } {
+            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+            caps.set_headless()
+            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+            let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+                thirtyfour.run_browser_test(
+                    || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+                        try thirtyfour.WebDriver.managed_live(raw_caps)
+                    },
+                    |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+                        run_queries_demo(mut driver)
+                    },
+                )
+
+            match move res {
+                .Ok(()) => {
+                    log_out("queries_and_waits succeeded")
+                    0u8
+                },
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("queries_and_waits failed: ${std.text.show(err)}")
+                    1u8
+                },
+            }
+        }
+    }
+}

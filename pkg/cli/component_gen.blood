@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cli
+
+priv fn option_category(opt: ByOption) -> str {
+    match opt {
+        .Id(_) | .Tag(_) | .LinkText(_) | .PartialLinkText(_) | .Css(_) | .XPath(_) | .Name(_) | .ClassName(_) | .Testid(_) => "selector",
+        .Multi => "multi",
+        .NotEmpty => "not_empty",
+        .AllowEmpty => "allow_empty",
+        .Single => "single",
+        .First => "first",
+        .IgnoreErrors => "ignore_errors",
+        .Description(_) => "description",
+        .Wait { .. } => "wait",
+        .NoWait => "nowait",
+        .CustomFn(_) => "custom",
+    }
+}
+
+priv fn disallowed_categories(opt: ByOption) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    match opt {
+        .Single => {
+            out.push("multi")
+            out.push("custom")
+            out.push("first")
+            out.push("not_empty")
+            out.push("allow_empty")
+        },
+        .First => {
+            out.push("multi")
+            out.push("custom")
+            out.push("single")
+            out.push("not_empty")
+            out.push("allow_empty")
+        },
+        .NotEmpty => {
+            out.push("custom")
+            out.push("single")
+            out.push("first")
+            out.push("allow_empty")
+        },
+        .AllowEmpty => {
+            out.push("custom")
+            out.push("single")
+            out.push("first")
+            out.push("not_empty")
+        },
+        .IgnoreErrors | .Description(_) => {
+            out.push("custom")
+        },
+        .Wait { .. } => {
+            out.push("custom")
+            out.push("nowait")
+        },
+        .NoWait => {
+            out.push("custom")
+            out.push("wait")
+        },
+        .CustomFn(_) => {
+            out.push("selector")
+            out.push("multi")
+            out.push("not_empty")
+            out.push("allow_empty")
+            out.push("single")
+            out.push("first")
+            out.push("ignore_errors")
+            out.push("description")
+            out.push("wait")
+            out.push("nowait")
+        },
+        _ => (),
+    }
+    out
+}
+
+priv fn validate_by_options(
+    struct_name: str,
+    field_name: str,
+    options: Vec<ByOption>,
+) fails { ComponentGenError } {
+    let seen: std.Set<str> = std.Set.new<str>()
+    for opt in options {
+        let cat: str = option_category(opt)
+        if !seen.insert(cat.clone()) {
+            fail ComponentGenError.new(
+                "$struct_name.$field_name: duplicate option '$cat' (cannot specify multiple)",
+            )
+        }
+    }
+    for opt in options {
+        let cat: str = option_category(opt)
+        let blocked: Vec<str> = disallowed_categories(opt)
+        for bad in blocked {
+            if seen.contains(bad) {
+                fail ComponentGenError.new(
+                    "$struct_name.$field_name: cannot specify '$cat' with '$bad'",
+                )
+            }
+        }
+    }
+    if !seen.contains("custom") && !seen.contains("selector") {
+        fail ComponentGenError.new(
+            "$struct_name.$field_name: @by(...) must specify a selector or 'custom = <fn>'",
+        )
+    }
+}
+
+priv fn is_web_element_type(ty: str) -> bool {
+    ty == "WebElement" || ty == "thirtyfour.WebElement"
+}
+
+priv fn is_single_resolver_type(ty: str) -> bool {
+    ty == "ElementResolverSingle" || ty == "thirtyfour.ElementResolverSingle"
+}
+
+priv fn is_multi_resolver_type(ty: str) -> bool {
+    ty == "ElementResolverMulti" || ty == "thirtyfour.ElementResolverMulti"
+}
+
+priv fn escape_blood_str(s: str) -> str {
+    let b = std.text.Builder.with_capacity(s.len())
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        if dec.c == 92u32 {
+            b.push_str("\\\\")
+        } else if dec.c == 34u32 {
+            b.push_str("\\\"")
+        } else if dec.c == 36u32 {
+            b.push_str(r#"$$"#)
+        } else if dec.c == 10u32 {
+            b.push_str("\\n")
+        } else if dec.c == 13u32 {
+            b.push_str("\\r")
+        } else if dec.c == 9u32 {
+            b.push_str("\\t")
+        } else {
+            let _ = b.push_scalar(dec.c)
+        }
+        i += dec.len
+    }
+    b.finish()
+}
+
+priv fn format_by_selector(opt: ByOption) -> Option<str> {
+    match opt {
+        .Id(v) => .Some("thirtyfour.protocol.By.Id(\"${escape_blood_str(v)}\")"),
+        .Tag(v) => .Some("thirtyfour.protocol.By.Tag(\"${escape_blood_str(v)}\")"),
+        .LinkText(v) => .Some("thirtyfour.protocol.By.LinkText(\"${escape_blood_str(v)}\")"),
+        .PartialLinkText(v) => .Some("thirtyfour.protocol.By.PartialLinkText(\"${escape_blood_str(v)}\")"),
+        .Css(v) => .Some("thirtyfour.protocol.By.Css(\"${escape_blood_str(v)}\")"),
+        .XPath(v) => .Some("thirtyfour.protocol.By.XPath(\"${escape_blood_str(v)}\")"),
+        .Name(v) => .Some("thirtyfour.protocol.By.Name(\"${escape_blood_str(v)}\")"),
+        .ClassName(v) => .Some("thirtyfour.protocol.By.ClassName(\"${escape_blood_str(v)}\")"),
+        .Testid(v) => .Some("thirtyfour.protocol.By.Testid(\"${escape_blood_str(v)}\")"),
+        _ => .None,
+    }
+}
+
+priv struct ValidatedResolver {
+    pub field_name: str,
+    pub field_ty: str,
+    pub is_multi: bool,
+    pub custom_fn: Option<str>,
+    pub selector_code: str,
+    pub first: bool,
+    pub allow_empty: bool,
+    pub ignore_errors: bool,
+    pub description: Option<str>,
+    pub wait_ms: Option<(u64, u64)>,
+    pub nowait: bool,
+}
+
+priv enum ValidatedFieldInit {
+    Resolver(ValidatedResolver),
+    Defaulted {
+        field_name: str,
+        field_ty: str,
+        default_expr: Option<str>,
+        needs_release: bool,
+    },
+}
+
+priv struct ValidatedComponent {
+    pub name: str,
+    pub base_field: str,
+    pub inits: Vec<ValidatedFieldInit>,
+}
+
+priv fn validate_resolver_field(
+    struct_name: str,
+    field: ParsedComponentField,
+    by_raw: str,
+) -> ValidatedResolver fails { ComponentGenError } {
+    let options: Vec<ByOption> = parse_by_options(by_raw)?
+    validate_by_options(struct_name, field.name, options)?
+
+    let has_multi_flag: bool = false
+    let has_single_flag: bool = false
+    let has_first_flag: bool = false
+    let has_not_empty_flag: bool = false
+    let has_allow_empty_flag: bool = false
+    let ignore_errors: bool = false
+    let description: Option<str> = .None
+    let wait_ms: Option<(u64, u64)> = .None
+    let nowait: bool = false
+    let custom_fn: Option<str> = .None
+    let selector_code: str = ""
+
+    for opt in options {
+        if format_by_selector(opt) is .Some(sel) {
+            selector_code = move sel
+            continue
+        }
+        match opt {
+            .Multi => { has_multi_flag = true },
+            .Single => { has_single_flag = true },
+            .First => { has_first_flag = true },
+            .NotEmpty => { has_not_empty_flag = true },
+            .AllowEmpty => { has_allow_empty_flag = true },
+            .IgnoreErrors => { ignore_errors = true },
+            .Description(d) => { description = .Some(d.clone()) },
+            .Wait { timeout_ms, interval_ms } => { wait_ms = .Some((timeout_ms, interval_ms)) },
+            .NoWait => { nowait = true },
+            .CustomFn(fn_path) => { custom_fn = .Some(fn_path.clone()) },
+            _ => (),
+        }
+    }
+
+    let ty_is_single: bool = is_single_resolver_type(field.ty)
+    let ty_is_multi: bool = is_multi_resolver_type(field.ty)
+    if !ty_is_single && !ty_is_multi {
+        fail ComponentGenError.new(
+            "$struct_name.${field.name}: @by(...) field must have type ElementResolverSingle or ElementResolverMulti (found '${field.ty}')",
+        )
+    }
+    if ty_is_single && has_multi_flag {
+        fail ComponentGenError.new(
+            "$struct_name.${field.name}: 'multi' cannot be used on single resolver type '${field.ty}'",
+        )
+    }
+    let is_multi: bool = ty_is_multi
+    if is_multi {
+        if has_single_flag || has_first_flag {
+            fail ComponentGenError.new(
+                "$struct_name.${field.name}: single-element option ('single'/'first') is invalid on multi resolver",
+            )
+        }
+    } else {
+        if has_not_empty_flag || has_allow_empty_flag {
+            fail ComponentGenError.new(
+                "$struct_name.${field.name}: multi-element option ('not_empty'/'allow_empty') is invalid on single resolver",
+            )
+        }
+    }
+
+    ValidatedResolver {
+        field_name: field.name.clone(),
+        field_ty: field.ty.clone(),
+        is_multi,
+        custom_fn: move custom_fn,
+        selector_code: move selector_code,
+        first: has_first_flag,
+        allow_empty: has_allow_empty_flag,
+        ignore_errors,
+        description: move description,
+        wait_ms,
+        nowait,
+    }
+}
+
+priv fn validate_component(comp: ParsedComponentStruct) -> ValidatedComponent fails { ComponentGenError } {
+    let base_field: Option<str> = .None
+    let inits: Vec<ValidatedFieldInit> = Vec.new<ValidatedFieldInit>()
+
+    for field in comp.fields {
+        let is_base: bool = field.has_base_attr || field.name == "base"
+        if is_base {
+            if base_field.is_some() {
+                fail ComponentGenError.new("${comp.name}: cannot specify multiple base fields")
+            }
+            if !is_web_element_type(field.ty) {
+                fail ComponentGenError.new(
+                    "${comp.name}.${field.name}: base element field must be of type thirtyfour.WebElement (found '${field.ty}')",
+                )
+            }
+            if field.by_expr.is_some() {
+                fail ComponentGenError.new(
+                    "${comp.name}.${field.name}: base element field cannot also have @by(...)",
+                )
+            }
+            base_field = .Some(field.name.clone())
+            continue
+        }
+        match field.by_expr {
+            .Some(by_raw) => {
+                let res: ValidatedResolver = validate_resolver_field(comp.name, field, by_raw)?
+                inits.push(.Resolver(move res))
+            },
+            .None => {
+                let needs_release: bool = is_single_resolver_type(field.ty)
+                    || is_multi_resolver_type(field.ty)
+                if needs_release && field.default_expr.is_none() {
+                    fail ComponentGenError.new(
+                        "${comp.name}.${field.name}: resolver field of type '${field.ty}' requires '/// @by(...)' or an inline default expression",
+                    )
+                }
+                inits.push(.Defaulted {
+                    field_name: field.name.clone(),
+                    field_ty: field.ty.clone(),
+                    default_expr: field.default_expr.clone(),
+                    needs_release,
+                })
+            },
+        }
+    }
+
+    let resolved_base: str = match move base_field {
+        .Some(b) => move b,
+        .None => fail ComponentGenError.new(
+            "${comp.name}: base field not found. Add '/// @base' to the base WebElement field",
+        ),
+    }
+
+    ValidatedComponent {
+        name: comp.name.clone(),
+        base_field: move resolved_base,
+        inits: move inits,
+    }
+}
+
+priv fn emit_resolver_init(mut b: std.text.Builder, r: ValidatedResolver) {
+    if r.custom_fn is .Some(fn_path) {
+        b.push_str("    let ${r.field_name}: ${r.field_ty} = ${fn_path}(base)\n")
+        return
+    }
+    let opts_var: str = "${r.field_name}_opts"
+    b.push_str("    let $opts_var: thirtyfour.ElementQueryOptions = thirtyfour.ElementQueryOptions.new()\n")
+    if r.ignore_errors {
+        b.push_str("    $opts_var = $opts_var.ignore_errors(true)\n")
+    }
+    if r.description is .Some(desc) {
+        b.push_str("    $opts_var = $opts_var.description(\"${escape_blood_str(desc)}\")\n")
+    }
+    if r.wait_ms is .Some((t_ms, iv_ms)) {
+        b.push_str(
+            "    $opts_var = $opts_var.wait(.Wait { timeout_ms: ${t_ms}u64, interval_ms: ${iv_ms}u64 })\n",
+        )
+    } else if r.nowait {
+        b.push_str("    $opts_var = $opts_var.wait(.NoWait)\n")
+    }
+    let ctor: str = if r.is_multi {
+        if r.allow_empty {
+            "thirtyfour.ElementResolverMulti.new_allow_empty_options"
+        } else {
+            "thirtyfour.ElementResolverMulti.new_not_empty_options"
+        }
+    } else {
+        if r.first {
+            "thirtyfour.ElementResolverSingle.new_first_options"
+        } else {
+            "thirtyfour.ElementResolverSingle.new_single_options"
+        }
+    }
+    b.push_str(
+        "    let ${r.field_name}: ${r.field_ty} = ${ctor}(base, ${r.selector_code}, $opts_var)\n",
+    )
+}
+
+priv fn emit_component_code(mut b: std.text.Builder, c: ValidatedComponent) {
+    // Constructor `<Name>.new(base: thirtyfour.WebElement) -> <Name>`
+    b.push_str("pub fn ${c.name}.new(base: thirtyfour.WebElement) -> ${c.name} {\n")
+    for init in c.inits {
+        match init {
+            .Resolver(r) => emit_resolver_init(mut b, r),
+            .Defaulted { field_name, field_ty, default_expr, needs_release: _ } => {
+                match default_expr {
+                    .Some(expr) => b.push_str("    let $field_name: $field_ty = $expr\n"),
+                    .None => b.push_str("    let $field_name: $field_ty = std.Default.default()\n"),
+                }
+            },
+        }
+    }
+    b.push_str("    ${c.name} {\n")
+    b.push_str("        ${c.base_field}: base.clone(),\n")
+    for init in c.inits {
+        match init {
+            .Resolver(r) => b.push_str("        ${r.field_name}: move ${r.field_name},\n"),
+            .Defaulted { field_name, .. } => b.push_str("        $field_name: move $field_name,\n"),
+        }
+    }
+    b.push_str("    }\n")
+    b.push_str("}\n\n")
+
+    // Resource cleanup `<Name>.release(move c: <Name>)`
+    let release_fields: Vec<str> = Vec.new<str>()
+    for init in c.inits {
+        match init {
+            .Resolver(r) => release_fields.push(r.field_name.clone()),
+            .Defaulted { field_name, needs_release, .. } => {
+                if needs_release {
+                    release_fields.push(field_name.clone())
+                }
+            },
+        }
+    }
+    b.push_str("pub fn ${c.name}.release(move c: ${c.name}) {\n")
+    if release_fields.is_empty() {
+        b.push_str("    let _ = move c\n")
+    } else {
+        b.push_str("    let ${c.name} {\n")
+        b.push_str("        ${c.base_field}: _,\n")
+        for init in c.inits {
+            match init {
+                .Resolver(r) => b.push_str("        ${r.field_name},\n"),
+                .Defaulted { field_name, needs_release, .. } => {
+                    if needs_release {
+                        b.push_str("        $field_name,\n")
+                    } else {
+                        b.push_str("        $field_name: _,\n")
+                    }
+                },
+            }
+        }
+        b.push_str("    } = move c\n")
+        for rf in release_fields {
+            b.push_str("    ${rf}.release()\n")
+        }
+    }
+    b.push_str("}\n\n")
+
+    // `impl thirtyfour.Component for <Name>`
+    b.push_str("impl thirtyfour.Component for ${c.name} {\n")
+    b.push_str("    fn base_element(c: ${c.name}) -> thirtyfour.WebElement {\n")
+    b.push_str("        c.${c.base_field}.clone()\n")
+    b.push_str("    }\n")
+    b.push_str("}\n")
+}
+
+/// Parse, validate, and emit Blood `Component` implementations for all `/// @component`
+/// structs found in `source`.
+pub fn generate_components(source: str) -> str fails { ComponentGenError } {
+    let parsed: ParsedComponentFile = parse_component_file(source)?
+    if parsed.components.is_empty() {
+        fail ComponentGenError.new("no '/// @component' structs found in input")
+    }
+    let validated: Vec<ValidatedComponent> = Vec.with_capacity<ValidatedComponent>(parsed.components.len())
+    for comp in parsed.components {
+        validated.push(validate_component(comp)?)
+    }
+
+    let b = std.text.Builder.new()
+    b.push_str("// SPDX-License-Identifier: MIT OR Apache-2.0\n")
+    b.push_str("// Generated by thirtyfour component-gen. Do not edit manually.\n")
+    if parsed.ns is .Some(ns) {
+        b.push_str("namespace $ns\n")
+    }
+    b.push_str("\n")
+    let n: u64 = validated.len()
+    for i in 0u64..n {
+        if i > 0u64 {
+            b.push_str("\n")
+        }
+        emit_component_code(mut b, validated[i])
+    }
+    b.finish()
+}

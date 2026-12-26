@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cli
+
+pub const EXIT_OK: u8 = 0u8
+pub const EXIT_ERR: u8 = 1u8
+pub const EXIT_USAGE: u8 = 2u8
+
+pub fn write_stdout(text: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: ${std.text.show(err)}"),
+    }
+}
+
+pub fn write_stderr_line(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+pub fn resolve_cache_dir(explicit: Option<str>) -> str needs { std.sys.Env } {
+    match explicit {
+        .Some(d) => d.clone(),
+        .None => thirtyfour.manager.default_cache_dir(),
+    }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    let b = std.text.Builder.new()
+    b.push_str("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.22)\n\n")
+    b.push_str("USAGE:\n")
+    b.push_str("  thirtyfour <command> [options]\n\n")
+    b.push_str("COMMANDS:\n")
+    b.push_str("  component-gen <input.blood> [--out <output.blood>] [--check <existing.blood>]\n")
+    b.push_str("      Generate Blood Component impls, constructors, and release() from /// @component structs.\n")
+    b.push_str("  doctor [--cache-dir DIR] [--json]\n")
+    b.push_str("      Inspect host platform, local browser versions, and cached WebDriver binaries.\n")
+    b.push_str("  driver cache-dir [--cache-dir DIR]\n")
+    b.push_str("      Print the resolved driver cache directory.\n")
+    b.push_str("  driver list [--cache-dir DIR] [--json]\n")
+    b.push_str("      List valid cached WebDriver binaries.\n")
+    b.push_str("  driver install <chrome|firefox|edge> [--version latest|match-local|<exact>] [--cache-dir DIR] [--offline]\n")
+    b.push_str("      Resolve and install a WebDriver binary into the cache.\n")
+    b.push_str("  driver clean [--browser chrome|firefox|edge] [--cache-dir DIR]\n")
+    b.push_str("      Remove cached driver subdirectories inside the cache directory.\n")
+    b.push_str("  probe <url> [--timeout-ms N] [--json]\n")
+    b.push_str("      Check GET <url>/status on a running WebDriver server.\n")
+    b.push_str("  version | --version\n")
+    b.push_str("      Print version information.\n")
+    b.push_str("  help | --help\n")
+    b.push_str("      Show this help message.\n")
+    write_stdout(b.finish())
+}
+
+priv fn host_os_str(os: thirtyfour.manager.HostOs) -> str {
+    match os {
+        .Macos => "macos",
+        .Linux => "linux",
+        .Windows => "windows",
+        .Other => "other",
+    }
+}
+
+priv fn host_arch_str(arch: thirtyfour.manager.HostArch) -> str {
+    match arch {
+        .X86_64 => "x86_64",
+        .Aarch64 => "aarch64",
+        .X86 => "x86",
+        .Other => "other",
+    }
+}
+
+priv fn cmd_component_gen(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let input_path: Option<str> = .None
+    let out_path: Option<str> = .None
+    let check_path: Option<str> = .None
+    let i: u64 = 1u64
+    let n: u64 = args.len()
+    while i < n {
+        let a: str = args[i].clone()
+        if a == "--out" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --out requires a file path")
+                return EXIT_USAGE
+            }
+            out_path = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--check" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --check requires an existing generated file path")
+                return EXIT_USAGE
+            }
+            check_path = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a.starts_with("-") {
+            write_stderr_line("error: unknown option '$a' for component-gen")
+            return EXIT_USAGE
+        } else if input_path.is_none() {
+            input_path = .Some(move a)
+            i += 1u64
+        } else {
+            write_stderr_line("error: unexpected extra argument '$a'")
+            return EXIT_USAGE
+        }
+    }
+    let in_file: str = match move input_path {
+        .Some(p) => move p,
+        .None => {
+            write_stderr_line("usage: thirtyfour component-gen <input.blood> [--out <output.blood>] [--check <existing.blood>]")
+            return EXIT_USAGE
+        },
+    }
+    if out_path.is_some() && check_path.is_some() {
+        write_stderr_line("error: cannot specify both --out and --check")
+        return EXIT_USAGE
+    }
+    let source: str = try {
+        std.sys.Fs.read_text(in_file)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            write_stderr_line("error: failed to read '$in_file': ${std.text.show(std.sys.IoError { kind, path })}")
+            return EXIT_ERR
+        },
+        std.Malformed { at } => {
+            write_stderr_line("error: '$in_file' is not valid UTF-8 (byte $at)")
+            return EXIT_ERR
+        },
+    }
+    let generated: str = try {
+        generate_components(source)?
+    } catch {
+        err => {
+            write_stderr_line(std.text.show(err))
+            return EXIT_ERR
+        },
+    }
+    if check_path is .Some(existing_path) {
+        let existing: str = try {
+            std.sys.Fs.read_text(existing_path)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                write_stderr_line(
+                    "error: failed to read '$existing_path' for --check: ${std.text.show(std.sys.IoError { kind, path })}",
+                )
+                return EXIT_ERR
+            },
+            std.Malformed { at } => {
+                write_stderr_line("error: '$existing_path' is not valid UTF-8 (byte $at)")
+                return EXIT_ERR
+            },
+        }
+        if existing == generated {
+            write_stdout("component-gen --check OK: $existing_path is up to date\n")
+            return EXIT_OK
+        }
+        write_stderr_line("error: generated output differs from '$existing_path' (run component-gen --out '$existing_path' to update)")
+        return EXIT_ERR
+    }
+    if out_path is .Some(dest) {
+        try {
+            std.sys.Fs.write_atomic(dest, std.bytes.of_str(generated).view_of())?
+        } catch {
+            err => {
+                write_stderr_line("error: failed to write '$dest': ${std.text.show(err)}")
+                return EXIT_ERR
+            },
+        }
+        write_stdout("wrote generated components to $dest\n")
+        return EXIT_OK
+    }
+    write_stdout(generated)
+    EXIT_OK
+}
+
+priv fn cmd_doctor(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let cache_dir_opt: Option<str> = .None
+    let as_json: bool = false
+    let i: u64 = 1u64
+    let n: u64 = args.len()
+    while i < n {
+        let a: str = args[i].clone()
+        if a == "--json" {
+            as_json = true
+            i += 1u64
+        } else if a == "--cache-dir" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --cache-dir requires a directory path")
+                return EXIT_USAGE
+            }
+            cache_dir_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            write_stderr_line("error: unknown option '$a' for doctor")
+            return EXIT_USAGE
+        }
+    }
+    let platform: thirtyfour.manager.HostPlatform = thirtyfour.manager.HostPlatform.detect()
+    let cache_dir: str = resolve_cache_dir(cache_dir_opt)
+    let sink: thirtyfour.manager.StatusSink = thirtyfour.manager.StatusSink.new()
+    defer sink.release()
+
+    let browsers: [thirtyfour.manager.BrowserKind; 4] = [.Chrome, .Firefox, .Edge, .Safari]
+    let browser_versions: Vec<(thirtyfour.manager.BrowserKind, Option<str>)> = Vec.new<(thirtyfour.manager.BrowserKind, Option<str>)>()
+    for b in browsers {
+        let detected: Option<str> = try {
+            .Some(thirtyfour.manager.detect_local_version_for(b, .None, platform, sink)?)
+        } catch {
+            err => {
+                let _ = err
+                .None
+            },
+        }
+        browser_versions.push((b, move detected))
+    }
+    let cached: Vec<CachedDriverInfo> = list_cached_drivers(cache_dir, platform)
+
+    if as_json {
+        let root = std.json.object()
+        root.push("version", thirtyfour.protocol.val_str(thirtyfour.protocol.VERSION))
+        let plat_obj = std.json.object()
+        plat_obj.push("os", thirtyfour.protocol.val_str(host_os_str(platform.os)))
+        plat_obj.push("arch", thirtyfour.protocol.val_str(host_arch_str(platform.arch)))
+        plat_obj.push("chrome_platform", thirtyfour.protocol.val_str(platform.chrome_platform()))
+        plat_obj.push("edge_platform", thirtyfour.protocol.val_str(platform.edge_platform()))
+        root.push("platform", plat_obj.finish())
+        root.push("cache_dir", thirtyfour.protocol.val_str(cache_dir))
+
+        let browsers_arr: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        for pair in browser_versions {
+            let b_obj = std.json.object()
+            b_obj.push("name", thirtyfour.protocol.val_str(pair.0.display_name()))
+            b_obj.push("driver", thirtyfour.protocol.val_str(pair.0.driver_binary_stem()))
+            match pair.1 {
+                .Some(v) => b_obj.push("version", thirtyfour.protocol.val_str(v)),
+                .None => b_obj.push("version", .Null),
+            }
+            browsers_arr.push(b_obj.finish())
+        }
+        root.push("browsers", thirtyfour.protocol.val_list(move browsers_arr))
+        root.push("cached_drivers", cached_drivers_to_json(cached))
+        write_stdout("${root.finish().encode()}\n")
+        return EXIT_OK
+    }
+
+    let b = std.text.Builder.new()
+    b.push_str("thirtyfour doctor (${thirtyfour.protocol.VERSION})\n")
+    b.push_str(
+        "platform: ${host_os_str(platform.os)}/${host_arch_str(platform.arch)} (chrome=${platform.chrome_platform()}, edge=${platform.edge_platform()})\n",
+    )
+    b.push_str("cache_dir: $cache_dir\n")
+    b.push_str("browsers:\n")
+    for pair in browser_versions {
+        let ver_s: str = match pair.1 {
+            .Some(v) => v.clone(),
+            .None => "not found",
+        }
+        b.push_str("  - ${pair.0.display_name()}: $ver_s\n")
+    }
+    b.push_str("cached drivers (${cached.len()}):\n")
+    for item in cached {
+        b.push_str("  - ${item.browser.driver_binary_stem()} ${item.version}: ${item.path}\n")
+    }
+    write_stdout(b.finish())
+    EXIT_OK
+}
+
+/// Strip any `user[:pass]@` userinfo from `raw_url` for safe display/logging,
+/// returning `"<invalid-url>"` if the URL cannot be parsed so malformed credential-bearing
+/// inputs are never echoed.
+pub fn sanitize_probe_url(raw_url: str) -> str {
+    let parsed_opt: Option<std.url.View> = try {
+        .Some(std.url.parse_view(raw_url)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match parsed_opt {
+        .None => "<invalid-url>",
+        .Some(parsed) => {
+            if parsed.scheme.is_empty() || parsed.host.is_empty() {
+                return "<invalid-url>"
+            }
+            let b = std.text.Builder.new()
+            b.push_str("${parsed.scheme}://${parsed.host}")
+            if parsed.port is .Some(p) {
+                b.push_str(":$p")
+            }
+            b.push_str(parsed.path)
+            if parsed.query is .Some(q) {
+                b.push_str("?$q")
+            }
+            if parsed.fragment is .Some(f) {
+                b.push_str("#$f")
+            }
+            b.finish()
+        },
+    }
+}
+
+pub fn cmd_probe(
+    args: Vec<str>,
+) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    let url_opt: Option<str> = .None
+    let timeout_ms: u64 = 5_000u64
+    let as_json: bool = false
+    let i: u64 = 1u64
+    let n: u64 = args.len()
+    while i < n {
+        let a: str = args[i].clone()
+        if a == "--json" {
+            as_json = true
+            i += 1u64
+        } else if a == "--timeout-ms" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --timeout-ms requires an integer value")
+                return EXIT_USAGE
+            }
+            let parsed: u64 = try {
+                std.num.parse_u64(args[i + 1u64])?
+            } catch {
+                std.Malformed { .. } => {
+                    write_stderr_line("error: invalid --timeout-ms '${args[i + 1u64]}'")
+                    return EXIT_USAGE
+                },
+                std.Overflow { .. } => {
+                    write_stderr_line("error: --timeout-ms overflows u64")
+                    return EXIT_USAGE
+                },
+            }
+            if parsed == 0u64 {
+                write_stderr_line("error: --timeout-ms must be greater than 0")
+                return EXIT_USAGE
+            }
+            timeout_ms = parsed
+            i += 2u64
+        } else if a.starts_with("-") {
+            write_stderr_line("error: unknown option '$a' for probe")
+            return EXIT_USAGE
+        } else if url_opt.is_none() {
+            url_opt = .Some(move a)
+            i += 1u64
+        } else {
+            write_stderr_line("error: unexpected extra argument '$a'")
+            return EXIT_USAGE
+        }
+    }
+    let url: str = match move url_opt {
+        .Some(u) => move u,
+        .None => {
+            write_stderr_line("usage: thirtyfour probe <url> [--timeout-ms N] [--json]")
+            return EXIT_USAGE
+        },
+    }
+    let display_url: str = sanitize_probe_url(url)
+    let cfg: thirtyfour.protocol.WebDriverConfig =
+        thirtyfour.protocol.WebDriverConfig.default().with_request_timeout_ms(timeout_ms)
+    let res: Result<thirtyfour.protocol.WebDriverStatus, thirtyfour.protocol.WebDriverError> =
+        provide { thirtyfour.WebDriverHttp.Live } {
+            try {
+                let req: thirtyfour.protocol.RequestData =
+                    thirtyfour.protocol.Command.Status.format_request(thirtyfour.protocol.SessionId.null())?
+                let cmd_resp: thirtyfour.CmdResponse = thirtyfour.run_webdriver_cmd(req, url, cfg)?
+                thirtyfour.protocol.WebDriverStatus.from_json(cmd_resp.value_json()?)?
+            }
+        }
+    match move res {
+        .Ok(status) => {
+            if as_json {
+                let obj = std.json.object()
+                obj.push("url", thirtyfour.protocol.val_str(display_url))
+                obj.push("ready", thirtyfour.protocol.val_bool(status.ready))
+                obj.push("message", thirtyfour.protocol.val_str(status.message))
+                write_stdout("${obj.finish().encode()}\n")
+            } else {
+                let state: str = if status.ready { "ready" } else { "not-ready" }
+                write_stdout("$display_url: $state (${status.message})\n")
+            }
+            if status.ready { EXIT_OK } else { EXIT_ERR }
+        },
+        .Err(err) => {
+            let msg: str = std.text.show(err)
+            if as_json {
+                let obj = std.json.object()
+                obj.push("url", thirtyfour.protocol.val_str(display_url))
+                obj.push("ready", thirtyfour.protocol.val_bool(false))
+                obj.push("error", thirtyfour.protocol.val_str(msg))
+                write_stdout("${obj.finish().encode()}\n")
+            } else {
+                write_stderr_line("probe failed for $display_url: $msg")
+            }
+            EXIT_ERR
+        },
+    }
+}
+
+/// Dispatch CLI arguments and return process exit code (`0` OK, `1` runtime error, `2` usage error).
+pub fn run_cli(
+    args: Vec<str>,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    if args.is_empty() {
+        print_usage()
+        return EXIT_USAGE
+    }
+    match args[0u64] {
+        "component-gen" => cmd_component_gen(args),
+        "doctor" => cmd_doctor(args),
+        "driver" => cmd_driver(args),
+        "probe" => cmd_probe(args),
+        "version" | "--version" | "-V" => {
+            write_stdout("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.22)\n")
+            EXIT_OK
+        },
+        "help" | "--help" | "-h" => {
+            print_usage()
+            EXIT_OK
+        },
+        other => {
+            write_stderr_line("error: unknown command '$other' (run 'thirtyfour help' for usage)")
+            EXIT_USAGE
+        },
+    }
+}

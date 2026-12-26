@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 namespace thirtyfour.cli
 
 pub fn main() -> u8 {
-    0
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args: Vec<str> = std.os.args()
+        run_cli(args)
+    }
 }

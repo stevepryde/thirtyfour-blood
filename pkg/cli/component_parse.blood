@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cli
+
+/// Error returned when parsing or validating `@component` definitions.
+@derive(std.Eq)
+pub struct ComponentGenError {
+    pub message: str,
+}
+
+pub fn ComponentGenError.new(message: str) -> ComponentGenError {
+    ComponentGenError { message: message.clone() }
+}
+
+impl std.Show for ComponentGenError {
+    fn show(e: ComponentGenError, mut s: str) {
+        s.push("component-gen error: ${e.message}")
+    }
+}
+
+/// Parsed `@by(...)` option token matching `thirtyfour-macros/src/component.rs`.
+@derive(std.Eq)
+pub enum ByOption {
+    Id(str),
+    Tag(str),
+    LinkText(str),
+    PartialLinkText(str),
+    Css(str),
+    XPath(str),
+    Name(str),
+    ClassName(str),
+    Testid(str),
+    Multi,
+    NotEmpty,
+    AllowEmpty,
+    Single,
+    First,
+    IgnoreErrors,
+    Description(str),
+    Wait { timeout_ms: u64, interval_ms: u64 },
+    NoWait,
+    CustomFn(str),
+}
+
+/// Parsed field declaration inside an annotated `@component` struct.
+@derive(std.Eq)
+pub struct ParsedComponentField {
+    pub name: str,
+    pub ty: str,
+    pub default_expr: Option<str>,
+    pub has_base_attr: bool,
+    pub by_expr: Option<str>,
+}
+
+/// Parsed `@component` struct definition.
+@derive(std.Eq)
+pub struct ParsedComponentStruct {
+    pub name: str,
+    pub fields: Vec<ParsedComponentField>,
+}
+
+/// Top-level parsed Blood file containing optional `namespace` and `@component` structs.
+@derive(std.Eq)
+pub struct ParsedComponentFile {
+    pub ns: Option<str>,
+    pub components: Vec<ParsedComponentStruct>,
+}
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn is_path_cont(b: u8) -> bool {
+    is_ident_cont(b) || b == 46u8
+}
+
+priv fn is_valid_ident(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    if !is_ident_start(s.byte(0u64)) {
+        return false
+    }
+    for i in 1u64..s.len() {
+        if !is_ident_cont(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_dot_path(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let parts: Vec<str> = std.text.split(s, ".")
+    for part in parts {
+        if !is_valid_ident(part) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn skip_ws(src: str, pos: u64) -> u64 {
+    let i: u64 = pos
+    let n: u64 = src.len()
+    while i < n && is_ws_byte(src.byte(i)) {
+        i += 1u64
+    }
+    i
+}
+
+priv fn parse_quoted_str(src: str, start: u64) -> (str, u64) fails { ComponentGenError } {
+    let n: u64 = src.len()
+    if start >= n || src.byte(start) != 34u8 {
+        fail ComponentGenError.new("expected quoted string literal")
+    }
+    let b = std.text.Builder.new()
+    let i: u64 = start + 1u64
+    while i < n {
+        let ch: u8 = src.byte(i)
+        if ch == 34u8 {
+            return (b.finish(), i + 1u64)
+        }
+        if ch == 92u8 {
+            i += 1u64
+            if i >= n {
+                fail ComponentGenError.new("unterminated escape sequence in string literal")
+            }
+            let dec_esc = std.text.decode_char(src, i)
+            if dec_esc.c == 34u32 {
+                b.push_str("\"")
+            } else if dec_esc.c == 92u32 {
+                b.push_str("\\")
+            } else if dec_esc.c == 110u32 {
+                b.push_str("\n")
+            } else if dec_esc.c == 114u32 {
+                b.push_str("\r")
+            } else if dec_esc.c == 116u32 {
+                b.push_str("\t")
+            } else {
+                let esc_b = std.text.Builder.new()
+                let _ = esc_b.push_scalar(dec_esc.c)
+                fail ComponentGenError.new(
+                    "unknown escape sequence '\\${esc_b.finish()}' in string literal",
+                )
+            }
+            i += dec_esc.len
+        } else {
+            let dec = std.text.decode_char(src, i)
+            let _ = b.push_scalar(dec.c)
+            i += dec.len
+        }
+    }
+    fail ComponentGenError.new("unterminated string literal")
+}
+
+priv fn parse_u64_lit(src: str, start: u64) -> (u64, u64) fails { ComponentGenError } {
+    let n: u64 = src.len()
+    let i: u64 = start
+    let digits = std.text.Builder.new()
+    while i < n {
+        let ch: u8 = src.byte(i)
+        if ch >= 48u8 && ch <= 57u8 {
+            let _ = digits.push_scalar(ch.to_u32())
+            i += 1u64
+        } else if ch == 95u8 {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    let raw: str = digits.finish()
+    if raw.is_empty() {
+        fail ComponentGenError.new("expected unsigned integer literal")
+    }
+    // Optional integer type suffix: only `u64` is valid for wait(...) millisecond fields.
+    if i < n && is_ident_start(src.byte(i)) {
+        let suf_start: u64 = i
+        while i < n && is_ident_cont(src.byte(i)) {
+            i += 1u64
+        }
+        let suf: str = src[suf_start..i].clone()
+        if suf != "u64" {
+            fail ComponentGenError.new(
+                "unsupported integer suffix '$suf' in wait(...) option (expected bare digits or 'u64')",
+            )
+        }
+    }
+    let parsed: u64 = try {
+        std.num.parse_u64(raw)?
+    } catch {
+        std.Malformed { .. } => fail ComponentGenError.new("invalid integer literal '$raw'"),
+        std.Overflow { .. } => fail ComponentGenError.new("integer literal '$raw' overflows u64"),
+    }
+    (parsed, i)
+}
+
+priv fn parse_wait_args(src: str, start: u64) -> (ByOption, u64) fails { ComponentGenError } {
+    let n: u64 = src.len()
+    let i: u64 = skip_ws(src, start)
+    if i >= n || src.byte(i) != 40u8 {
+        fail ComponentGenError.new("wait option requires '(timeout_ms = <u64>, interval_ms = <u64>)'")
+    }
+    i += 1u64
+    let timeout_ms: Option<u64> = .None
+    let interval_ms: Option<u64> = .None
+    loop {
+        i = skip_ws(src, i)
+        if i >= n {
+            fail ComponentGenError.new("unterminated wait(...) option")
+        }
+        if src.byte(i) == 41u8 {
+            i += 1u64
+            break
+        }
+        let k_start: u64 = i
+        while i < n && is_ident_cont(src.byte(i)) {
+            i += 1u64
+        }
+        let key: str = src[k_start..i].clone()
+        if key.is_empty() {
+            fail ComponentGenError.new("expected 'timeout_ms' or 'interval_ms' inside wait(...)")
+        }
+        i = skip_ws(src, i)
+        if i >= n || src.byte(i) != 61u8 {
+            fail ComponentGenError.new("expected '=' after '$key' inside wait(...)")
+        }
+        i = skip_ws(src, i + 1u64)
+        let (val, next_i): (u64, u64) = parse_u64_lit(src, i)?
+        i = skip_ws(src, next_i)
+        if key == "timeout_ms" {
+            if timeout_ms.is_some() {
+                fail ComponentGenError.new("cannot specify timeout_ms twice in wait(...)")
+            }
+            timeout_ms = .Some(val)
+        } else if key == "interval_ms" {
+            if interval_ms.is_some() {
+                fail ComponentGenError.new("cannot specify interval_ms twice in wait(...)")
+            }
+            interval_ms = .Some(val)
+        } else {
+            fail ComponentGenError.new("unknown wait option '$key' (must be timeout_ms or interval_ms)")
+        }
+        if i < n && src.byte(i) == 44u8 {
+            i += 1u64
+        } else if i < n && src.byte(i) == 41u8 {
+            i += 1u64
+            break
+        } else {
+            fail ComponentGenError.new("expected ',' or ')' inside wait(...)")
+        }
+    }
+    match (timeout_ms, interval_ms) {
+        (.Some(t), .Some(iv)) => (.Wait { timeout_ms: t, interval_ms: iv }, i),
+        _ => fail ComponentGenError.new("wait option requires both timeout_ms and interval_ms"),
+    }
+}
+
+/// Parse the inner argument list of `/// @by(...)` into typed `ByOption` tokens.
+pub fn parse_by_options(inner: str) -> Vec<ByOption> fails { ComponentGenError } {
+    let out: Vec<ByOption> = Vec.new<ByOption>()
+    let n: u64 = inner.len()
+    let i: u64 = 0u64
+    loop {
+        i = skip_ws(inner, i)
+        if i >= n {
+            break
+        }
+        let k_start: u64 = i
+        while i < n && is_ident_cont(inner.byte(i)) {
+            i += 1u64
+        }
+        let key: str = inner[k_start..i].clone()
+        if key.is_empty() {
+            fail ComponentGenError.new("unexpected token in @by(...) at byte $i")
+        }
+        i = skip_ws(inner, i)
+        let opt: ByOption = if i < n && inner.byte(i) == 40u8 {
+            if key == "wait" {
+                let (w_opt, next_i): (ByOption, u64) = parse_wait_args(inner, i)?
+                i = next_i
+                move w_opt
+            } else {
+                fail ComponentGenError.new("unknown list option '$key(...)' in @by(...)")
+            }
+        } else if i < n && inner.byte(i) == 61u8 {
+            i = skip_ws(inner, i + 1u64)
+            if key == "custom" {
+                let p_start: u64 = i
+                while i < n && is_path_cont(inner.byte(i)) {
+                    i += 1u64
+                }
+                let path_str: str = inner[p_start..i].clone()
+                if !is_valid_dot_path(path_str) {
+                    fail ComponentGenError.new("custom option requires a valid function identifier or path")
+                }
+                .CustomFn(move path_str)
+            } else {
+                let (lit, next_i): (str, u64) = parse_quoted_str(inner, i)?
+                i = next_i
+                match key {
+                    "id" => .Id(move lit),
+                    "tag" => .Tag(move lit),
+                    "link" => .LinkText(move lit),
+                    "partial_link" => .PartialLinkText(move lit),
+                    "css" => .Css(move lit),
+                    "xpath" => .XPath(move lit),
+                    "name" => .Name(move lit),
+                    "class" => .ClassName(move lit),
+                    "testid" => .Testid(move lit),
+                    "description" => .Description(move lit),
+                    _ => fail ComponentGenError.new("unknown option '$key' in @by(...)"),
+                }
+            }
+        } else {
+            match key {
+                "multi" => .Multi,
+                "not_empty" => .NotEmpty,
+                "allow_empty" => .AllowEmpty,
+                "single" => .Single,
+                "first" => .First,
+                "ignore_errors" => .IgnoreErrors,
+                "nowait" => .NoWait,
+                "wait" => fail ComponentGenError.new("wait option requires '(timeout_ms = <u64>, interval_ms = <u64>)'"),
+                "id" | "tag" | "link" | "partial_link" | "css" | "xpath" | "name" | "class" | "testid" | "description" => {
+                    fail ComponentGenError.new("option '$key' requires '= \"...\"' string literal")
+                },
+                "custom" => fail ComponentGenError.new("option 'custom' requires '= <ident_or_path>'"),
+                _ => fail ComponentGenError.new("unknown option '$key' in @by(...)"),
+            }
+        }
+        out.push(move opt)
+        i = skip_ws(inner, i)
+        if i >= n {
+            break
+        }
+        if inner.byte(i) == 44u8 {
+            i += 1u64
+        } else {
+            fail ComponentGenError.new("expected ',' between options in @by(...) near byte $i")
+        }
+    }
+    out
+}
+
+priv fn extract_doc_tag(line: str) -> Option<str> {
+    let trimmed: str = std.text.trim(line)
+    if !trimmed.starts_with("///") {
+        return .None
+    }
+    let body: str = std.text.trim(trimmed[3u64..trimmed.len()].clone())
+    if body.starts_with("@") {
+        .Some(move body)
+    } else {
+        .None
+    }
+}
+
+priv fn strip_line_comment(line: str) -> str {
+    let in_str: bool = false
+    let esc: bool = false
+    let n: u64 = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ch: u8 = line.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if ch == 92u8 {
+                esc = true
+            } else if ch == 34u8 {
+                in_str = false
+            }
+        } else {
+            if ch == 34u8 {
+                in_str = true
+            } else if ch == 47u8 && (i + 1u64) < n && line.byte(i + 1u64) == 47u8 {
+                return line[0u64..i].clone()
+            }
+        }
+        i += 1u64
+    }
+    line.clone()
+}
+
+priv fn parse_field_decl(
+    raw_line: str,
+    has_base_attr: bool,
+    move by_expr: Option<str>,
+) -> ParsedComponentField fails { ComponentGenError } {
+    let clean: str = std.text.trim(strip_line_comment(raw_line))
+    if clean.ends_with(",") {
+        clean = std.text.trim(clean[0u64..(clean.len() - 1u64)].clone())
+    }
+    if clean.starts_with("pub ") {
+        clean = std.text.trim(clean[4u64..clean.len()].clone())
+    } else if clean.starts_with("priv ") {
+        clean = std.text.trim(clean[5u64..clean.len()].clone())
+    }
+    let colon_idx: u64 = match (try clean.find(":")) {
+        .Ok(idx) => idx,
+        .Err(_) => fail ComponentGenError.new("invalid struct field declaration '$clean' (missing ':')"),
+    }
+    let name: str = std.text.trim(clean[0u64..colon_idx].clone())
+    if !is_valid_ident(name) {
+        fail ComponentGenError.new("invalid field name '$name'")
+    }
+    let rest: str = std.text.trim(clean[(colon_idx + 1u64)..clean.len()].clone())
+    // Split type and optional `= <default_expr>` at top-level `=`.
+    let depth: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    let eq_pos: Option<u64> = .None
+    let rn: u64 = rest.len()
+    for i in 0u64..rn {
+        let ch: u8 = rest.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if ch == 92u8 {
+                esc = true
+            } else if ch == 34u8 {
+                in_str = false
+            }
+            continue
+        }
+        if ch == 34u8 {
+            in_str = true
+        } else if ch == 60u8 || ch == 40u8 || ch == 91u8 || ch == 123u8 {
+            depth += 1u64
+        } else if ch == 62u8 || ch == 41u8 || ch == 93u8 || ch == 125u8 {
+            if depth > 0u64 {
+                depth -= 1u64
+            }
+        } else if ch == 61u8 && depth == 0u64 {
+            eq_pos = .Some(i)
+            break
+        }
+    }
+    let (ty, default_expr): (str, Option<str>) = match eq_pos {
+        .Some(pos) => {
+            let rhs: str = std.text.trim(rest[(pos + 1u64)..rn].clone())
+            if rhs.is_empty() {
+                fail ComponentGenError.new("empty default expression on field '$name'")
+            }
+            (std.text.trim(rest[0u64..pos].clone()), .Some(move rhs))
+        },
+        .None => (move rest, .None),
+    }
+    if ty.is_empty() {
+        fail ComponentGenError.new("missing type on field '$name'")
+    }
+    ParsedComponentField {
+        name: move name,
+        ty: move ty,
+        default_expr: move default_expr,
+        has_base_attr,
+        by_expr: move by_expr,
+    }
+}
+
+priv fn find_closing_brace(s: str) -> Option<u64> {
+    let depth: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    let n: u64 = s.len()
+    for i in 0u64..n {
+        let ch: u8 = s.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if ch == 92u8 {
+                esc = true
+            } else if ch == 34u8 {
+                in_str = false
+            }
+            continue
+        }
+        if ch == 34u8 {
+            in_str = true
+        } else if ch == 123u8 || ch == 40u8 || ch == 91u8 {
+            depth += 1u64
+        } else if ch == 125u8 {
+            if depth == 0u64 {
+                return .Some(i)
+            }
+            depth -= 1u64
+        } else if ch == 41u8 || ch == 93u8 {
+            if depth > 0u64 {
+                depth -= 1u64
+            }
+        }
+    }
+    .None
+}
+
+priv fn split_top_level_fields(body: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let depth: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    let start: u64 = 0u64
+    let n: u64 = body.len()
+    for i in 0u64..n {
+        let ch: u8 = body.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if ch == 92u8 {
+                esc = true
+            } else if ch == 34u8 {
+                in_str = false
+            }
+            continue
+        }
+        if ch == 34u8 {
+            in_str = true
+        } else if ch == 60u8 || ch == 40u8 || ch == 91u8 || ch == 123u8 {
+            depth += 1u64
+        } else if ch == 62u8 || ch == 41u8 || ch == 93u8 || ch == 125u8 {
+            if depth > 0u64 {
+                depth -= 1u64
+            }
+        } else if ch == 44u8 && depth == 0u64 {
+            let chunk: str = std.text.trim(body[start..i].clone())
+            if !chunk.is_empty() {
+                out.push(move chunk)
+            }
+            start = i + 1u64
+        }
+    }
+    let tail: str = std.text.trim(body[start..n].clone())
+    if !tail.is_empty() {
+        out.push(move tail)
+    }
+    out
+}
+
+priv fn parse_struct_header(header_line: str) -> (str, bool, str) fails { ComponentGenError } {
+    let s: str = std.text.trim(strip_line_comment(header_line))
+    if s.starts_with("pub ") {
+        s = std.text.trim(s[4u64..s.len()].clone())
+    } else if s.starts_with("priv ") {
+        s = std.text.trim(s[5u64..s.len()].clone())
+    }
+    if s.starts_with("linear ") {
+        s = std.text.trim(s[7u64..s.len()].clone())
+    }
+    if s.starts_with("enum ") || s.starts_with("union ") {
+        fail ComponentGenError.new("@component does not support enums or unions")
+    }
+    if !s.starts_with("struct ") {
+        fail ComponentGenError.new("@component must annotate a named-field struct")
+    }
+    let after_kw: str = std.text.trim(s[7u64..s.len()].clone())
+    let n: u64 = after_kw.len()
+    let i: u64 = 0u64
+    while i < n && is_ident_cont(after_kw.byte(i)) {
+        i += 1u64
+    }
+    let name: str = after_kw[0u64..i].clone()
+    if !is_valid_ident(name) {
+        fail ComponentGenError.new("invalid struct name after '@component'")
+    }
+    let tail: str = std.text.trim(after_kw[i..n].clone())
+    if tail.starts_with("<") {
+        fail ComponentGenError.new("@component does not support generic structs ('$name')")
+    }
+    if tail.starts_with("(") {
+        fail ComponentGenError.new("@component does not support tuple structs ('$name')")
+    }
+    if tail.is_empty() || tail == ";" {
+        fail ComponentGenError.new("@component does not support unit structs ('$name')")
+    }
+    if !tail.starts_with("{") {
+        fail ComponentGenError.new("expected '{' after struct '$name'")
+    }
+    let after_open: str = std.text.trim(tail[1u64..tail.len()].clone())
+    match find_closing_brace(after_open) {
+        .Some(close_pos) => {
+            let inline_body: str = std.text.trim(after_open[0u64..close_pos].clone())
+            (move name, true, move inline_body)
+        },
+        .None => (move name, false, move after_open),
+    }
+}
+
+/// Parse a Blood source file for optional `namespace` and all `/// @component` structs.
+pub fn parse_component_file(source: str) -> ParsedComponentFile fails { ComponentGenError } {
+    let lines: Vec<str> = std.text.lines(source)
+    let total: u64 = lines.len()
+    let ns: Option<str> = .None
+    let components: Vec<ParsedComponentStruct> = Vec.new<ParsedComponentStruct>()
+    let i: u64 = 0u64
+
+    while i < total {
+        let trimmed: str = std.text.trim(lines[i])
+        if ns.is_none() && trimmed.starts_with("namespace ") {
+            let ns_raw: str = std.text.trim(strip_line_comment(trimmed[10u64..trimmed.len()].clone()))
+            if ns_raw.ends_with(";") {
+                ns_raw = std.text.trim(ns_raw[0u64..(ns_raw.len() - 1u64)].clone())
+            }
+            if !ns_raw.is_empty() {
+                ns = .Some(move ns_raw)
+            }
+            i += 1u64
+            continue
+        }
+
+        if extract_doc_tag(lines[i]) is .Some(tag) {
+            if tag == "@component" {
+                i += 1u64
+                // Skip additional doc comments, blank lines, and `@derive(...)` lines before `struct`.
+                while i < total {
+                    let t: str = std.text.trim(lines[i])
+                    if t.is_empty() || t.starts_with("///") || t.starts_with("//") || t.starts_with("@") {
+                        i += 1u64
+                    } else {
+                        break
+                    }
+                }
+                if i >= total {
+                    fail ComponentGenError.new("expected struct declaration after '/// @component'")
+                }
+                let (struct_name, closes_same_line, inline_body): (str, bool, str) =
+                    parse_struct_header(lines[i])?
+                let fields: Vec<ParsedComponentField> = Vec.new<ParsedComponentField>()
+                if !inline_body.is_empty() {
+                    let chunks: Vec<str> = split_top_level_fields(inline_body)
+                    for chunk in chunks {
+                        let field: ParsedComponentField = parse_field_decl(chunk, false, .None)?
+                        fields.push(move field)
+                    }
+                }
+                i += 1u64
+                if !closes_same_line {
+                    let pending_base: bool = false
+                    let pending_by: Option<str> = .None
+                    let closed: bool = false
+                    while i < total {
+                        let line: str = lines[i]
+                        if extract_doc_tag(line) is .Some(ftag) {
+                            if ftag == "@base" {
+                                pending_base = true
+                            } else if ftag.starts_with("@by(") && ftag.ends_with(")") {
+                                if pending_by.is_some() {
+                                    fail ComponentGenError.new("duplicate @by(...) annotation on field in '$struct_name'")
+                                }
+                                let inner: str = ftag[4u64..(ftag.len() - 1u64)].clone()
+                                pending_by = .Some(move inner)
+                            } else if ftag.starts_with("@by") {
+                                fail ComponentGenError.new("malformed @by annotation '$ftag' in '$struct_name' (expected @by(...))")
+                            }
+                            i += 1u64
+                            continue
+                        }
+                        let code_line: str = std.text.trim(strip_line_comment(line))
+                        if code_line.is_empty() {
+                            i += 1u64
+                            continue
+                        }
+                        if find_closing_brace(code_line) is .Some(close_pos) {
+                            let before_close: str = std.text.trim(code_line[0u64..close_pos].clone())
+                            if !before_close.is_empty() {
+                                let chunks: Vec<str> = split_top_level_fields(before_close)
+                                for chunk in chunks {
+                                    let field: ParsedComponentField =
+                                        parse_field_decl(chunk, pending_base, move pending_by)?
+                                    fields.push(move field)
+                                    pending_base = false
+                                    pending_by = .None
+                                }
+                            }
+                            if pending_base || pending_by.is_some() {
+                                fail ComponentGenError.new(
+                                    "dangling @base/@by annotation before '}' in '$struct_name'",
+                                )
+                            }
+                            closed = true
+                            i += 1u64
+                            break
+                        }
+                        let chunks: Vec<str> = split_top_level_fields(code_line)
+                        for chunk in chunks {
+                            let field: ParsedComponentField =
+                                parse_field_decl(chunk, pending_base, move pending_by)?
+                            fields.push(move field)
+                            pending_base = false
+                            pending_by = .None
+                        }
+                        i += 1u64
+                    }
+                    if !closed {
+                        fail ComponentGenError.new("unterminated struct '$struct_name' (missing '}')")
+                    }
+                }
+                components.push(ParsedComponentStruct {
+                    name: move struct_name,
+                    fields: move fields,
+                })
+                continue
+            }
+        }
+        i += 1u64
+    }
+
+    ParsedComponentFile {
+        ns: move ns,
+        components: move components,
+    }
+}

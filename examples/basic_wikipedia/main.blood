@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace example.basic_wikipedia
+
+priv fn log_out(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: ${std.text.show(err)}"),
+    }
+}
+
+priv fn run_wikipedia_flow(
+    mut driver: thirtyfour.WebDriver,
+) -> Result<str, thirtyfour.protocol.WebDriverError>
+    needs { thirtyfour.WebDriverHttp, std.sys.Clock, std.sys.Stdio } {
+    try {
+        driver.goto("https://wikipedia.org")?
+
+        let search_form: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Id("search-form"))
+            .desc("Wikipedia search form")
+            .single()?
+
+        let search_input: thirtyfour.WebElement = search_form
+            .query(thirtyfour.protocol.By.Css("input[id='searchInput']"))
+            .desc("Wikipedia search input")
+            .single()?
+        search_input.send_keys(thirtyfour.protocol.TypingData.from_str("Selenium"))?
+
+        let submit_btn: thirtyfour.WebElement = search_form
+            .query(thirtyfour.protocol.By.Css("button[type='submit']"))
+            .desc("Wikipedia search submit button")
+            .single()?
+        submit_btn.click_when_ready()?
+
+        let heading: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.ClassName("firstHeading"))
+            .with_text(thirtyfour.protocol.StringMatch.contains("Selenium"))
+            .and_displayed()
+            .desc("Selenium article heading")
+            .single()?
+        let heading_text: str = heading.text()?
+        let page_title: str = driver.title()?
+        if !page_title.contains("Selenium") {
+            fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "expected title containing 'Selenium', got '$page_title'",
+            }
+        }
+        log_out("Loaded Wikipedia article: '$heading_text' (title: '$page_title')")
+        page_title
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { thirtyfour.WebDriverHttp.Live } {
+            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+            caps.set_headless()
+            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+            let res: Result<str, thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+                thirtyfour.run_browser_test(
+                    || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+                        try thirtyfour.WebDriver.managed_live(raw_caps)
+                    },
+                    |mut driver: thirtyfour.WebDriver| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                        run_wikipedia_flow(mut driver)
+                    },
+                )
+
+            match move res {
+                .Ok(title) => {
+                    log_out("basic_wikipedia succeeded: $title")
+                    0u8
+                },
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("basic_wikipedia failed: ${std.text.show(err)}")
+                    1u8
+                },
+            }
+        }
+    }
+}

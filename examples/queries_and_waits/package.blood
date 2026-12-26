@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+Package {
+    name: "example.queries_and_waits"
+    entry: "example.queries_and_waits.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "thirtyfour", source: .Path { path: "../../pkg/thirtyfour" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "thirtyfour.protocol", source: .Path { path: "../../pkg/protocol" } }
+    ]
+}

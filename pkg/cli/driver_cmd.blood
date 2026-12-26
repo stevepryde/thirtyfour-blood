@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cli
+
+/// One valid cached WebDriver binary discovered in `cache_dir`.
+@derive(std.Eq)
+pub struct CachedDriverInfo {
+    pub browser: thirtyfour.manager.BrowserKind,
+    pub version: str,
+    pub path: str,
+}
+
+/// Scan `cache_dir` for all valid cached WebDriver binaries on `platform`.
+pub fn list_cached_drivers(
+    cache_dir: str,
+    platform: thirtyfour.manager.HostPlatform,
+) -> Vec<CachedDriverInfo> needs { std.sys.Fs } {
+    let out: Vec<CachedDriverInfo> = Vec.new<CachedDriverInfo>()
+    let browsers: [thirtyfour.manager.BrowserKind; 3] = [.Chrome, .Firefox, .Edge]
+    for browser in browsers {
+        let browser_dir: str = std.path.join(cache_dir, browser.cache_dir_name())
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(browser_dir)?
+        } catch {
+            std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>(),
+        }
+        let versions: Vec<str> = Vec.new<str>()
+        for entry in entries {
+            let ver: str = entry.name.clone()
+            if (try thirtyfour.manager.validate_version_segment(ver)) is .Err(_) {
+                continue
+            }
+            let bin_path: str = match (try thirtyfour.manager.cached_driver_path(cache_dir, browser, ver, platform)) {
+                .Ok(p) => move p,
+                .Err(_) => continue,
+            }
+            if thirtyfour.manager.is_valid_cached_driver(bin_path, platform) {
+                versions.push(move ver)
+            }
+        }
+        versions.sort()
+        for ver in versions {
+            let bin_path: str = match (try thirtyfour.manager.cached_driver_path(cache_dir, browser, ver, platform)) {
+                .Ok(p) => move p,
+                .Err(_) => continue,
+            }
+            out.push(CachedDriverInfo {
+                browser,
+                version: ver.clone(),
+                path: move bin_path,
+            })
+        }
+    }
+    out
+}
+
+pub fn cached_drivers_to_json(items: Vec<CachedDriverInfo>) -> std.json.Value {
+    let arr: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(items.len())
+    for item in items {
+        let obj = std.json.object()
+        obj.push("browser", thirtyfour.protocol.val_str(std.text.lower(item.browser.display_name())))
+        obj.push("driver", thirtyfour.protocol.val_str(item.browser.driver_binary_stem()))
+        obj.push("version", thirtyfour.protocol.val_str(item.version))
+        obj.push("path", thirtyfour.protocol.val_str(item.path))
+        arr.push(obj.finish())
+    }
+    thirtyfour.protocol.val_list(move arr)
+}
+
+priv fn parse_managed_browser(name: str) -> Option<thirtyfour.manager.BrowserKind> {
+    let low: str = std.text.lower(name)
+    match low {
+        "chrome" | "chromium" => .Some(.Chrome),
+        "firefox" => .Some(.Firefox),
+        "edge" | "msedge" | "microsoftedge" => .Some(.Edge),
+        _ => .None,
+    }
+}
+
+priv fn cmd_driver_cache_dir(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let cache_dir_opt: Option<str> = .None
+    let i: u64 = 2u64
+    let n: u64 = args.len()
+    while i < n {
+        if args[i] == "--cache-dir" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --cache-dir requires a directory path")
+                return EXIT_USAGE
+            }
+            cache_dir_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            write_stderr_line("error: unknown option '${args[i]}' for driver cache-dir")
+            return EXIT_USAGE
+        }
+    }
+    write_stdout("${resolve_cache_dir(cache_dir_opt)}\n")
+    EXIT_OK
+}
+
+priv fn cmd_driver_list(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let cache_dir_opt: Option<str> = .None
+    let as_json: bool = false
+    let i: u64 = 2u64
+    let n: u64 = args.len()
+    while i < n {
+        if args[i] == "--json" {
+            as_json = true
+            i += 1u64
+        } else if args[i] == "--cache-dir" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --cache-dir requires a directory path")
+                return EXIT_USAGE
+            }
+            cache_dir_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            write_stderr_line("error: unknown option '${args[i]}' for driver list")
+            return EXIT_USAGE
+        }
+    }
+    let cache_dir: str = resolve_cache_dir(cache_dir_opt)
+    let platform: thirtyfour.manager.HostPlatform = thirtyfour.manager.HostPlatform.detect()
+    let cached: Vec<CachedDriverInfo> = list_cached_drivers(cache_dir, platform)
+    if as_json {
+        let obj = std.json.object()
+        obj.push("cache_dir", thirtyfour.protocol.val_str(cache_dir))
+        obj.push("drivers", cached_drivers_to_json(cached))
+        write_stdout("${obj.finish().encode()}\n")
+        return EXIT_OK
+    }
+    if cached.is_empty() {
+        write_stdout("no cached drivers in $cache_dir\n")
+        return EXIT_OK
+    }
+    let b = std.text.Builder.new()
+    for item in cached {
+        b.push_str("${item.browser.driver_binary_stem()}\t${item.version}\t${item.path}\n")
+    }
+    write_stdout(b.finish())
+    EXIT_OK
+}
+
+priv fn cmd_driver_install(
+    args: Vec<str>,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    if args.len() < 3u64 {
+        write_stderr_line("usage: thirtyfour driver install <chrome|firefox|edge> [--version latest|match-local|<exact>] [--cache-dir DIR] [--offline]")
+        return EXIT_USAGE
+    }
+    let browser: thirtyfour.manager.BrowserKind = match parse_managed_browser(args[2u64]) {
+        .Some(b) => b,
+        .None => {
+            write_stderr_line("error: unsupported browser '${args[2u64]}' (expected chrome, firefox, or edge)")
+            return EXIT_USAGE
+        },
+    }
+    let version_spec: thirtyfour.manager.DriverVersion = .MatchLocalBrowser
+    let cache_dir_opt: Option<str> = .None
+    let offline: bool = false
+    let i: u64 = 3u64
+    let n: u64 = args.len()
+    while i < n {
+        let a: str = args[i].clone()
+        if a == "--version" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --version requires a value (latest, match-local, or <exact>)")
+                return EXIT_USAGE
+            }
+            let v: str = args[i + 1u64].clone()
+            version_spec = if v == "latest" {
+                .Latest
+            } else if v == "match-local" {
+                .MatchLocalBrowser
+            } else {
+                .Exact { version: move v }
+            }
+            i += 2u64
+        } else if a == "--cache-dir" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --cache-dir requires a directory path")
+                return EXIT_USAGE
+            }
+            cache_dir_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if a == "--offline" {
+            offline = true
+            i += 1u64
+        } else {
+            write_stderr_line("error: unknown option '$a' for driver install")
+            return EXIT_USAGE
+        }
+    }
+
+    let cache_dir: str = resolve_cache_dir(cache_dir_opt)
+    let platform: thirtyfour.manager.HostPlatform = thirtyfour.manager.HostPlatform.detect()
+    let sink: thirtyfour.manager.StatusSink = thirtyfour.manager.StatusSink.new()
+    defer sink.release()
+    let dl_cfg = thirtyfour.manager.DownloadConfig {
+        cache_dir: cache_dir.clone(),
+        mirrors: thirtyfour.manager.MirrorConfig.default(),
+        download_timeout_ms: thirtyfour.manager.DEFAULT_DOWNLOAD_TIMEOUT_MS,
+        offline,
+        retry_base_delay_ms: 1_000u64,
+    }
+    let local_ver: Option<str> = if version_spec is .MatchLocalBrowser {
+        let lv: str = try {
+            thirtyfour.manager.detect_local_version_for(browser, .None, platform, sink)?
+        } catch {
+            err => {
+                write_stderr_line("error: ${std.text.show(err)}")
+                return EXIT_ERR
+            },
+        }
+        .Some(move lv)
+    } else {
+        .None
+    }
+    let resolved: str = try {
+        thirtyfour.manager.resolve_driver_version(
+            dl_cfg,
+            browser,
+            version_spec,
+            local_ver,
+            .None,
+            sink,
+            platform,
+        )?
+    } catch {
+        err => {
+            write_stderr_line("error: ${std.text.show(err)}")
+            return EXIT_ERR
+        },
+    }
+    let bin_path: str = try {
+        thirtyfour.manager.ensure_driver_binary(dl_cfg, browser, resolved, sink, platform)?
+    } catch {
+        err => {
+            write_stderr_line("error: ${std.text.show(err)}")
+            return EXIT_ERR
+        },
+    }
+    write_stdout("installed ${browser.driver_binary_stem()} $resolved at $bin_path\n")
+    EXIT_OK
+}
+
+priv struct CleanPathError {
+    pub exit_code: u8,
+    pub message: str,
+}
+
+priv fn validate_clean_cache_dir(
+    cache_dir: str,
+) -> (str, bool) needs { std.sys.Fs } fails { CleanPathError } {
+    if std.text.trim(cache_dir).is_empty() {
+        fail CleanPathError {
+            exit_code: EXIT_USAGE,
+            message: "refusing to clean empty --cache-dir path",
+        }
+    }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, cache_dir) {
+        fail CleanPathError {
+            exit_code: EXIT_USAGE,
+            message: "refusing to clean relative --cache-dir '$cache_dir' (must be an absolute path)",
+        }
+    }
+    let norm: str = std.path.normalize(cache_dir)
+    if norm.is_empty()
+        || std.path.is_root_in(flavor, cache_dir)
+        || std.path.is_root_in(flavor, norm)
+        || norm == "/"
+    {
+        fail CleanPathError {
+            exit_code: EXIT_USAGE,
+            message: "refusing to clean filesystem root '$cache_dir'",
+        }
+    }
+    // Strip trailing separators so POSIX lstat inspects the path itself and does not
+    // dereference a symlinked cache directory.
+    let clean_path: str = std.path.trim_dir_in(flavor, norm)
+    if clean_path.is_empty() || std.path.is_root_in(flavor, clean_path) || clean_path == "/" {
+        fail CleanPathError {
+            exit_code: EXIT_USAGE,
+            message: "refusing to clean filesystem root '$cache_dir'",
+        }
+    }
+    // Check every ancestor prefix (skipping standard macOS top-level OS aliases
+    // `/var`, `/tmp`, `/etc`) so a symlinked ancestor cannot redirect deletion.
+    let probe_prefix: str = clean_path.clone()
+    loop {
+        let parent_opt: Option<str> = try {
+            .Some(std.path.parent(probe_prefix)?)
+        } catch {
+            std.NotFound {} => .None,
+        }
+        let parent_dir: str = match move parent_opt {
+            .Some(p) => move p,
+            .None => break,
+        }
+        if parent_dir.is_empty() || parent_dir == probe_prefix || std.path.is_root_in(flavor, parent_dir) || parent_dir == "/" {
+            break
+        }
+        let trimmed_parent: str = std.path.trim_dir_in(flavor, parent_dir)
+        if trimmed_parent != "/var" && trimmed_parent != "/tmp" && trimmed_parent != "/etc" {
+            let pst_opt: Option<std.sys.Stat> = try {
+                .Some(std.sys.Fs.lstat(trimmed_parent)?)
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    if kind is .NotFound {
+                        .None
+                    } else {
+                        fail CleanPathError {
+                            exit_code: EXIT_ERR,
+                            message: "failed to inspect ancestor directory '$trimmed_parent': ${std.text.show(std.sys.IoError { kind, path })}",
+                        }
+                    }
+                },
+            }
+            if pst_opt is .Some(pst) {
+                if pst.kind is .Symlink {
+                    fail CleanPathError {
+                        exit_code: EXIT_ERR,
+                        message: "refusing to clean cache path with symlinked ancestor '$trimmed_parent'",
+                    }
+                }
+            }
+        }
+        probe_prefix = move trimmed_parent
+    }
+    let st_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(clean_path)?)
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound {
+                .None
+            } else {
+                fail CleanPathError {
+                    exit_code: EXIT_ERR,
+                    message: "failed to inspect cache directory '$clean_path': ${std.text.show(std.sys.IoError { kind, path })}",
+                }
+            }
+        },
+    }
+    match st_opt {
+        .None => (move clean_path, false),
+        .Some(st) => {
+            if st.kind is .Symlink {
+                fail CleanPathError {
+                    exit_code: EXIT_ERR,
+                    message: "refusing to clean symlinked cache directory '$clean_path'",
+                }
+            }
+            if !(st.kind is .Dir) {
+                fail CleanPathError {
+                    exit_code: EXIT_ERR,
+                    message: "refusing to clean non-directory cache path '$clean_path'",
+                }
+            }
+            (move clean_path, true)
+        },
+    }
+}
+
+priv fn validate_browser_subdir(
+    cache_dir: str,
+    browser: thirtyfour.manager.BrowserKind,
+) -> Option<str> needs { std.sys.Fs } fails { CleanPathError } {
+    let sub_name: str = browser.cache_dir_name()
+    let sub_dir: str = std.path.join(cache_dir, sub_name)
+    let st_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(sub_dir)?)
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound {
+                .None
+            } else {
+                fail CleanPathError {
+                    exit_code: EXIT_ERR,
+                    message: "failed to inspect $sub_name cache directory: ${std.text.show(std.sys.IoError { kind, path })}",
+                }
+            }
+        },
+    }
+    match st_opt {
+        .None => .None,
+        .Some(st) => {
+            if st.kind is .Symlink {
+                fail CleanPathError {
+                    exit_code: EXIT_ERR,
+                    message: "refusing to clean symlinked browser cache directory '$sub_dir'",
+                }
+            }
+            if !(st.kind is .Dir) {
+                fail CleanPathError {
+                    exit_code: EXIT_ERR,
+                    message: "refusing to clean non-directory browser cache entry '$sub_dir'",
+                }
+            }
+            .Some(move sub_dir)
+        },
+    }
+}
+
+priv fn cmd_driver_clean(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let cache_dir_opt: Option<str> = .None
+    let browser_opt: Option<thirtyfour.manager.BrowserKind> = .None
+    let i: u64 = 2u64
+    let n: u64 = args.len()
+    while i < n {
+        let a: str = args[i].clone()
+        if a == "--browser" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --browser requires chrome, firefox, or edge")
+                return EXIT_USAGE
+            }
+            match parse_managed_browser(args[i + 1u64]) {
+                .Some(b) => { browser_opt = .Some(b) },
+                .None => {
+                    write_stderr_line("error: unsupported browser '${args[i + 1u64]}' (expected chrome, firefox, or edge)")
+                    return EXIT_USAGE
+                },
+            }
+            i += 2u64
+        } else if a == "--cache-dir" {
+            if i + 1u64 >= n {
+                write_stderr_line("error: --cache-dir requires a directory path")
+                return EXIT_USAGE
+            }
+            cache_dir_opt = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            write_stderr_line("error: unknown option '$a' for driver clean")
+            return EXIT_USAGE
+        }
+    }
+    let raw_cache_dir: str = resolve_cache_dir(cache_dir_opt)
+    let (cache_dir, cache_exists): (str, bool) = try {
+        validate_clean_cache_dir(raw_cache_dir)?
+    } catch {
+        CleanPathError { exit_code, message } => {
+            write_stderr_line("error: $message")
+            return exit_code
+        },
+    }
+    if !cache_exists {
+        write_stdout("cleaned 0 driver cache bucket(s) in $cache_dir\n")
+        return EXIT_OK
+    }
+    let targets: Vec<thirtyfour.manager.BrowserKind> = Vec.new<thirtyfour.manager.BrowserKind>()
+    match browser_opt {
+        .Some(b) => targets.push(b),
+        .None => {
+            targets.push(.Chrome)
+            targets.push(.Firefox)
+            targets.push(.Edge)
+        },
+    }
+    // Validate all target browser subdirectories (including symlink checks) before deleting any.
+    // Lock files (`*.lock`) are intentionally preserved so concurrent manager processes keep
+    // their cross-process file lock exclusion intact.
+    let validated_dirs: Vec<(thirtyfour.manager.BrowserKind, str)> =
+        Vec.new<(thirtyfour.manager.BrowserKind, str)>()
+    for b in targets {
+        let dir_opt: Option<str> = try {
+            validate_browser_subdir(cache_dir, b)?
+        } catch {
+            CleanPathError { exit_code, message } => {
+                write_stderr_line("error: $message")
+                return exit_code
+            },
+        }
+        if dir_opt is .Some(sub_dir) {
+            validated_dirs.push((b, move sub_dir))
+        }
+    }
+    let cleaned: u64 = 0u64
+    for entry in validated_dirs {
+        try {
+            std.sys.Fs.remove_tree(entry.1)?
+        } catch {
+            err => {
+                write_stderr_line("error: failed to clean ${entry.0.cache_dir_name()} cache: ${std.text.show(err)}")
+                return EXIT_ERR
+            },
+        }
+        cleaned += 1u64
+    }
+    write_stdout("cleaned $cleaned driver cache bucket(s) in $cache_dir\n")
+    EXIT_OK
+}
+
+pub fn cmd_driver(
+    args: Vec<str>,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    if args.len() < 2u64 {
+        write_stderr_line("usage: thirtyfour driver <cache-dir|list|install|clean> [options]")
+        return EXIT_USAGE
+    }
+    match args[1u64] {
+        "cache-dir" => cmd_driver_cache_dir(args),
+        "list" => cmd_driver_list(args),
+        "install" => cmd_driver_install(args),
+        "clean" => cmd_driver_clean(args),
+        other => {
+            write_stderr_line("error: unknown driver subcommand '$other'")
+            EXIT_USAGE
+        },
+    }
+}

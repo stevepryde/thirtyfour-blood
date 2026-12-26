@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cli
+
+@derive(Copy)
+priv struct ProbeMockState {
+    pub mode: u8, // 0 = ready true, 1 = ready false, 2 = 500 error
+}
+
+priv layer ProbeMockApp(
+    state: std.sync.Shared<std.sync.Mutex<ProbeMockState>>,
+): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/status", 1u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let mode: u8 = std.sync.Shared.with_mutex<ProbeMockState, u8>(
+            state,
+            |mut st: ProbeMockState| -> u8 { st.mode },
+        )
+        if mode == 0u8 {
+            http.Response.text(200u16, r#"{"value":{"ready":true,"message":"chromedriver ready"}}"#)
+                .with_content_type("application/json")
+        } else if mode == 1u8 {
+            http.Response.text(200u16, r#"{"value":{"ready":false,"message":"warming up"}}"#)
+                .with_content_type("application/json")
+        } else {
+            http.Response.text(500u16, r#"{"value":{"error":"unknown error","message":"boom"}}"#)
+                .with_content_type("application/json")
+        }
+    }
+}
+
+test "component-gen positive: all 9 selectors, all options, @base custom name, defaults, --out and --check" {
+    provide { std.sys.Host } {
+      provide { std.sys.Stdio.Capture } {
+        let b_in = std.text.Builder.new()
+        b_in.push_str("namespace demo.pages\n\n")
+        b_in.push_str("/// @component\n")
+        b_in.push_str("pub struct AllFeaturesPanel {\n")
+        b_in.push_str("    /// @base\n")
+        b_in.push_str("    pub root: thirtyfour.WebElement,\n")
+        b_in.push_str("    /// @by(id = \"search-box\", single, description = \"search input\", wait(timeout_ms = 5000, interval_ms = 250))\n")
+        b_in.push_str("    pub by_id: thirtyfour.ElementResolverSingle,\n")
+        b_in.push_str("    /// @by(tag = \"button\", first, ignore_errors, nowait)\n")
+        b_in.push_str("    pub by_tag: ElementResolverSingle,\n")
+        b_in.push_str("    /// @by(link = \"Sign in\")\n")
+        b_in.push_str("    pub by_link: ElementResolverSingle,\n")
+        b_in.push_str("    /// @by(partial_link = \"Docs\")\n")
+        b_in.push_str("    pub by_partial_link: ElementResolverSingle,\n")
+        b_in.push_str("    /// @by(css = \"ul.items > li\", not_empty, description = \"result rows\")\n")
+        b_in.push_str("    pub by_css: thirtyfour.ElementResolverMulti,\n")
+        b_in.push_str("    /// @by(xpath = \".//span[@role='badge']\", allow_empty, multi)\n")
+        b_in.push_str("    pub by_xpath: ElementResolverMulti,\n")
+        b_in.push_str("    /// @by(name = \"email\")\n")
+        b_in.push_str("    pub by_name: ElementResolverSingle,\n")
+        b_in.push_str("    /// @by(class = \"cta-btn\")\n")
+        b_in.push_str("    pub by_class: ElementResolverSingle,\n")
+        b_in.push_str("    /// @by(testid = \"submit-order\")\n")
+        b_in.push_str("    pub by_testid: ElementResolverSingle,\n")
+        b_in.push_str("    /// @by(custom = build_custom_resolver)\n")
+        b_in.push_str("    pub custom_item: ElementResolverSingle,\n")
+        b_in.push_str("    pub label: str = \"default-label\",\n")
+        b_in.push_str("    pub count: u64,\n")
+        b_in.push_str("}\n")
+        let input_src: str = b_in.finish()
+
+        let generated: str = generate_components(input_src)?
+
+        assert generated.contains("namespace demo.pages\n")
+        assert generated.contains("pub fn AllFeaturesPanel.new(base: thirtyfour.WebElement) -> AllFeaturesPanel {")
+        assert generated.contains("thirtyfour.protocol.By.Id(\"search-box\")")
+        assert generated.contains("by_id_opts = by_id_opts.description(\"search input\")")
+        assert generated.contains("by_id_opts = by_id_opts.wait(.Wait { timeout_ms: 5000u64, interval_ms: 250u64 })")
+        assert generated.contains("thirtyfour.ElementResolverSingle.new_single_options(base, thirtyfour.protocol.By.Id(\"search-box\"), by_id_opts)")
+        assert generated.contains("by_tag_opts = by_tag_opts.ignore_errors(true)")
+        assert generated.contains("by_tag_opts = by_tag_opts.wait(.NoWait)")
+        assert generated.contains("thirtyfour.ElementResolverSingle.new_first_options(base, thirtyfour.protocol.By.Tag(\"button\"), by_tag_opts)")
+        assert generated.contains("thirtyfour.protocol.By.LinkText(\"Sign in\")")
+        assert generated.contains("thirtyfour.protocol.By.PartialLinkText(\"Docs\")")
+        assert generated.contains("thirtyfour.ElementResolverMulti.new_not_empty_options(base, thirtyfour.protocol.By.Css(\"ul.items > li\"), by_css_opts)")
+        assert generated.contains("thirtyfour.ElementResolverMulti.new_allow_empty_options(base, thirtyfour.protocol.By.XPath(\".//span[@role='badge']\"), by_xpath_opts)")
+        assert generated.contains("thirtyfour.protocol.By.Name(\"email\")")
+        assert generated.contains("thirtyfour.protocol.By.ClassName(\"cta-btn\")")
+        assert generated.contains("thirtyfour.protocol.By.Testid(\"submit-order\")")
+        assert generated.contains("let custom_item: ElementResolverSingle = build_custom_resolver(base)")
+        assert generated.contains("let label: str = \"default-label\"")
+        assert generated.contains("let count: u64 = std.Default.default()")
+        assert generated.contains("root: base.clone(),")
+        assert generated.contains("pub fn AllFeaturesPanel.release(move c: AllFeaturesPanel) {")
+        assert generated.contains("by_id.release()")
+        assert generated.contains("by_xpath.release()")
+        assert generated.contains("custom_item.release()")
+        assert generated.contains("label: _,")
+        assert generated.contains("count: _,")
+        assert generated.contains("impl thirtyfour.Component for AllFeaturesPanel {")
+        assert generated.contains("c.root.clone()")
+
+        // Exercise CLI --out and --check (pass + drift fail) in TempDir.
+        let tmp = std.r#test.TempDir.with_prefix("tf-cli-compgen")?
+        defer tmp.close_quiet()
+        let in_path: str = std.path.join(tmp.path(), "panel.blood")
+        let out_path: str = std.path.join(tmp.path(), "panel_gen.blood")
+        std.sys.Fs.write_atomic(in_path, std.bytes.of_str(input_src).view_of())?
+
+        let code_out: u8 = run_cli(["component-gen", in_path.clone(), "--out", out_path.clone()])
+        assert code_out == EXIT_OK
+        let on_disk: str = std.sys.Fs.read_text(out_path)?
+        assert on_disk == generated
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let code_check_ok: u8 = run_cli(["component-gen", in_path.clone(), "--check", out_path.clone()])
+        assert code_check_ok == EXIT_OK
+        let check_stdout: str = std.sys.Stdio.Capture.stdout_text()?
+        assert check_stdout.contains("--check OK")
+
+        // Introduce drift and verify --check fails with exit code 1.
+        std.sys.Fs.write_atomic(out_path, std.bytes.of_str("${on_disk}// drift\n").view_of())?
+        std.sys.Stdio.Capture.clear_stderr()
+        let code_check_fail: u8 = run_cli(["component-gen", in_path.clone(), "--check", out_path.clone()])
+        assert code_check_fail == EXIT_ERR
+        let check_stderr: str = std.sys.Stdio.Capture.stderr_text()?
+        assert check_stderr.contains("differs")
+      }
+    }
+}
+
+test "component-gen negative: base errors, struct shape, duplicates, mutual exclusions, mode mismatches, wait/unknown" {
+    // 1. Missing base field
+    let missing_base: str = "/// @component\npub struct NoBase {\n    /// @by(id = \"x\")\n    pub item: ElementResolverSingle,\n}\n"
+    assert (try generate_components(missing_base)) is .Err(_)
+
+    // 2. Multiple base fields
+    let multi_base: str = "/// @component\npub struct TwoBases {\n    /// @base\n    pub a: WebElement,\n    pub base: WebElement,\n}\n"
+    assert (try generate_components(multi_base)) is .Err(_)
+
+    // 3. Wrong base type
+    let bad_base_ty: str = "/// @component\npub struct BadBase {\n    pub base: str,\n}\n"
+    assert (try generate_components(bad_base_ty)) is .Err(_)
+
+    // 4. Generic struct rejected
+    let generic_struct: str = "/// @component\npub struct Gen<T> {\n    pub base: WebElement,\n}\n"
+    assert (try generate_components(generic_struct)) is .Err(_)
+
+    // 5. Tuple struct rejected
+    let tuple_struct: str = "/// @component\npub struct Tup(WebElement)\n"
+    assert (try generate_components(tuple_struct)) is .Err(_)
+
+    // 6. Enum rejected
+    let enum_def: str = "/// @component\npub enum NotAStruct {\n    A,\n}\n"
+    assert (try generate_components(enum_def)) is .Err(_)
+
+    // 7. Duplicate selector and duplicate option
+    let dup_sel: str = "/// @component\npub struct DupSel {\n    pub base: WebElement,\n    /// @by(id = \"a\", css = \".b\")\n    pub x: ElementResolverSingle,\n}\n"
+    assert (try generate_components(dup_sel)) is .Err(_)
+
+    let dup_opt: str = "/// @component\npub struct DupOpt {\n    pub base: WebElement,\n    /// @by(id = \"a\", nowait, nowait)\n    pub x: ElementResolverSingle,\n}\n"
+    assert (try generate_components(dup_opt)) is .Err(_)
+
+    // 8. Pairwise mutual exclusions
+    let bad_pairs: Vec<str> = [
+        "id = \"a\", single, first",
+        "id = \"a\", single, multi",
+        "id = \"a\", first, multi",
+        "id = \"a\", not_empty, allow_empty",
+        "id = \"a\", wait(timeout_ms = 100, interval_ms = 10), nowait",
+        "custom = my_fn, id = \"a\"",
+        "custom = my_fn, description = \"bad\"",
+        "custom = my_fn, ignore_errors",
+        "custom = my_fn, nowait",
+        "custom = my_fn, wait(timeout_ms = 100, interval_ms = 10)",
+        "custom = my_fn, single",
+        "nowait",
+        "id = \"a\", wait(timeout_ms = 100)",
+        "id = \"a\", wait(timeout_ms = 100, timeout_ms = 200)",
+        "id = \"a\", wait(timeout_ms = 100, bad_arg = 10)",
+        "id = \"a\", bogus_option",
+    ]
+    for expr in bad_pairs {
+        let src: str = "/// @component\npub struct BadPair {\n    pub base: WebElement,\n    /// @by($expr)\n    pub x: ElementResolverSingle,\n}\n"
+        assert (try generate_components(src)) is .Err(_)
+    }
+
+    // 9. Mode mismatches: allow_empty / not_empty / multi on ElementResolverSingle
+    let single_allow: str = "/// @component\npub struct M1 {\n    pub base: WebElement,\n    /// @by(css = \".x\", allow_empty)\n    pub x: ElementResolverSingle,\n}\n"
+    assert (try generate_components(single_allow)) is .Err(_)
+
+    let single_not_empty: str = "/// @component\npub struct M2 {\n    pub base: WebElement,\n    /// @by(css = \".x\", not_empty)\n    pub x: ElementResolverSingle,\n}\n"
+    assert (try generate_components(single_not_empty)) is .Err(_)
+
+    let single_multi: str = "/// @component\npub struct M3 {\n    pub base: WebElement,\n    /// @by(css = \".x\", multi)\n    pub x: ElementResolverSingle,\n}\n"
+    assert (try generate_components(single_multi)) is .Err(_)
+
+        // 10. Mode mismatches: first / single on ElementResolverMulti
+    let multi_first: str = "/// @component\npub struct M4 {\n    pub base: WebElement,\n    /// @by(css = \".x\", first)\n    pub x: ElementResolverMulti,\n}\n"
+    assert (try generate_components(multi_first)) is .Err(_)
+
+    let multi_single: str = "/// @component\npub struct M5 {\n    pub base: WebElement,\n    /// @by(css = \".x\", single)\n    pub x: ElementResolverMulti,\n}\n"
+    assert (try generate_components(multi_single)) is .Err(_)
+
+    // 11. Incompatible field type with @by(...) (must be ElementResolverSingle or ElementResolverMulti)
+    let by_on_str: str = "/// @component\npub struct BadTyStr {\n    pub base: WebElement,\n    /// @by(id = \"x\")\n    pub label: str,\n}\n"
+    assert (try generate_components(by_on_str)) is .Err(_)
+
+    let by_on_u64: str = "/// @component\npub struct BadTyU64 {\n    pub base: WebElement,\n    /// @by(css = \".n\", multi)\n    pub count: u64,\n}\n"
+    assert (try generate_components(by_on_u64)) is .Err(_)
+
+    // 12. Unannotated resolver fields without inline defaults must be rejected
+    let unannotated_single: str = "/// @component\npub struct MissingBySingle {\n    pub base: WebElement,\n    pub item: ElementResolverSingle,\n}\n"
+    assert (try generate_components(unannotated_single)) is .Err(_)
+
+    let unannotated_multi: str = "/// @component\npub struct MissingByMulti {\n    pub base: WebElement,\n    pub items: thirtyfour.ElementResolverMulti,\n}\n"
+    assert (try generate_components(unannotated_multi)) is .Err(_)
+
+    // 13. Non-u64 integer suffixes in wait(...) must be rejected
+    let bad_wait_u8: str = "/// @component\npub struct BadWaitU8 {\n    pub base: WebElement,\n    /// @by(id = \"x\", wait(timeout_ms = 999u8, interval_ms = 10))\n    pub item: ElementResolverSingle,\n}\n"
+    assert (try generate_components(bad_wait_u8)) is .Err(_)
+
+    let bad_wait_i64: str = "/// @component\npub struct BadWaitI64 {\n    pub base: WebElement,\n    /// @by(id = \"x\", wait(timeout_ms = 10i64, interval_ms = 10))\n    pub item: ElementResolverSingle,\n}\n"
+    assert (try generate_components(bad_wait_i64)) is .Err(_)
+
+    let bad_wait_u32: str = "/// @component\npub struct BadWaitU32 {\n    pub base: WebElement,\n    /// @by(id = \"x\", wait(timeout_ms = 1000, interval_ms = 50u32))\n    pub item: ElementResolverSingle,\n}\n"
+    assert (try generate_components(bad_wait_u32)) is .Err(_)
+
+    // 14. Unknown backslash escape sequence in @by(...) string literal must be rejected
+    let bad_escape: str = "/// @component\npub struct BadEscape {\n    pub base: WebElement,\n    /// @by(id = \"bad\\qescape\")\n    pub item: ElementResolverSingle,\n}\n"
+    assert (try generate_components(bad_escape)) is .Err(_)
+}
+
+test "component-gen: dollar escaping ($$), inline same-line fields, and trailing // comments" {
+    // 1. $var and ${expr} in selector and description must escape to $$var and $${expr} (never \$)
+    let b_esc = std.text.Builder.new()
+    b_esc.push_str("namespace demo.esc\n\n")
+    b_esc.push_str("/// @component\n")
+    b_esc.push_str("pub struct DollarFixture { // opening comment with } brace\n")
+    b_esc.push_str("    pub base: thirtyfour.WebElement,\n")
+    b_esc.push_str(r#"    /// @by(css = "input[name='$var'][data-expr='${expr}']", description = "field $var and ${expr}", wait(timeout_ms = 5000u64, interval_ms = 250u64))"#)
+    b_esc.push_str("\n")
+    b_esc.push_str("    pub field: thirtyfour.ElementResolverSingle,\n")
+    b_esc.push_str("} // end comment\n")
+    let gen_esc: str = generate_components(b_esc.finish())?
+
+    assert gen_esc.contains(r#"thirtyfour.protocol.By.Css("input[name='$$var'][data-expr='$${expr}']")"#)
+    assert gen_esc.contains(r#"field_opts = field_opts.description("field $$var and $${expr}")"#)
+    assert gen_esc.contains("wait(.Wait { timeout_ms: 5000u64, interval_ms: 250u64 })")
+    assert !gen_esc.contains(r#"\$"#)
+
+    // 2. Inline single-line struct with same-line fields and trailing comment
+    let inline_src: str = "namespace demo.inline\n/// @component\npub struct InlineComp { pub base: WebElement, pub count: u64 = 7u64 } // inline end\n"
+    let gen_inline: str = generate_components(inline_src)?
+    assert gen_inline.contains("pub fn InlineComp.new(base: thirtyfour.WebElement) -> InlineComp {")
+    assert gen_inline.contains("let count: u64 = 7u64")
+    assert gen_inline.contains("base: base.clone(),")
+    assert gen_inline.contains("impl thirtyfour.Component for InlineComp {")
+
+    // 3. Verify example data URLs parse cleanly under Blood's strict std.url.parse_view
+    let data_urls: Vec<str> = [
+        "data:text/html,<html><body><h1%20data-testid='heading'>Queries%20Demo</h1><select%20id='pet-select'><option%20value='dog'>Dog</option><option%20value='cat'>Cat</option></select><button%20id='remove-btn'%20onclick=\"document.getElementById('banner').remove()\">Dismiss</button><div%20id='banner'>Welcome%20banner</div></body></html>",
+        "data:text/html,<html><body><div%20id='opt'><label>Enable%20alerts</label><input%20type='checkbox'/></div><section%20id='search'><input%20data-testid='search-input'/><button%20type='submit'>Go</button><ul%20class='results'><li>Alpha</li><li>Beta</li></ul></section></body></html>",
+        "data:text/html,<html><body><div%20id='host'></div><script>const%20root=document.getElementById('host').attachShadow({mode:'open'});root.innerHTML='<button%20data-testid=\"shadow-btn\">Inside%20Shadow</button>';</script></body></html>",
+        "data:text/html,<script>console.log('hello%20from%20BiDi');</script>",
+        "data:text/html,<script>console.error('checkout%20failed')</script>",
+    ]
+    for du in data_urls {
+        let parsed = std.url.parse_view(du)?
+        assert parsed.scheme == "data"
+    }
+}
+
+test "driver cache-dir, list, clean, and doctor in isolated TempDir" {
+    provide { std.sys.Host } {
+      provide { std.sys.Stdio.Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("tf-cli-driver")?
+        defer tmp.close_quiet()
+        let cache_dir: str = tmp.path()
+        let plat: thirtyfour.manager.HostPlatform = thirtyfour.manager.HostPlatform.detect()
+
+        // Seed valid Chrome and Firefox cached drivers + an unrelated sentinel file.
+        let payload: Vec<u8> = std.bytes.of_str("#!/bin/sh\necho ok\n")
+        let chrome_dir: str = thirtyfour.manager.cached_driver_dir(cache_dir, .Chrome, "126.0.6478.126", plat)?
+        std.sys.Fs.make_dir_all(chrome_dir)?
+        let chrome_bin: str = thirtyfour.manager.cached_driver_path(cache_dir, .Chrome, "126.0.6478.126", plat)?
+        thirtyfour.manager.publish_driver_atomic(chrome_bin, payload.view_of())?
+
+        let ff_dir: str = thirtyfour.manager.cached_driver_dir(cache_dir, .Firefox, "0.36.0", plat)?
+        std.sys.Fs.make_dir_all(ff_dir)?
+        let ff_bin: str = thirtyfour.manager.cached_driver_path(cache_dir, .Firefox, "0.36.0", plat)?
+        thirtyfour.manager.publish_driver_atomic(ff_bin, payload.view_of())?
+
+        let sentinel: str = std.path.join(cache_dir, "keep-me.txt")
+        std.sys.Fs.write_atomic(sentinel, std.bytes.of_str("do not delete").view_of())?
+
+        let chrome_lock: str = std.path.join(cache_dir, "chromedriver-126.0.6478.126.lock")
+        std.sys.Fs.write_atomic(chrome_lock, std.bytes.of_str("").view_of())?
+        let ff_lock: str = std.path.join(cache_dir, "geckodriver-0.36.0.lock")
+        std.sys.Fs.write_atomic(ff_lock, std.bytes.of_str("").view_of())?
+
+        // driver cache-dir
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["driver", "cache-dir", "--cache-dir", cache_dir.clone()]) == EXIT_OK
+        assert std.text.trim(std.sys.Stdio.Capture.stdout_text()?) == cache_dir
+
+        // driver list (text)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["driver", "list", "--cache-dir", cache_dir.clone()]) == EXIT_OK
+        let list_txt: str = std.sys.Stdio.Capture.stdout_text()?
+        assert list_txt.contains("chromedriver")
+        assert list_txt.contains("126.0.6478.126")
+        assert list_txt.contains("geckodriver")
+        assert list_txt.contains("0.36.0")
+
+        // driver list (--json)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["driver", "list", "--cache-dir", cache_dir.clone(), "--json"]) == EXIT_OK
+        let list_json: std.json.Value = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+        assert list_json.get_view("drivers").is_some()
+
+        // doctor (text + --json)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["doctor", "--cache-dir", cache_dir.clone()]) == EXIT_OK
+        let doc_txt: str = std.sys.Stdio.Capture.stdout_text()?
+        assert doc_txt.contains("thirtyfour doctor")
+        assert doc_txt.contains("cached drivers (2):")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["doctor", "--cache-dir", cache_dir.clone(), "--json"]) == EXIT_OK
+        let doc_json: std.json.Value = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+        assert doc_json.get_view("platform").is_some()
+        assert doc_json.get_view("browsers").is_some()
+        assert doc_json.get_view("cached_drivers").is_some()
+
+        // driver clean --browser chrome (must keep firefox, lock files, and sentinel!)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["driver", "clean", "--browser", "chrome", "--cache-dir", cache_dir.clone()]) == EXIT_OK
+        assert !std.sys.Fs.exists(chrome_bin)?
+        assert std.sys.Fs.exists(ff_bin)?
+        assert std.sys.Fs.exists(chrome_lock)?
+        assert std.sys.Fs.exists(ff_lock)?
+        assert std.sys.Fs.exists(sentinel)?
+
+        // driver clean (all browsers; must still preserve lock files and sentinel!)
+        assert run_cli(["driver", "clean", "--cache-dir", cache_dir.clone()]) == EXIT_OK
+        assert !std.sys.Fs.exists(ff_bin)?
+        assert std.sys.Fs.exists(chrome_lock)?
+        assert std.sys.Fs.exists(ff_lock)?
+        assert std.sys.Fs.exists(sentinel)?
+      }
+    }
+}
+
+test "driver clean rejects empty, root, relative, and symlinked cache directories without deleting targets" {
+    provide { std.sys.Host } {
+      provide { std.sys.Stdio.Capture } {
+        // Empty, root, and relative paths must fail with non-zero exit code.
+        assert run_cli(["driver", "clean", "--cache-dir", ""]) == EXIT_USAGE
+        assert run_cli(["driver", "clean", "--cache-dir", "/"]) == EXIT_USAGE
+        assert run_cli(["driver", "clean", "--cache-dir", "relative/cache"]) == EXIT_USAGE
+
+        let tmp = std.r#test.TempDir.with_prefix("tf-cli-clean-sym")?
+        defer tmp.close_quiet()
+
+        // Create a real target directory with a chromedriver subdir and sentinel file.
+        let real_target: str = std.path.join(tmp.path(), "real-target")
+        let real_chrome: str = std.path.join(real_target, "chromedriver")
+        std.sys.Fs.make_dir_all(real_chrome)?
+        let victim: str = std.path.join(real_chrome, "do-not-delete.txt")
+        std.sys.Fs.write_atomic(victim, std.bytes.of_str("safe").view_of())?
+
+        // Symlinked --cache-dir pointing at real_target must be rejected without touching victim.
+        let sym_cache: str = std.path.join(tmp.path(), "sym-cache")
+        std.sys.Fs.symlink(real_target, sym_cache)?
+        assert run_cli(["driver", "clean", "--cache-dir", sym_cache.clone()]) == EXIT_ERR
+        assert run_cli(["driver", "clean", "--cache-dir", "${sym_cache}/"]) == EXIT_ERR
+        assert std.sys.Fs.exists(victim)?
+
+        // Real cache dir containing a symlinked browser subdir must also be rejected without touching victim.
+        let outer_cache: str = std.path.join(tmp.path(), "outer-cache")
+        std.sys.Fs.make_dir_all(outer_cache)?
+        let sym_sub: str = std.path.join(outer_cache, "chromedriver")
+        std.sys.Fs.symlink(real_chrome, sym_sub)?
+        assert run_cli(["driver", "clean", "--cache-dir", outer_cache.clone()]) == EXIT_ERR
+        assert std.sys.Fs.exists(victim)?
+      }
+    }
+}
+
+test "probe against ephemeral loopback HTTP /status server and version/help/usage exit codes" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+      provide { std.sys.Stdio.Capture } {
+        // version, help, unknown command
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["version"]) == EXIT_OK
+        assert std.sys.Stdio.Capture.stdout_text()?.contains(thirtyfour.protocol.VERSION)
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["--help"]) == EXIT_OK
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("component-gen")
+
+        assert run_cli(["no-such-cmd"]) == EXIT_USAGE
+        assert run_cli(["probe", "http://127.0.0.1:9999", "--timeout-ms", "0"]) == EXIT_USAGE
+
+        let (srv, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(
+            http.ServerConfig { drain_ms: 200u64 },
+        )?
+        defer handle.release()
+        let port: u16 = srv.port()
+        let h_cli: http.ServerHandle = handle.share()
+        defer h_cli.release()
+
+        let state = std.sync.Shared.new_mutex<ProbeMockState>(ProbeMockState { mode: 0u8 })
+        defer std.sync.Shared.release_mutex<ProbeMockState>(move state)
+
+        let url: str = "http://127.0.0.1:${port}"
+        let cred_url: str = "http://alice:supersecret@127.0.0.1:${port}"
+
+        let ok: bool = scope {
+            let t_cli = fork {
+                let h_local: http.ServerHandle = h_cli.share()
+                defer h_local.release()
+                defer h_local.shutdown()
+                let st_local = std.sync.Shared.share<std.sync.Mutex<ProbeMockState>>(state)
+                defer std.sync.Shared.release_mutex<ProbeMockState>(move st_local)
+
+                // mode 0: ready = true -> EXIT_OK, and credentials stripped from JSON & text output
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                let c0: u8 = cmd_probe(["probe", cred_url.clone(), "--timeout-ms", "2000", "--json"])
+                assert c0 == EXIT_OK
+                let out0: str = std.sys.Stdio.Capture.stdout_text()?
+                let err0: str = std.sys.Stdio.Capture.stderr_text()?
+                assert out0.contains("http://127.0.0.1:${port}")
+                assert !out0.contains("supersecret") && !err0.contains("supersecret")
+                assert !out0.contains("alice") && !err0.contains("alice")
+
+                // mode 1: ready = false -> EXIT_ERR, credentials stripped
+                std.sync.Shared.with_mutex<ProbeMockState, ()>(st_local, |mut s: ProbeMockState| {
+                    s.mode = 1u8
+                })
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                let c1: u8 = cmd_probe(["probe", cred_url.clone(), "--timeout-ms", "2000"])
+                assert c1 == EXIT_ERR
+                let out1: str = std.sys.Stdio.Capture.stdout_text()?
+                let err1: str = std.sys.Stdio.Capture.stderr_text()?
+                assert !out1.contains("supersecret") && !err1.contains("supersecret")
+
+                // mode 2: HTTP 500 -> EXIT_ERR, credentials stripped in both text and --json
+                std.sync.Shared.with_mutex<ProbeMockState, ()>(st_local, |mut s: ProbeMockState| {
+                    s.mode = 2u8
+                })
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                let c2: u8 = cmd_probe(["probe", cred_url.clone(), "--timeout-ms", "2000"])
+                assert c2 == EXIT_ERR
+                let out2: str = std.sys.Stdio.Capture.stdout_text()?
+                let err2: str = std.sys.Stdio.Capture.stderr_text()?
+                assert !out2.contains("supersecret") && !err2.contains("supersecret")
+
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                let c2j: u8 = cmd_probe(["probe", cred_url.clone(), "--timeout-ms", "2000", "--json"])
+                assert c2j == EXIT_ERR
+                let out2j: str = std.sys.Stdio.Capture.stdout_text()?
+                let err2j: str = std.sys.Stdio.Capture.stderr_text()?
+                assert !out2j.contains("supersecret") && !err2j.contains("supersecret")
+                true
+            }
+            let st_srv = std.sync.Shared.share<std.sync.Mutex<ProbeMockState>>(state)
+            defer std.sync.Shared.release_mutex<ProbeMockState>(move st_srv)
+            let srv_err: Option<str> = provide {
+                ProbeMockApp(st_srv),
+                http.Exchange.FromApp,
+                http.Ticker.None,
+                http.SseHub.None,
+                http.WorkerLane.None,
+                http.PipeLane.None,
+            } {
+                try {
+                    srv.run()?
+                    .None
+                } catch {
+                    std.sys.IoError { kind, path } => .Some(std.text.show(std.sys.IoError { kind, path })),
+                    rc => .Some(std.text.show(rc)),
+                }
+            }
+            let res_ok: bool = std.tasks.Task.join<bool, std.Malformed>(move t_cli)?
+            assert srv_err is .None
+            res_ok
+        }
+        assert ok
+
+        // Unreachable port (server already shut down) -> EXIT_ERR, credentials never leaked
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c_dead: u8 = run_cli(["probe", cred_url.clone(), "--timeout-ms", "1000"])
+        assert c_dead == EXIT_ERR
+        let out_dead: str = std.sys.Stdio.Capture.stdout_text()?
+        let err_dead: str = std.sys.Stdio.Capture.stderr_text()?
+        assert !out_dead.contains("supersecret") && !err_dead.contains("supersecret")
+
+        // Malformed URL with credentials -> EXIT_ERR, raw input never echoed
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c_bad: u8 = run_cli(["probe", "http://alice:supersecret@127.0.0.1:notaport", "--timeout-ms", "1000"])
+        assert c_bad == EXIT_ERR
+        let out_bad: str = std.sys.Stdio.Capture.stdout_text()?
+        let err_bad: str = std.sys.Stdio.Capture.stderr_text()?
+        assert err_bad.contains("<invalid-url>")
+        assert !out_bad.contains("supersecret") && !err_bad.contains("supersecret")
+        assert !out_bad.contains("alice") && !err_bad.contains("alice")
+        let _ = url
+      }
+    }
+}

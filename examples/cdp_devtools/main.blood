@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace example.cdp_devtools
+
+priv fn log_out(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: ${std.text.show(err)}"),
+    }
+}
+
+priv fn run_cdp_demo(
+    mut driver: thirtyfour.WebDriver,
+) -> Result<(), thirtyfour.protocol.WebDriverError>
+    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    try {
+        driver.goto("https://example.com")?
+
+        // 1. Typed HTTP CDP commands via `driver.cdp()`.
+        let cdp: thirtyfour.CdpClient = driver.cdp()
+        let ver: thirtyfour.cdp.VersionInfo = cdp.browser_get_version()?
+        log_out("CDP browser=${ver.product} protocol=${ver.protocol_version}")
+
+        cdp.network_clear_browser_cache()?
+        let raw_ver: std.json.Value = cdp.send_raw("Browser.getVersion", thirtyfour.protocol.obj_empty())?
+        log_out("CDP raw response bytes=${raw_ver.encode().len()}")
+
+        // 2. Typed `Network.emulateNetworkConditions` via `CdpHttpTransport`.
+        let conds = thirtyfour.cdp.NetworkConditions {
+            offline: false,
+            latency: 50u32,
+            download_throughput: 500_000i32,
+            upload_throughput: 250_000i32,
+            connection_type: .Some(.Wifi),
+        }
+        provide { thirtyfour.CdpHttpTransport(driver.handle()) } {
+            try {
+                let _ = thirtyfour.cdp.NetworkEmulateNetworkConditions.from_conditions(conds).send()?
+            } catch {
+                err => fail err.to_webdriver_error(),
+            }
+        }
+
+        // 3. Bridge a WebElement to CDP RemoteObjectId and BackendNodeId.
+        let heading: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Tag("h1"))
+            .desc("example heading")
+            .single()?
+        let remote_id: thirtyfour.cdp.RemoteObjectId = heading.cdp_remote_object_id()?
+        let backend_id: thirtyfour.cdp.BackendNodeId = heading.cdp_backend_node_id()?
+        log_out("Bridged h1: objectId=${remote_id.as_str()} backendNodeId=${backend_id.id}")
+
+        // 4. Upgrade to a flat-mode WebSocket CDP session for live event subscription.
+        let ws_session: thirtyfour.cdp.Session = driver.cdp_connect()?
+        let ws_res: Result<(), thirtyfour.cdp.Error> = try {
+            ws_session.network_enable()?
+            ws_session.network_emulate_network_conditions(thirtyfour.cdp.NetworkConditions.new())?
+            let _ = ws_session.page_navigate(thirtyfour.cdp.PageNavigate {
+                url: "https://example.com",
+            })?
+            match ws_session.next_event_for(thirtyfour.cdp.NetworkRequestWillBeSent.method(), 5_000u64)? {
+                .Some(raw_ev) => {
+                    let req_ev: thirtyfour.cdp.NetworkRequestWillBeSent =
+                        thirtyfour.cdp.NetworkRequestWillBeSent.from_json(raw_ev.params)?
+                    let req_url: str = match req_ev.request.get_view("url") {
+                        .Some(uv) => uv.as_str() ?? req_ev.document_url.clone(),
+                        .None => req_ev.document_url.clone(),
+                    }
+                    log_out("Observed CDP request: ${req_ev.request_id.as_str()} $req_url")
+                },
+                .None => {
+                    fail thirtyfour.cdp.Error.new(
+                        thirtyfour.cdp.NetworkRequestWillBeSent.method(),
+                        -32000i32,
+                        "timed out waiting for Network.requestWillBeSent event",
+                        .None,
+                    )
+                },
+            }
+            ()
+        }
+        let detach_res: Result<(), thirtyfour.cdp.Error> = try {
+            ws_session.detach()?
+            ()
+        }
+        match (move ws_res, move detach_res) {
+            (.Ok(()), .Ok(())) => (),
+            (.Ok(()), .Err(detach_err)) => fail detach_err.to_webdriver_error(),
+            (.Err(body_err), .Ok(())) => fail body_err.to_webdriver_error(),
+            (.Err(body_err), .Err(detach_err)) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "CDP session failed (${std.text.show(body_err)}) and detach also failed (${std.text.show(detach_err)})",
+            },
+        }
+        ()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { thirtyfour.WebDriverHttp.Live } {
+            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+            caps.set_headless()
+            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+            let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+                thirtyfour.run_browser_test(
+                    || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+                        try thirtyfour.WebDriver.managed_live(raw_caps)
+                    },
+                    |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+                        run_cdp_demo(mut driver)
+                    },
+                )
+
+            match move res {
+                .Ok(()) => 0u8,
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("cdp_devtools example failed: ${std.text.show(err)}")
+                    1u8
+                },
+            }
+        }
+    }
+}

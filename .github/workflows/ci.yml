@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-lint-test-build:
+    name: Blood 0.0.22 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.22 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
+          BLOOD_VERSION=0.0.22 sh install.sh
+          rm -f install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood version
+        run: blood --version
+
+      - name: Type-check and ownership-verify workspace
+        run: blood check
+
+      - name: Lint all core and example packages (zero findings)
+        run: |
+          blood lint \
+            thirtyfour.protocol \
+            thirtyfour.manager \
+            thirtyfour.cdp \
+            thirtyfour.bidi \
+            thirtyfour \
+            thirtyfour.cli \
+            example.basic_wikipedia \
+            example.queries_and_waits \
+            example.components \
+            example.cdp_devtools \
+            example.bidi_events \
+            example.remote_and_options
+
+      - name: Run unit and mock test suite
+        run: BLOOD_NO_VERDICT_CACHE=1 blood test
+
+      - name: Build and smoke-test thirtyfour CLI
+        run: |
+          mkdir -p out
+          blood build thirtyfour.cli.main -o out/thirtyfour
+          ./out/thirtyfour version
+          ./out/thirtyfour doctor --json
+          ./out/thirtyfour component-gen examples/components/main.blood --check examples/components/components_gen.blood

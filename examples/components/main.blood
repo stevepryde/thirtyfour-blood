@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace example.components
+
+/// Reusable checkbox component (`CheckboxComponent.new`, `release`, and
+/// `impl thirtyfour.Component` are generated into `components_gen.blood`
+/// by `thirtyfour component-gen`).
+/// @component
+pub struct CheckboxComponent {
+    /// @base
+    pub base: thirtyfour.WebElement,
+    /// @by(tag = "label", single, description = "checkbox label")
+    pub label: thirtyfour.ElementResolverSingle,
+    /// @by(css = "input[type='checkbox']", single, description = "checkbox input")
+    pub input: thirtyfour.ElementResolverSingle,
+}
+
+/// Search panel component with single and multi element resolvers.
+/// @component
+pub struct SearchPanel {
+    pub base: thirtyfour.WebElement,
+    /// @by(testid = "search-input", single, description = "search text box")
+    pub query_input: thirtyfour.ElementResolverSingle,
+    /// @by(css = "button[type='submit']", first, nowait, description = "search button")
+    pub submit_btn: thirtyfour.ElementResolverSingle,
+    /// @by(css = "ul.results > li", allow_empty, wait(timeout_ms = 5000, interval_ms = 200), description = "search results")
+    pub results: thirtyfour.ElementResolverMulti,
+}
+
+pub fn CheckboxComponent.is_ticked(
+    c: CheckboxComponent,
+) -> bool needs { thirtyfour.WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let el: thirtyfour.WebElement = c.input.resolve_present()?
+    match el.prop("checked")? {
+        .Some(v) => v == "true",
+        .None => false,
+    }
+}
+
+pub fn CheckboxComponent.tick(
+    c: CheckboxComponent,
+) needs { thirtyfour.WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    if !c.is_ticked()? {
+        c.input.click_when_ready()?
+    }
+}
+
+pub fn SearchPanel.result_count(
+    p: SearchPanel,
+) -> u64 needs { thirtyfour.WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    p.results.resolve_present()?.len()
+}
+
+priv fn log_out(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: ${std.text.show(err)}"),
+    }
+}
+
+priv fn run_components_demo(
+    mut driver: thirtyfour.WebDriver,
+) -> Result<(), thirtyfour.protocol.WebDriverError>
+    needs { thirtyfour.WebDriverHttp, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let html: str = "data:text/html,<html><body><div%20id='opt'><label>Enable%20alerts</label><input%20type='checkbox'/></div><section%20id='search'><input%20data-testid='search-input'/><button%20type='submit'>Go</button><ul%20class='results'><li>Alpha</li><li>Beta</li></ul></section></body></html>"
+        driver.goto(html)?
+
+        let opt_el: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Id("opt"))
+            .desc("alerts checkbox container")
+            .single()?
+        let checkbox: CheckboxComponent = CheckboxComponent.new(opt_el)
+        defer CheckboxComponent.release(move checkbox)
+        checkbox.tick()?
+        log_out("Checkbox label='${checkbox.label.text()?}', ticked=${checkbox.is_ticked()?}")
+
+        let panel_el: thirtyfour.WebElement = driver
+            .query(thirtyfour.protocol.By.Id("search"))
+            .desc("search panel")
+            .single()?
+        let panel: SearchPanel = SearchPanel.new(panel_el)
+        defer SearchPanel.release(move panel)
+        panel.query_input.send_keys(thirtyfour.protocol.TypingData.from_str("Blood"))?
+        log_out("Search panel result count=${panel.result_count()?}")
+        ()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { thirtyfour.WebDriverHttp.Live } {
+            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+            caps.set_headless()
+            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+            let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+                thirtyfour.run_browser_test(
+                    || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
+                        try thirtyfour.WebDriver.managed_live(raw_caps)
+                    },
+                    |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+                        run_components_demo(mut driver)
+                    },
+                )
+
+            match move res {
+                .Ok(()) => 0u8,
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("components example failed: ${std.text.show(err)}")
+                    1u8
+                },
+            }
+        }
+    }
+}
