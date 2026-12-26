@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+test "Key PUA code points and TypingData UTF-8 + key splitting" {
+    assert Key.Null.code_point() == 0xE000u32
+    assert Key.Tab.code_point() == 0xE004u32
+    assert Key.Enter.code_point() == 0xE007u32
+    assert Key.Divide.code_point() == 0xE029u32
+    assert Key.F1.code_point() == 0xE031u32
+    assert Key.F12.code_point() == 0xE03Cu32
+    assert Key.Meta.code_point() == 0xE03Du32
+    assert Key.Command.code_point() == 0xE03Du32
+    assert Key.Tab.as_str().len() == 3
+
+    let td = TypingData.from_str("aé")
+    td.push_key(.Enter)
+    assert td.len() == 3
+    let chars = td.to_char_strings()
+    assert chars.len() == 3
+    assert chars[0] == "a"
+    assert chars[1] == "é"
+    assert chars[2] == Key.Enter.as_str()
+    assert td.to_str() == "aé${Key.Enter.as_str()}"
+
+    // 4-byte UTF-8 emoji splitting
+    let emoji_td = TypingData.from_str("a😀b")
+    assert emoji_td.len() == 3
+    let emoji_chars = emoji_td.to_char_strings()
+    assert emoji_chars.len() == 3
+    assert emoji_chars[0] == "a"
+    assert emoji_chars[1] == "😀"
+    assert emoji_chars[2] == "b"
+    assert emoji_td.to_str() == "a😀b"
+}
+
+test "Cookie Classic PascalCase and BiDi lowercase round-trip and validation" {
+    let minimal = Cookie.new("session", "abc")
+    let mj = minimal.to_json()
+    assert mj.len() == 2
+    assert !obj_contains(mj, "httpOnly")
+    assert !obj_contains(mj, "sameSite")
+
+    let full = Cookie.new("auth", "tok123")
+    full.set_path("/")
+    full.set_domain("example.com")
+    full.set_secure(true)
+    full.set_http_only(true)
+    full.set_expiry(1893456000)
+    full.set_same_site(.Strict)
+
+    let cj = full.to_json()
+    assert obj_get(cj, "httpOnly") is .Some(v) && v.as_bool() == .Some(true)
+    assert obj_get(cj, "sameSite") is .Some(v) && v.as_str() == .Some("Strict")
+    assert Cookie.from_json(cj)? == full
+
+    let bj = full.to_bidi_json()
+    assert obj_get(bj, "sameSite") is .Some(v) && v.as_str() == .Some("strict")
+    let bval = match obj_get(bj, "value") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(bval, "type") is .Some(v) && v.as_str() == .Some("string")
+    assert obj_get(bval, "value") is .Some(v) && v.as_str() == .Some("tok123")
+    assert Cookie.from_bidi_json(bj)? == full
+
+    // Classic Cookie.from_json must reject lowercase BiDi sameSite ("lax")
+    let classic_lower_ss = std.json.Value.parse(r#"{"name":"s","value":"v","sameSite":"lax"}"#)?
+    let classic_rejected = try {
+        let _ = Cookie.from_json(classic_lower_ss)?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert classic_rejected
+
+    // BiDi Cookie.from_bidi_json must reject base64, missing type, and unknown BytesValue types
+    let bad_bidi_cookies: [str; 3] = [
+        r#"{"name":"s","value":{"type":"base64","value":"YWJj"}}"#,
+        r#"{"name":"s","value":{"value":"abc"}}"#,
+        r#"{"name":"s","value":{"type":"binary","value":"abc"}}"#,
+    ]
+    for raw in bad_bidi_cookies {
+        let parsed = std.json.Value.parse(raw)?
+        let rejected = try {
+            let _ = Cookie.from_bidi_json(parsed)?
+            false
+        } catch {
+            WebDriverError.Json { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+
+    // Strict Classic vs BiDi SameSite rejection
+    assert SameSite.from_classic_str("Lax")? == .Lax
+    assert SameSite.from_bidi_str("none")? == .None
+    assert SameSite.from_bidi_str("default")? == .Default
+    let bad_classic = try {
+        let _ = SameSite.from_classic_str("lax")?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert bad_classic
+    let bad_bidi = try {
+        let _ = SameSite.from_bidi_str("Lax")?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert bad_bidi
+}
+
+test "PrintParameters defaults, round-trip, and scale/page boundary validation" {
+    let p = PrintParameters.default()
+    assert p.orientation == .Portrait
+    assert p.scale == 1.0
+    assert !p.background
+    assert p.shrink_to_fit
+    assert p.page.width == 21.59 && p.page.height == 27.94
+    assert p.margin.top == 1.0 && p.margin.right == 1.0
+
+    p.orientation = .Landscape
+    p.scale = 0.1
+    p.page_ranges.push(.Integer { page: 1 })
+    p.page_ranges.push(.Range { range: "3-5" })
+    let j = p.to_json()?
+    assert obj_get(j, "orientation") is .Some(v) && v.as_str() == .Some("landscape")
+    assert obj_get(j, "shrinkToFit") is .Some(v) && v.as_bool() == .Some(true)
+    assert obj_get(j, "pageRanges") is .Some(arr) && arr.len() == 2
+    assert PrintParameters.from_json(j)? == p
+
+    // Upper boundary scale = 2.0 passes
+    let p_max = PrintParameters { scale: 2.0, ..PrintParameters.default() }
+    assert p_max.to_json()?.is_object()
+
+    // Scale out of range rejected (< 0.1 and > 2.0)
+    let low_fail = try {
+        let bad = PrintParameters { scale: 0.05, ..PrintParameters.default() }
+        let _ = bad.to_json()?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert low_fail
+
+    let high_fail = try {
+        let bad = PrintParameters { scale: 2.01, ..PrintParameters.default() }
+        let _ = bad.to_json()?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert high_fail
+
+    // Negative page dimension rejected
+    let neg_page = try {
+        let _ = PrintPage.new(-1.0, 20.0)?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert neg_page
+}
+
+test "ActionSource wire JSON for Null, Key, Pointer, and single-scalar KeyAction validation" {
+    // NullActionSource
+    let null_src = NullActionSource.new("waiter")
+    null_src.pause()
+    null_src.pause_for(50)
+    assert null_src.to_json().encode() == r#"{"id":"waiter","type":"none","actions":[{"type":"pause","duration":0},{"type":"pause","duration":50}]}"#
+
+    // KeyAction single scalar, 4-byte emoji (U+1F600), and literal keyDown/keyUp wire JSON
+    let key_src = KeyActionSource.new("keyboard", .None)
+    assert key_src.duration == 0
+    key_src.pause()
+    key_src.pause_for(15)
+    key_src.key_down("a")?
+    key_src.key_up("a")?
+    key_src.key_down_scalar(0x1F600u32)?
+    key_src.key_up("😀")?
+    let kj = key_src.to_json()
+    assert kj.encode() == r#"{"id":"keyboard","type":"key","actions":[{"type":"pause","duration":0},{"type":"pause","duration":15},{"type":"keyDown","value":"a"},{"type":"keyUp","value":"a"},{"type":"keyDown","value":"😀"},{"type":"keyUp","value":"😀"}]}"#
+
+    // send_keys splits 4-byte Unicode emoji into single-char keyDown/keyUp pairs
+    let emoji_key_src = KeyActionSource.new("emoji", .None)
+    emoji_key_src.send_keys(TypingData.from_str("a😀b"))
+    assert emoji_key_src.to_json().encode() == r#"{"id":"emoji","type":"key","actions":[{"type":"keyDown","value":"a"},{"type":"keyUp","value":"a"},{"type":"keyDown","value":"😀"},{"type":"keyUp","value":"😀"},{"type":"keyDown","value":"b"},{"type":"keyUp","value":"b"}]}"#
+
+    // Reject empty string, multi-char string, surrogate, and out-of-range scalar
+    let empty_rejected = try {
+        let _ = KeyAction.key_down_str("")?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert empty_rejected
+
+    let multi_rejected = try {
+        let _ = KeyAction.key_up_str("ab")?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert multi_rejected
+
+    let surrogate_rejected = try {
+        let _ = KeyAction.key_down_scalar(0xD800u32)?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert surrogate_rejected
+
+    let oob_rejected = try {
+        let _ = KeyAction.key_up_scalar(0x110000u32)?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert oob_rejected
+
+    // PointerActionSource literal pointerDown, pointerUp, and PointerOrigin.WebElement wire JSON
+    let ptr_src = PointerActionSource.new("mouse", .Mouse, .None)
+    assert ptr_src.duration == 250
+    ptr_src.move_to(10, 20)
+    ptr_src.move_by(5, -5)
+    ptr_src.move_to_element(ElementId.new("el-42"), 3, 4)
+    ptr_src.click()
+    ptr_src.context_click()
+    ptr_src.click_element_and_hold(ElementId.new("el-99"))
+    ptr_src.release()
+    ptr_src.double_click_element(ElementId.new("el-99"))
+    ptr_src.add_action(.PointerCancel)
+
+    let pj = ptr_src.to_json()
+    assert obj_get(pj, "type") is .Some(v) && v.as_str() == .Some("pointer")
+    let params = match obj_get(pj, "parameters") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(params, "pointerType") is .Some(v) && v.as_str() == .Some("mouse")
+    let p_actions = match obj_get(pj, "actions") {
+        .Some(v) => v.to_owned(),
+        .None => val_list(Vec.new<std.json.Value>()),
+    }
+    let elem_move = match p_actions.at_view(2) {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert elem_move.encode() == r#"{"type":"pointerMove","duration":250,"origin":{"element-6066-11e4-a52e-4f735466cecf":"el-42"},"x":3,"y":4}"#
+    let left_down = match p_actions.at_view(3) {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert left_down.encode() == r#"{"type":"pointerDown","button":0,"duration":0}"#
+    let left_up = match p_actions.at_view(4) {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert left_up.encode() == r#"{"type":"pointerUp","button":0,"duration":0}"#
+    let right_down = match p_actions.at_view(5) {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert right_down.encode() == r#"{"type":"pointerDown","button":2,"duration":0}"#
+    let right_up = match p_actions.at_view(6) {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert right_up.encode() == r#"{"type":"pointerUp","button":2,"duration":0}"#
+
+    let actions = Actions.new()
+    actions.push_null_source(null_src)
+    actions.push_key_source(key_src)
+    actions.push_pointer_source(ptr_src)
+    let aj = actions.to_json()
+    assert aj.is_array() && aj.len() == 3
+}
+
+test "StringMatch exact, contains, word, regex, case_insensitive, not, and invalid regex" {
+    assert StringMatch.exact("Hello").matches("Hello")?
+    assert !StringMatch.exact("Hello").matches("hello")?
+    assert StringMatch.exact("Hello").case_insensitive().matches("hElLo")?
+    assert StringMatch.exact("CAFÉ").case_insensitive().matches("café")?
+
+    assert StringMatch.contains("world").matches("hello world!")?
+    assert !StringMatch.contains("WORLD").matches("hello world!")?
+    assert StringMatch.contains("WORLD").case_insensitive().matches("hello world!")?
+    assert StringMatch.contains("É").case_insensitive().matches("café")?
+    assert !StringMatch.contains("É").matches("café")?
+
+    assert StringMatch.word("btn").matches("pure btn primary")?
+    assert !StringMatch.word("btn").matches("pure btn-primary")?
+    assert StringMatch.word("BTN").case_insensitive().matches("pure btn primary")?
+    // Multiword space-boundary matching (stringmatch 0.4.0 semantics)
+    assert StringMatch.word("aaa aa").matches("aa aaa aa aaa")?
+    assert !StringMatch.word("aaa aa").matches("aaaa aa")?
+    assert StringMatch.word("aaa aa").matches("xaaa aa aaa aa")?
+    assert StringMatch.word("CAFÉ AU").case_insensitive().matches("un café au lait")?
+    assert !StringMatch.word("É").case_insensitive().matches("café")?
+
+    assert StringMatch.regex("^order-[0-9]+$").matches("order-42")?
+    assert !StringMatch.regex("^order-[0-9]+$").matches("order-abc")?
+    assert StringMatch.regex("hello\\s+world").case_insensitive().matches("say HELLO   World!")?
+
+    let negated = StringMatch.not(StringMatch.contains("error"))
+    assert negated.matches("all good")?
+    assert !negated.matches("fatal error")?
+    assert StringMatch.exact("ok").negate().matches("bad")?
+    assert !StringMatch.exact("ok").negate().matches("ok")?
+
+    // Invalid regex returns WebDriverError.ParseError
+    let bad_re = try {
+        let _ = StringMatch.regex("[unclosed").matches("abc")?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert bad_re
+}

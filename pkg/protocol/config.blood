@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// Polling policy configuration for `ElementQuery` and `ElementWaiter`.
+@derive(Copy, std.Eq)
+pub enum ElementPollerConfig {
+    NoWait,
+    TimeoutWithInterval { timeout_ms: u64, interval_ms: u64 },
+    TimeoutWithIntervalAndBackoff { timeout_ms: u64, interval_ms: u64, factor: f64 },
+    NumTriesWithInterval { num_tries: u32, interval_ms: u64 },
+}
+
+pub fn ElementPollerConfig.default() -> ElementPollerConfig {
+    .TimeoutWithInterval { timeout_ms: 20_000, interval_ms: 500 }
+}
+
+/// Configuration options shared by `WebDriver` and `SessionHandle`.
+@derive(std.Eq)
+pub struct WebDriverConfig {
+    pub keep_alive: bool = true,
+    pub poller: ElementPollerConfig = .TimeoutWithInterval { timeout_ms: 20_000, interval_ms: 500 },
+    pub user_agent: str = DEFAULT_USER_AGENT,
+    pub request_timeout_ms: u64 = 120_000,
+}
+
+pub fn WebDriverConfig.default() -> WebDriverConfig {
+    WebDriverConfig {
+        keep_alive: true,
+        poller: ElementPollerConfig.default(),
+        user_agent: DEFAULT_USER_AGENT,
+        request_timeout_ms: 120_000,
+    }
+}
+
+pub fn WebDriverConfig.with_keep_alive(move c: WebDriverConfig, keep_alive: bool) -> WebDriverConfig {
+    WebDriverConfig { keep_alive, ..c }
+}
+
+pub fn WebDriverConfig.with_poller(move c: WebDriverConfig, poller: ElementPollerConfig) -> WebDriverConfig {
+    WebDriverConfig { poller, ..c }
+}
+
+pub fn WebDriverConfig.with_user_agent(move c: WebDriverConfig, user_agent: str) -> WebDriverConfig {
+    WebDriverConfig { user_agent: user_agent.clone(), ..c }
+}
+
+pub fn WebDriverConfig.with_request_timeout_ms(move c: WebDriverConfig, timeout_ms: u64) -> WebDriverConfig {
+    WebDriverConfig { request_timeout_ms: timeout_ms, ..c }
+}

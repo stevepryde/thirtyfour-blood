@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// All 56 W3C WebDriver special keyboard keys (Unicode Private Use Area U+E000..U+E03D).
+@derive(Copy, std.Eq)
+pub enum Key {
+    Null,
+    Cancel,
+    Help,
+    Backspace,
+    Tab,
+    Clear,
+    Return,
+    Enter,
+    Shift,
+    Control,
+    Alt,
+    Pause,
+    Escape,
+    Space,
+    PageUp,
+    PageDown,
+    End,
+    Home,
+    Left,
+    Up,
+    Right,
+    Down,
+    Insert,
+    Delete,
+    Semicolon,
+    Equals,
+    NumPad0,
+    NumPad1,
+    NumPad2,
+    NumPad3,
+    NumPad4,
+    NumPad5,
+    NumPad6,
+    NumPad7,
+    NumPad8,
+    NumPad9,
+    Multiply,
+    Add,
+    Separator,
+    Subtract,
+    Decimal,
+    Divide,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Meta,
+    Command,
+}
+
+/// Unicode PUA code point for a W3C special key.
+pub fn Key.code_point(k: Key) -> u32 {
+    match k {
+        .Null => 0xE000u32,
+        .Cancel => 0xE001u32,
+        .Help => 0xE002u32,
+        .Backspace => 0xE003u32,
+        .Tab => 0xE004u32,
+        .Clear => 0xE005u32,
+        .Return => 0xE006u32,
+        .Enter => 0xE007u32,
+        .Shift => 0xE008u32,
+        .Control => 0xE009u32,
+        .Alt => 0xE00Au32,
+        .Pause => 0xE00Bu32,
+        .Escape => 0xE00Cu32,
+        .Space => 0xE00Du32,
+        .PageUp => 0xE00Eu32,
+        .PageDown => 0xE00Fu32,
+        .End => 0xE010u32,
+        .Home => 0xE011u32,
+        .Left => 0xE012u32,
+        .Up => 0xE013u32,
+        .Right => 0xE014u32,
+        .Down => 0xE015u32,
+        .Insert => 0xE016u32,
+        .Delete => 0xE017u32,
+        .Semicolon => 0xE018u32,
+        .Equals => 0xE019u32,
+        .NumPad0 => 0xE01Au32,
+        .NumPad1 => 0xE01Bu32,
+        .NumPad2 => 0xE01Cu32,
+        .NumPad3 => 0xE01Du32,
+        .NumPad4 => 0xE01Eu32,
+        .NumPad5 => 0xE01Fu32,
+        .NumPad6 => 0xE020u32,
+        .NumPad7 => 0xE021u32,
+        .NumPad8 => 0xE022u32,
+        .NumPad9 => 0xE023u32,
+        .Multiply => 0xE024u32,
+        .Add => 0xE025u32,
+        .Separator => 0xE026u32,
+        .Subtract => 0xE027u32,
+        .Decimal => 0xE028u32,
+        .Divide => 0xE029u32,
+        .F1 => 0xE031u32,
+        .F2 => 0xE032u32,
+        .F3 => 0xE033u32,
+        .F4 => 0xE034u32,
+        .F5 => 0xE035u32,
+        .F6 => 0xE036u32,
+        .F7 => 0xE037u32,
+        .F8 => 0xE038u32,
+        .F9 => 0xE039u32,
+        .F10 => 0xE03Au32,
+        .F11 => 0xE03Bu32,
+        .F12 => 0xE03Cu32,
+        .Meta => 0xE03Du32,
+        .Command => 0xE03Du32,
+    }
+}
+
+priv fn scalar_to_str(cp: u32) -> str {
+    let b = std.text.Builder.with_capacity(4)
+    let _ = b.push_scalar(cp)
+    b.finish()
+}
+
+/// UTF-8 single-character string encoding this W3C special key.
+pub fn Key.as_str(k: Key) -> str {
+    scalar_to_str(k.code_point())
+}
+
+impl std.Show for Key {
+    fn show(x: Key, mut s: str) {
+        s.push(x.as_str())
+    }
+}
+
+/// Sequence of Unicode scalar values to send to an element, alert, or key action source.
+@derive(std.Eq)
+pub struct TypingData {
+    priv scalars: Vec<u32>,
+}
+
+pub fn TypingData.new() -> TypingData {
+    TypingData { scalars: Vec.new<u32>() }
+}
+
+pub fn TypingData.from_str(s: str) -> TypingData {
+    let out = TypingData.new()
+    out.push_str(s)
+    out
+}
+
+pub fn TypingData.from_key(k: Key) -> TypingData {
+    let out = TypingData.new()
+    out.push_key(k)
+    out
+}
+
+pub fn TypingData.push_str(mut t: TypingData, s: str) {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        let cp: u32 = dec.c
+        t.scalars.push(cp)
+        i = i + dec.len
+    }
+}
+
+pub fn TypingData.push_key(mut t: TypingData, k: Key) {
+    t.scalars.push(k.code_point())
+}
+
+pub fn TypingData.push_scalar(mut t: TypingData, cp: u32) {
+    t.scalars.push(cp)
+}
+
+pub fn TypingData.len(t: TypingData) -> u64 {
+    t.scalars.len()
+}
+
+pub fn TypingData.is_empty(t: TypingData) -> bool {
+    t.scalars.is_empty()
+}
+
+/// Concatenate all characters into a single string (W3C `"text"` field).
+pub fn TypingData.to_str(t: TypingData) -> str {
+    let b = std.text.Builder.with_capacity(t.scalars.len())
+    for cp in t.scalars {
+        let _ = b.push_scalar(cp)
+    }
+    b.finish()
+}
+
+/// Split into single-character strings (W3C `"value"` array field).
+pub fn TypingData.to_char_strings(t: TypingData) -> Vec<str> {
+    let out = Vec.with_capacity<str>(t.scalars.len())
+    for cp in t.scalars {
+        out.push(scalar_to_str(cp))
+    }
+    out
+}
+
+impl std.Show for TypingData {
+    fn show(x: TypingData, mut s: str) {
+        s.push(x.to_str())
+    }
+}

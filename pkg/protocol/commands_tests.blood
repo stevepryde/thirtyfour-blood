@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+test "All 9 By constructors, Display formatting, and CSS attribute escaping" {
+    let b_id = By.Id("foo\"bar\\baz")
+    assert std.text.show(b_id) == "Id(foo\"bar\\baz)"
+    assert b_id.to_selector() == Selector.new("css selector", "[id=\"foo\\\"bar\\\\baz\"]")
+
+    let b_xpath = By.XPath(".//div[@id='x']")
+    assert std.text.show(b_xpath) == "XPath(.//div[@id='x'])"
+    assert b_xpath.to_selector() == Selector.new("xpath", ".//div[@id='x']")
+
+    let b_lt = By.LinkText("Sign in")
+    assert std.text.show(b_lt) == "Link Text(Sign in)"
+    assert b_lt.to_selector() == Selector.new("link text", "Sign in")
+
+    let b_plt = By.PartialLinkText("Sign")
+    assert std.text.show(b_plt) == "Partial Link Text(Sign)"
+    assert b_plt.to_selector() == Selector.new("partial link text", "Sign")
+
+    let b_name = By.Name("user\"name\\1")
+    assert std.text.show(b_name) == "Name(user\"name\\1)"
+    assert b_name.to_selector() == Selector.new("css selector", "[name=\"user\\\"name\\\\1\"]")
+
+    let b_tag = By.Tag("button")
+    assert std.text.show(b_tag) == "Tag(button)"
+    assert b_tag.to_selector() == Selector.new("css selector", "button")
+
+    let b_cls = By.ClassName("btn-primary")
+    assert std.text.show(b_cls) == "Class(btn-primary)"
+    assert b_cls.to_selector() == Selector.new("css selector", ".btn-primary")
+
+    let b_css = By.Css("div > span.ok")
+    assert std.text.show(b_css) == "CSS(div > span.ok)"
+    assert b_css.to_selector() == Selector.new("css selector", "div > span.ok")
+
+    let b_tid = By.Testid("login-\"btn\"\\ok")
+    assert std.text.show(b_tid) == "Testid(login-\"btn\"\\ok)"
+    assert b_tid.to_selector() == Selector.new("css selector", "[data-testid=\"login-\\\"btn\\\"\\\\ok\"]")
+
+    // CSSOM string escaping for NUL and ASCII control characters
+    let nul = std.text.from_scalar(0u32)
+    let tricky_tid = By.Testid("a\nb\rc${nul}d\"e\\f")
+    assert tricky_tid.to_selector() == Selector.new("css selector", "[data-testid=\"a\\a b\\d c\\fffd d\\\"e\\\\f\"]")
+}
+
+priv fn assert_req(req: RequestData, method: RequestMethod, uri: str, has_body: bool) {
+    assert req.method == method
+    assert req.uri == uri
+    assert req.body.is_some() == has_body
+}
+
+priv fn assert_empty_obj_req(req: RequestData, method: RequestMethod, uri: str) {
+    assert req.method == method
+    assert req.uri == uri
+    assert req.body is .Some(b) && b.encode() == "{}"
+}
+
+test "All 63 Command variants format exact HTTP methods, URIs, and JSON bodies (part 1: 1..32)" {
+    let sid = SessionId.new("s1")
+    let eid = ElementId.new("e1")
+    let sel = By.Css("#app").to_selector()
+
+    // 1. NewSession
+    let chrome = DesiredCapabilities.chrome()
+    let r1 = Command.NewSession { capabilities: chrome.to_json() }.format_request(SessionId.null())?
+    assert_req(r1, .Post, "session", true)
+    let b1 = r1.body.unwrap_or(obj_empty())
+    assert obj_contains(b1, "capabilities")
+    assert obj_contains(b1, "desiredCapabilities")
+
+    // 2..17 Session, Status, Timeouts, Navigation, Windows
+    assert_req(Command.DeleteSession.format_request(sid)?, .Delete, "session/s1", false)
+    assert_req(Command.Status.format_request(sid)?, .Get, "/status", false)
+    assert_req(Command.GetTimeouts.format_request(sid)?, .Get, "session/s1/timeouts", false)
+    assert_req(Command.SetTimeouts { timeouts: TimeoutConfiguration.default() }.format_request(sid)?, .Post, "session/s1/timeouts", true)
+    let r6 = Command.NavigateTo { url: "https://example.com" }.format_request(sid)?
+    assert_req(r6, .Post, "session/s1/url", true)
+    assert r6.body.unwrap_or(.Null).encode() == r#"{"url":"https://example.com"}"#
+    assert_req(Command.GetCurrentUrl.format_request(sid)?, .Get, "session/s1/url", false)
+    assert_empty_obj_req(Command.Back.format_request(sid)?, .Post, "session/s1/back")
+    assert_empty_obj_req(Command.Forward.format_request(sid)?, .Post, "session/s1/forward")
+    assert_empty_obj_req(Command.Refresh.format_request(sid)?, .Post, "session/s1/refresh")
+    assert_req(Command.GetTitle.format_request(sid)?, .Get, "session/s1/title", false)
+    assert_req(Command.GetWindowHandle.format_request(sid)?, .Get, "session/s1/window", false)
+    assert_req(Command.CloseWindow.format_request(sid)?, .Delete, "session/s1/window", false)
+    let r14 = Command.SwitchToWindow { handle: WindowHandle.new("w1") }.format_request(sid)?
+    assert_req(r14, .Post, "session/s1/window", true)
+    assert r14.body.unwrap_or(.Null).encode() == r#"{"handle":"w1"}"#
+    assert_req(Command.GetWindowHandles.format_request(sid)?, .Get, "session/s1/window/handles", false)
+    let r16 = Command.NewWindow.format_request(sid)?
+    assert_req(r16, .Post, "session/s1/window/new", true)
+    assert r16.body.unwrap_or(.Null).encode() == r#"{"type":"window"}"#
+    let r17 = Command.NewTab.format_request(sid)?
+    assert_req(r17, .Post, "session/s1/window/new", true)
+    assert r17.body.unwrap_or(.Null).encode() == r#"{"type":"tab"}"#
+
+    // 18..21 Frames (including SwitchToFrameElement dual key)
+    let r18 = Command.SwitchToFrameDefault.format_request(sid)?
+    assert_req(r18, .Post, "session/s1/frame", true)
+    assert r18.body.unwrap_or(.Null).encode() == r#"{"id":null}"#
+    let r19 = Command.SwitchToFrameNumber { frame_number: 2u16 }.format_request(sid)?
+    assert_req(r19, .Post, "session/s1/frame", true)
+    assert r19.body.unwrap_or(.Null).encode() == r#"{"id":2}"#
+    let r20 = Command.SwitchToFrameElement { element_id: eid.clone() }.format_request(sid)?
+    assert_req(r20, .Post, "session/s1/frame", true)
+    let r20_id = match obj_get(r20.body.unwrap_or(obj_empty()), "id") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(r20_id, "ELEMENT") is .Some(v) && v.as_str() == .Some("e1")
+    assert obj_get(r20_id, "element-6066-11e4-a52e-4f735466cecf") is .Some(v) && v.as_str() == .Some("e1")
+    assert_empty_obj_req(Command.SwitchToParentFrame.format_request(sid)?, .Post, "session/s1/frame/parent")
+
+    // 22..32 Window rect & Finding
+    assert_req(Command.GetWindowRect.format_request(sid)?, .Get, "session/s1/window/rect", false)
+    let r23 = Command.SetWindowRect { rect: OptionRect.new().with_width(1024) }.format_request(sid)?
+    assert_req(r23, .Post, "session/s1/window/rect", true)
+    assert r23.body.unwrap_or(.Null).encode() == r#"{"x":null,"y":null,"width":1024,"height":null}"#
+    assert_empty_obj_req(Command.MaximizeWindow.format_request(sid)?, .Post, "session/s1/window/maximize")
+    assert_empty_obj_req(Command.MinimizeWindow.format_request(sid)?, .Post, "session/s1/window/minimize")
+    assert_empty_obj_req(Command.FullscreenWindow.format_request(sid)?, .Post, "session/s1/window/fullscreen")
+    assert_req(Command.GetActiveElement.format_request(sid)?, .Get, "session/s1/element/active", false)
+
+    let r28 = Command.FindElement { selector: sel.clone() }.format_request(sid)?
+    assert_req(r28, .Post, "session/s1/element", true)
+    assert r28.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
+    let r29 = Command.FindElements { selector: sel.clone() }.format_request(sid)?
+    assert_req(r29, .Post, "session/s1/elements", true)
+    assert r29.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
+    let r30 = Command.FindElementFromElement { element_id: eid.clone(), selector: sel.clone() }.format_request(sid)?
+    assert_req(r30, .Post, "session/s1/element/e1/element", true)
+    assert r30.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
+    let r31 = Command.FindElementsFromElement { element_id: eid.clone(), selector: move sel }.format_request(sid)?
+    assert_req(r31, .Post, "session/s1/element/e1/elements", true)
+    assert r31.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
+    assert_req(Command.IsElementSelected { element_id: eid }.format_request(sid)?, .Get, "session/s1/element/e1/selected", false)
+}
+
+test "All 63 Command variants format exact HTTP methods, URIs, and JSON bodies (part 2: 33..63)" {
+    let sid = SessionId.new("s1")
+    let eid = ElementId.new("e1")
+
+    assert_req(Command.IsElementDisplayed { element_id: eid.clone() }.format_request(sid)?, .Get, "session/s1/element/e1/displayed", false)
+    assert_req(Command.GetElementAttribute { element_id: eid.clone(), name: "href" }.format_request(sid)?, .Get, "session/s1/element/e1/attribute/href", false)
+    assert_req(Command.GetElementProperty { element_id: eid.clone(), name: "value" }.format_request(sid)?, .Get, "session/s1/element/e1/property/value", false)
+    assert_req(Command.GetElementCssValue { element_id: eid.clone(), name: "color" }.format_request(sid)?, .Get, "session/s1/element/e1/css/color", false)
+    assert_req(Command.GetElementText { element_id: eid.clone() }.format_request(sid)?, .Get, "session/s1/element/e1/text", false)
+    assert_req(Command.GetElementTagName { element_id: eid.clone() }.format_request(sid)?, .Get, "session/s1/element/e1/name", false)
+    assert_req(Command.GetElementRect { element_id: eid.clone() }.format_request(sid)?, .Get, "session/s1/element/e1/rect", false)
+    assert_req(Command.IsElementEnabled { element_id: eid.clone() }.format_request(sid)?, .Get, "session/s1/element/e1/enabled", false)
+    assert_empty_obj_req(Command.ElementClick { element_id: eid.clone() }.format_request(sid)?, .Post, "session/s1/element/e1/click")
+    assert_empty_obj_req(Command.ElementClear { element_id: eid.clone() }.format_request(sid)?, .Post, "session/s1/element/e1/clear")
+
+    // 43. ElementSendKeys emits both "text" and "value"
+    let td = TypingData.from_str("hi")
+    td.push_key(.Enter)
+    let r43 = Command.ElementSendKeys { element_id: eid.clone(), data: td.clone() }.format_request(sid)?
+    assert_req(r43, .Post, "session/s1/element/e1/value", true)
+    let b43 = r43.body.unwrap_or(obj_empty())
+    assert obj_get(b43, "text") is .Some(v) && v.as_str() == .Some(td.to_str())
+    assert obj_get(b43, "value") is .Some(arr) && arr.is_array() && arr.len() == 3
+
+    // 44..57 Source, Scripts, Cookies, Actions, Alerts
+    assert_req(Command.GetPageSource.format_request(sid)?, .Get, "session/s1/source", false)
+    let sync_args = Vec.new<std.json.Value>()
+    sync_args.push(val_i64(42))
+    sync_args.push(val_str("ok"))
+    let r45 = Command.ExecuteScript { script: "return arguments[0];", args: move sync_args }.format_request(sid)?
+    assert_req(r45, .Post, "session/s1/execute/sync", true)
+    assert r45.body.unwrap_or(.Null).encode() == r#"{"script":"return arguments[0];","args":[42,"ok"]}"#
+
+    let async_args = Vec.new<std.json.Value>()
+    async_args.push(val_bool(true))
+    let r46 = Command.ExecuteAsyncScript { script: "arguments[1](arguments[0]);", args: move async_args }.format_request(sid)?
+    assert_req(r46, .Post, "session/s1/execute/async", true)
+    assert r46.body.unwrap_or(.Null).encode() == r#"{"script":"arguments[1](arguments[0]);","args":[true]}"#
+
+    assert_req(Command.GetAllCookies.format_request(sid)?, .Get, "session/s1/cookie", false)
+    assert_req(Command.GetNamedCookie { name: "sid" }.format_request(sid)?, .Get, "session/s1/cookie/sid", false)
+    let r49 = Command.AddCookie { cookie: Cookie.new("k", "v") }.format_request(sid)?
+    assert_req(r49, .Post, "session/s1/cookie", true)
+    assert r49.body.unwrap_or(.Null).encode() == r#"{"cookie":{"name":"k","value":"v"}}"#
+    assert_req(Command.DeleteCookie { name: "sid" }.format_request(sid)?, .Delete, "session/s1/cookie/sid", false)
+    assert_req(Command.DeleteAllCookies.format_request(sid)?, .Delete, "session/s1/cookie", false)
+
+    let act_payload = Actions.new()
+    let null_src = NullActionSource.new("delay")
+    null_src.pause_for(25)
+    act_payload.push_null_source(null_src)
+    let r52 = Command.PerformActions { actions: move act_payload }.format_request(sid)?
+    assert_req(r52, .Post, "session/s1/actions", true)
+    assert r52.body.unwrap_or(.Null).encode() == r#"{"actions":[{"id":"delay","type":"none","actions":[{"type":"pause","duration":25}]}]}"#
+
+    assert_req(Command.ReleaseActions.format_request(sid)?, .Delete, "session/s1/actions", false)
+    assert_empty_obj_req(Command.DismissAlert.format_request(sid)?, .Post, "session/s1/alert/dismiss")
+    assert_empty_obj_req(Command.AcceptAlert.format_request(sid)?, .Post, "session/s1/alert/accept")
+    assert_req(Command.GetAlertText.format_request(sid)?, .Get, "session/s1/alert/text", false)
+    let r57 = Command.SendAlertText { data: TypingData.from_str("ok") }.format_request(sid)?
+    assert_req(r57, .Post, "session/s1/alert/text", true)
+    assert r57.body.unwrap_or(.Null).encode() == r#"{"value":["o","k"],"text":"ok"}"#
+
+    // 58. PrintPage valid and invalid validation
+    assert_req(Command.PrintPage { params: PrintParameters.default() }.format_request(sid)?, .Post, "/session/s1/print", true)
+    let bad_print = PrintParameters { scale: 3.0, ..PrintParameters.default() }
+    let rejected = try {
+        let _ = Command.PrintPage { params: move bad_print }.format_request(sid)?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert rejected
+
+    // 59..63 Screenshots, Logs, ExtensionCommand
+    assert_req(Command.TakeScreenshot.format_request(sid)?, .Get, "session/s1/screenshot", false)
+    assert_req(Command.TakeElementScreenshot { element_id: eid }.format_request(sid)?, .Get, "session/s1/element/e1/screenshot", false)
+    assert_req(Command.GetLogTypes.format_request(sid)?, .Get, "session/s1/log/types", false)
+    let r62 = Command.GetLog { log_type: "browser" }.format_request(sid)?
+    assert_req(r62, .Post, "session/s1/log", true)
+    assert r62.body.unwrap_or(.Null).encode() == r#"{"type":"browser"}"#
+    let r63 = Command.ExtensionCommand {
+        cmd: ExtensionRequest.new(.Post, "/custom/op", .Some(obj_empty())),
+    }.format_request(sid)?
+    assert_req(r63, .Post, "session/s1/custom/op", true)
+    assert std.text.show(r63) == "POST session/s1/custom/op {}"
+}
+
+test "FirefoxCommand and ChromeCommand routes and NetworkConditions snake_case wire format" {
+    let sid = SessionId.new("s9")
+
+    let ff_install = FirefoxCommand.InstallAddon { path: "/tmp/ext.xpi", temporary: .Some(true) }.format_request(sid)
+    assert_req(ff_install, .Post, "/session/s9/moz/addon/install", true)
+    let ffi_body = ff_install.body.unwrap_or(obj_empty())
+    assert obj_get(ffi_body, "path") is .Some(v) && v.as_str() == .Some("/tmp/ext.xpi")
+    assert obj_get(ffi_body, "temporary") is .Some(v) && v.as_bool() == .Some(true)
+    assert_req(FirefoxCommand.FullScreenshot.format_request(sid), .Get, "/session/s9/moz/screenshot/full", false)
+
+    // ChromeCommand all 9 variants
+    assert_req(ChromeCommand.LaunchApp { app_id: "app1" }.format_request(sid), .Post, "/session/s9/chromium/launch_app", true)
+    assert_req(ChromeCommand.GetNetworkConditions.format_request(sid), .Get, "/session/s9/chromium/network_conditions", false)
+    let nc = NetworkConditions {
+        offline: true,
+        latency: 50u32,
+        download_throughput: 1024i32,
+        upload_throughput: 512i32,
+        connection_type: .Some(.Wifi),
+    }
+    assert NetworkConditions.from_json(nc.to_json())? == nc
+    let set_nc = ChromeCommand.SetNetworkConditions { conditions: nc }.format_request(sid)
+    assert_req(set_nc, .Post, "/session/s9/chromium/network_conditions", true)
+    let nc_obj = match obj_get(set_nc.body.unwrap_or(obj_empty()), "network_conditions") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(nc_obj, "download_throughput") is .Some(v) && v.as_i64() == .Some(1024)
+    assert obj_get(nc_obj, "connection_type") is .Some(v) && v.as_str() == .Some("Wifi")
+
+    // Exact valid boundaries for u32 latency and i32 throughputs
+    let valid_bounds = std.json.Value.parse(
+        r#"{"offline":false,"latency":4294967295,"download_throughput":-2147483648,"upload_throughput":2147483647}"#,
+    )?
+    let decoded_bounds = NetworkConditions.from_json(valid_bounds)?
+    assert decoded_bounds.latency == 4294967295u32
+    assert decoded_bounds.download_throughput == -2147483648i32
+    assert decoded_bounds.upload_throughput == 2147483647i32
+
+    // Out-of-range boundaries must be rejected with WebDriverError.Json
+    let bad_nc_cases: [str; 6] = [
+        r#"{"offline":false,"latency":4294967296,"download_throughput":0,"upload_throughput":0}"#,
+        r#"{"offline":false,"latency":-1,"download_throughput":0,"upload_throughput":0}"#,
+        r#"{"offline":false,"latency":0,"download_throughput":4294967295,"upload_throughput":0}"#,
+        r#"{"offline":false,"latency":0,"download_throughput":-2147483649,"upload_throughput":0}"#,
+        r#"{"offline":false,"latency":0,"download_throughput":0,"upload_throughput":4294967295}"#,
+        r#"{"offline":false,"latency":0,"download_throughput":0,"upload_throughput":-2147483649}"#,
+    ]
+    for raw in bad_nc_cases {
+        let parsed = std.json.Value.parse(raw)?
+        let rejected = try {
+            let _ = NetworkConditions.from_json(parsed)?
+            false
+        } catch {
+            WebDriverError.Json { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+
+    // ExecuteCdpCommand coerces Null params to {}
+    let cdp_req = ChromeCommand.ExecuteCdpCommand { cmd: "Page.enable", params: .Null }.format_request(sid)
+    assert_req(cdp_req, .Post, "/session/s9/goog/cdp/execute", true)
+    let cdp_body = cdp_req.body.unwrap_or(obj_empty())
+    assert obj_get(cdp_body, "cmd") is .Some(v) && v.as_str() == .Some("Page.enable")
+    assert obj_get(cdp_body, "params") is .Some(v) && v.is_object()
+
+    assert_req(ChromeCommand.GetSinks.format_request(sid), .Get, "/session/s9/goog/cast/get_sinks", false)
+    assert_req(ChromeCommand.GetIssueMessage.format_request(sid), .Get, "/session/s9/goog/cast/get_issue_message", false)
+    assert_req(ChromeCommand.SetSinkToUse { sink_name: "TV" }.format_request(sid), .Post, "/session/s9/goog/cast/set_sink_to_use", true)
+    assert_req(ChromeCommand.StartTabMirroring { sink_name: "TV" }.format_request(sid), .Post, "/session/s9/goog/cast/start_tab_mirroring", true)
+    assert_req(ChromeCommand.StopCasting { sink_name: "TV" }.format_request(sid), .Post, "/session/s9/goog/cast/stop_casting", true)
+}

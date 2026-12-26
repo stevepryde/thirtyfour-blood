@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// Print page orientation (`landscape` or `portrait`).
+@derive(Copy, std.Eq)
+pub enum PrintOrientation {
+    Landscape,
+    Portrait,
+}
+
+pub fn PrintOrientation.default() -> PrintOrientation {
+    .Portrait
+}
+
+pub fn PrintOrientation.as_str(o: PrintOrientation) -> str {
+    match o {
+        .Landscape => "landscape",
+        .Portrait => "portrait",
+    }
+}
+
+pub fn PrintOrientation.from_str(s: str) -> PrintOrientation fails { WebDriverError } {
+    match s {
+        "landscape" => .Landscape,
+        "portrait" => .Portrait,
+        _ => fail WebDriverError.ParseError { msg: "invalid PrintOrientation: $s" },
+    }
+}
+
+impl std.Show for PrintOrientation {
+    fn show(x: PrintOrientation, mut s: str) {
+        s.push(x.as_str())
+    }
+}
+
+/// Page dimensions in centimeters (default: US Letter 21.59 x 27.94 cm).
+@derive(Copy, std.Eq)
+pub struct PrintPage {
+    pub width: f64 = 21.59,
+    pub height: f64 = 27.94,
+}
+
+pub fn PrintPage.default() -> PrintPage {
+    PrintPage { width: 21.59, height: 27.94 }
+}
+
+pub fn PrintPage.new(width: f64, height: f64) -> PrintPage fails { WebDriverError } {
+    let page = PrintPage { width, height }
+    page.validate()?
+    page
+}
+
+pub fn PrintPage.validate(p: PrintPage) fails { WebDriverError } {
+    if !std.f64.is_finite(p.width) || p.width < 0.0 {
+        fail WebDriverError.ParseError { msg: "print page width ${p.width} is negative or non-finite" }
+    }
+    if !std.f64.is_finite(p.height) || p.height < 0.0 {
+        fail WebDriverError.ParseError { msg: "print page height ${p.height} is negative or non-finite" }
+    }
+}
+
+pub fn PrintPage.to_json(p: PrintPage) -> std.json.Value fails { WebDriverError } {
+    p.validate()?
+    let b = std.json.object()
+    b.push("width", val_f64(p.width))
+    b.push("height", val_f64(p.height))
+    b.finish()
+}
+
+pub fn PrintPage.from_json(v: std.json.Value) -> PrintPage fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for PrintPage" }
+    }
+    let def = PrintPage.default()
+    let width = match v.get_view("width") {
+        .None => def.width,
+        .Some(wv) => match wv.as_f64() {
+            .Some(n) => n,
+            .None => fail WebDriverError.Json { msg: "expected number for PrintPage 'width'" },
+        },
+    }
+    let height = match v.get_view("height") {
+        .None => def.height,
+        .Some(hv) => match hv.as_f64() {
+            .Some(n) => n,
+            .None => fail WebDriverError.Json { msg: "expected number for PrintPage 'height'" },
+        },
+    }
+    PrintPage.new(width, height)?
+}
+
+/// Page margins in centimeters (default: 1.0 cm on all sides).
+@derive(Copy, std.Eq)
+pub struct PrintMargins {
+    pub top: f64 = 1.0,
+    pub bottom: f64 = 1.0,
+    pub left: f64 = 1.0,
+    pub right: f64 = 1.0,
+}
+
+pub fn PrintMargins.default() -> PrintMargins {
+    PrintMargins { top: 1.0, bottom: 1.0, left: 1.0, right: 1.0 }
+}
+
+pub fn PrintMargins.to_json(m: PrintMargins) -> std.json.Value {
+    let b = std.json.object()
+    b.push("top", val_f64(m.top))
+    b.push("bottom", val_f64(m.bottom))
+    b.push("left", val_f64(m.left))
+    b.push("right", val_f64(m.right))
+    b.finish()
+}
+
+priv fn margin_field(v: std.json.Value, key: str, fallback: f64) -> f64 fails { WebDriverError } {
+    match v.get_view(key) {
+        .None => fallback,
+        .Some(fv) => match fv.as_f64() {
+            .Some(n) => n,
+            .None => fail WebDriverError.Json { msg: "expected number for PrintMargins '$key'" },
+        },
+    }
+}
+
+pub fn PrintMargins.from_json(v: std.json.Value) -> PrintMargins fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for PrintMargins" }
+    }
+    PrintMargins {
+        top: margin_field(v, "top", 1.0)?,
+        bottom: margin_field(v, "bottom", 1.0)?,
+        left: margin_field(v, "left", 1.0)?,
+        right: margin_field(v, "right", 1.0)?,
+    }
+}
+
+/// Page range entry: either a single page number or a hyphenated range string.
+@derive(std.Eq)
+pub enum PrintPageRange {
+    Integer { page: u64 },
+    Range { range: str },
+}
+
+pub fn PrintPageRange.to_json(r: PrintPageRange) -> std.json.Value {
+    match r {
+        .Integer { page } => val_u64(page),
+        .Range { range } => val_str(range),
+    }
+}
+
+pub fn PrintPageRange.from_json(v: std.json.Value) -> PrintPageRange fails { WebDriverError } {
+    if v.as_u64() is .Some(n) {
+        return .Integer { page: n }
+    }
+    if v.as_str() is .Some(s) {
+        return .Range { range: move s }
+    }
+    fail WebDriverError.Json { msg: "expected unsigned integer or string for PrintPageRange" }
+}
+
+/// Parameters for W3C Print Page command.
+@derive(std.Eq)
+pub struct PrintParameters {
+    pub orientation: PrintOrientation = .Portrait,
+    pub scale: f64 = 1.0,
+    pub background: bool = false,
+    pub page: PrintPage = PrintPage { width: 21.59, height: 27.94 },
+    pub margin: PrintMargins = PrintMargins { top: 1.0, bottom: 1.0, left: 1.0, right: 1.0 },
+    pub page_ranges: Vec<PrintPageRange>,
+    pub shrink_to_fit: bool = true,
+}
+
+pub fn PrintParameters.default() -> PrintParameters {
+    PrintParameters {
+        orientation: .Portrait,
+        scale: 1.0,
+        background: false,
+        page: PrintPage.default(),
+        margin: PrintMargins.default(),
+        page_ranges: Vec.new<PrintPageRange>(),
+        shrink_to_fit: true,
+    }
+}
+
+pub fn PrintParameters.validate(p: PrintParameters) fails { WebDriverError } {
+    if !std.f64.is_finite(p.scale) || p.scale < 0.1 || p.scale > 2.0 {
+        fail WebDriverError.ParseError { msg: "print scale ${p.scale} is outside range 0.1..=2.0" }
+    }
+    p.page.validate()?
+}
+
+pub fn PrintParameters.to_json(p: PrintParameters) -> std.json.Value fails { WebDriverError } {
+    p.validate()?
+    let ranges = Vec.with_capacity<std.json.Value>(p.page_ranges.len())
+    for r in p.page_ranges {
+        ranges.push(r.to_json())
+    }
+    let b = std.json.object()
+    b.push("orientation", val_str(p.orientation.as_str()))
+    b.push("scale", val_f64(p.scale))
+    b.push("background", val_bool(p.background))
+    b.push("page", p.page.to_json()?)
+    b.push("margin", p.margin.to_json())
+    b.push("pageRanges", val_list(move ranges))
+    b.push("shrinkToFit", val_bool(p.shrink_to_fit))
+    b.finish()
+}
+
+pub fn PrintParameters.from_json(v: std.json.Value) -> PrintParameters fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for PrintParameters" }
+    }
+    let orientation = match v.get_view("orientation") {
+        .None => PrintOrientation.Portrait,
+        .Some(ov) => match ov.as_str() {
+            .Some(s) => PrintOrientation.from_str(s)?,
+            .None => fail WebDriverError.Json { msg: "expected string for 'orientation'" },
+        },
+    }
+    let scale = match v.get_view("scale") {
+        .None => 1.0,
+        .Some(sv) => match sv.as_f64() {
+            .Some(n) => n,
+            .None => fail WebDriverError.Json { msg: "expected number for 'scale'" },
+        },
+    }
+    let background = match v.get_view("background") {
+        .None => false,
+        .Some(bv) => match bv.as_bool() {
+            .Some(b) => b,
+            .None => fail WebDriverError.Json { msg: "expected bool for 'background'" },
+        },
+    }
+    let page = match v.get_view("page") {
+        .None => PrintPage.default(),
+        .Some(pv) => PrintPage.from_json(pv.to_owned())?,
+    }
+    let margin = match v.get_view("margin") {
+        .None => PrintMargins.default(),
+        .Some(mv) => PrintMargins.from_json(mv.to_owned())?,
+    }
+    let page_ranges = Vec.new<PrintPageRange>()
+    if v.get_view("pageRanges") is .Some(rv) {
+        if !rv.is_array() {
+            fail WebDriverError.Json { msg: "expected array for 'pageRanges'" }
+        }
+        let n = rv.len()
+        for i in 0..n {
+            if rv.at_view(i) is .Some(item) {
+                page_ranges.push(PrintPageRange.from_json(item.to_owned())?)
+            }
+        }
+    }
+    let shrink_to_fit = match v.get_view("shrinkToFit") {
+        .None => true,
+        .Some(sv) => match sv.as_bool() {
+            .Some(b) => b,
+            .None => fail WebDriverError.Json { msg: "expected bool for 'shrinkToFit'" },
+        },
+    }
+    let out = PrintParameters {
+        orientation,
+        scale,
+        background,
+        page,
+        margin,
+        page_ranges: move page_ranges,
+        shrink_to_fit,
+    }
+    out.validate()?
+    out
+}

@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// Vendor-specific WebDriver extension commands for Firefox (`geckodriver`).
+@derive(std.Eq)
+pub enum FirefoxCommand {
+    InstallAddon { path: str, temporary: Option<bool> = .None },
+    FullScreenshot,
+}
+
+pub fn FirefoxCommand.format_request(cmd: FirefoxCommand, session_id: SessionId) -> RequestData {
+    let sid = session_id.id
+    match cmd {
+        .InstallAddon { path, temporary } => {
+            let b = std.json.object()
+            b.push("path", val_str(path))
+            match temporary {
+                .Some(t) => b.push("temporary", val_bool(t)),
+                .None => b.push("temporary", .Null),
+            }
+            RequestData.new(.Post, "/session/$sid/moz/addon/install").with_body(b.finish())
+        },
+        .FullScreenshot => RequestData.new(.Get, "/session/$sid/moz/screenshot/full"),
+    }
+}
+
+/// Connection type used by chromedriver's `/session/{id}/chromium/network_conditions` endpoint.
+@derive(Copy, std.Eq)
+pub enum ConnectionType {
+    None,
+    Cellular2G,
+    Cellular3G,
+    Cellular4G,
+    Bluetooth,
+    Ethernet,
+    Wifi,
+    Wimax,
+    Other,
+}
+
+pub fn ConnectionType.as_str(c: ConnectionType) -> str {
+    match c {
+        .None => "None",
+        .Cellular2G => "Cellular2G",
+        .Cellular3G => "Cellular3G",
+        .Cellular4G => "Cellular4G",
+        .Bluetooth => "Bluetooth",
+        .Ethernet => "Ethernet",
+        .Wifi => "Wifi",
+        .Wimax => "Wimax",
+        .Other => "Other",
+    }
+}
+
+pub fn ConnectionType.from_str(s: str) -> ConnectionType fails { WebDriverError } {
+    match s {
+        "None" => .None,
+        "Cellular2G" => .Cellular2G,
+        "Cellular3G" => .Cellular3G,
+        "Cellular4G" => .Cellular4G,
+        "Bluetooth" => .Bluetooth,
+        "Ethernet" => .Ethernet,
+        "Wifi" => .Wifi,
+        "Wimax" => .Wimax,
+        "Other" => .Other,
+        _ => fail WebDriverError.ParseError { msg: "invalid ConnectionType: $s" },
+    }
+}
+
+/// Simulated network conditions for chromedriver's snake_case vendor endpoint.
+@derive(Copy, std.Eq)
+pub struct NetworkConditions {
+    pub offline: bool = false,
+    pub latency: u32 = 0,
+    pub download_throughput: i32 = -1,
+    pub upload_throughput: i32 = -1,
+    pub connection_type: Option<ConnectionType> = .None,
+}
+
+pub fn NetworkConditions.new() -> NetworkConditions {
+    NetworkConditions {}
+}
+
+pub fn NetworkConditions.to_json(nc: NetworkConditions) -> std.json.Value {
+    let b = std.json.object()
+    b.push("offline", val_bool(nc.offline))
+    b.push("latency", val_u64(nc.latency.to_u64()))
+    b.push("download_throughput", val_i64(nc.download_throughput.to_i64()))
+    b.push("upload_throughput", val_i64(nc.upload_throughput.to_i64()))
+    if nc.connection_type is .Some(ct) {
+        b.push("connection_type", val_str(ct.as_str()))
+    }
+    b.finish()
+}
+
+priv fn json_field_i32(v: std.json.Value, key: str) -> i32 fails { WebDriverError } {
+    let field = match v.get_view(key) {
+        .Some(fv) => fv,
+        .None => fail WebDriverError.Json { msg: "missing '$key' in NetworkConditions" },
+    }
+    match field.as_i64() {
+        .Some(n) => {
+            if n < std.i32.MIN.to_i64() || n > std.i32.MAX.to_i64() {
+                fail WebDriverError.Json { msg: "'$key' out of i32 range" }
+            }
+            n.to_i32()
+        },
+        .None => fail WebDriverError.Json { msg: "expected integer for '$key'" },
+    }
+}
+
+pub fn NetworkConditions.from_json(v: std.json.Value) -> NetworkConditions fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for NetworkConditions" }
+    }
+    let offline = match v.get_view("offline") {
+        .Some(ov) => match ov.as_bool() {
+            .Some(b) => b,
+            .None => fail WebDriverError.Json { msg: "expected bool for 'offline'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'offline' in NetworkConditions" },
+    }
+    let latency = match v.get_view("latency") {
+        .Some(lv) => match lv.as_u64() {
+            .Some(n) => {
+                if n > std.u32.MAX.to_u64() {
+                    fail WebDriverError.Json { msg: "'latency' out of u32 range" }
+                }
+                n.to_u32()
+            },
+            .None => fail WebDriverError.Json { msg: "expected unsigned int for 'latency'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'latency' in NetworkConditions" },
+    }
+    let download_throughput = json_field_i32(v, "download_throughput")?
+    let upload_throughput = json_field_i32(v, "upload_throughput")?
+    let connection_type: Option<ConnectionType> = match v.get_view("connection_type") {
+        .None => .None,
+        .Some(cv) => {
+            if cv.is_null() {
+                .None
+            } else if cv.as_str() is .Some(s) {
+                .Some(ConnectionType.from_str(s)?)
+            } else {
+                fail WebDriverError.Json { msg: "expected string or null for 'connection_type'" }
+            }
+        },
+    }
+    NetworkConditions {
+        offline,
+        latency,
+        download_throughput,
+        upload_throughput,
+        connection_type,
+    }
+}
+
+/// Vendor-specific WebDriver extension commands for Chrome/Chromium (`chromedriver`).
+@derive(std.Eq)
+pub enum ChromeCommand {
+    LaunchApp { app_id: str },
+    GetNetworkConditions,
+    SetNetworkConditions { conditions: NetworkConditions },
+    ExecuteCdpCommand { cmd: str, params: std.json.Value },
+    GetSinks,
+    GetIssueMessage,
+    SetSinkToUse { sink_name: str },
+    StartTabMirroring { sink_name: str },
+    StopCasting { sink_name: str },
+}
+
+pub fn ChromeCommand.format_request(cmd: ChromeCommand, session_id: SessionId) -> RequestData {
+    let sid = session_id.id
+    match cmd {
+        .LaunchApp { app_id } => {
+            let b = std.json.object()
+            b.push("id", val_str(app_id))
+            RequestData.new(.Post, "/session/$sid/chromium/launch_app").with_body(b.finish())
+        },
+        .GetNetworkConditions => {
+            RequestData.new(.Get, "/session/$sid/chromium/network_conditions")
+        },
+        .SetNetworkConditions { conditions } => {
+            let b = std.json.object()
+            b.push("network_conditions", conditions.to_json())
+            RequestData.new(.Post, "/session/$sid/chromium/network_conditions").with_body(b.finish())
+        },
+        .ExecuteCdpCommand { cmd: cdp_cmd, params } => {
+            let b = std.json.object()
+            b.push("cmd", val_str(cdp_cmd))
+            let wire_params = if params.is_null() { obj_empty() } else { params.clone() }
+            b.push("params", wire_params)
+            RequestData.new(.Post, "/session/$sid/goog/cdp/execute").with_body(b.finish())
+        },
+        .GetSinks => RequestData.new(.Get, "/session/$sid/goog/cast/get_sinks"),
+        .GetIssueMessage => RequestData.new(.Get, "/session/$sid/goog/cast/get_issue_message"),
+        .SetSinkToUse { sink_name } => {
+            let b = std.json.object()
+            b.push("sinkName", val_str(sink_name))
+            RequestData.new(.Post, "/session/$sid/goog/cast/set_sink_to_use").with_body(b.finish())
+        },
+        .StartTabMirroring { sink_name } => {
+            let b = std.json.object()
+            b.push("sinkName", val_str(sink_name))
+            RequestData.new(.Post, "/session/$sid/goog/cast/start_tab_mirroring").with_body(b.finish())
+        },
+        .StopCasting { sink_name } => {
+            let b = std.json.object()
+            b.push("sinkName", val_str(sink_name))
+            RequestData.new(.Post, "/session/$sid/goog/cast/stop_casting").with_body(b.finish())
+        },
+    }
+}

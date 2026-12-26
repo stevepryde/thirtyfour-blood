@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+priv fn indent_lines(message: str, indent: u64) -> str {
+    let b = std.text.Builder.new()
+    let parts = std.text.split(message, "\n")
+    let first = true
+    for part in parts {
+        if !first {
+            b.push_str("\n")
+        }
+        first = false
+        for _ in 0..indent {
+            b.push_str(" ")
+        }
+        b.push_str(part)
+    }
+    b.finish()
+}
+
+/// Error payload `value` object returned by a WebDriver server.
+@derive(std.Eq)
+pub struct WebDriverErrorValue {
+    pub message: str,
+    pub error: Option<str> = .None,
+    pub stacktrace: Option<str> = .None,
+    pub data: Option<std.json.Value> = .None,
+}
+
+pub fn WebDriverErrorValue.new(message: str) -> WebDriverErrorValue {
+    WebDriverErrorValue {
+        message: message.clone(),
+        error: .None,
+        stacktrace: .None,
+        data: .None,
+    }
+}
+
+impl std.Show for WebDriverErrorValue {
+    fn show(x: WebDriverErrorValue, mut s: str) {
+        let lines = Vec.new<str>()
+        if !x.message.is_empty() {
+            lines.push(x.message.clone())
+        }
+        if x.error is .Some(err) {
+            lines.push("Error: $err")
+        }
+        if x.data is .Some(d) {
+            let encoded = d.encode()
+            let indented = indent_lines(encoded, 4)
+            lines.push("Data:\n$indented")
+        }
+        if x.stacktrace is .Some(st) {
+            let indented = indent_lines(st, 4)
+            lines.push("Stacktrace:\n$indented")
+        }
+        s.push(std.text.join(lines, "\n"))
+    }
+}
+
+/// Structured error envelope returned by a WebDriver server.
+@derive(std.Eq)
+pub struct WebDriverErrorInfo {
+    pub status: u16 = 0,
+    pub error: str = "",
+    pub value: WebDriverErrorValue,
+}
+
+pub fn WebDriverErrorInfo.new(message: str) -> WebDriverErrorInfo {
+    WebDriverErrorInfo {
+        status: 0,
+        error: message.clone(),
+        value: WebDriverErrorValue.new(message),
+    }
+}
+
+impl std.Show for WebDriverErrorInfo {
+    fn show(x: WebDriverErrorInfo, mut s: str) {
+        let msg = std.text.Builder.new()
+        if x.status != 0 {
+            msg.push_str("\nStatus: ${x.status}\n")
+        }
+        if !x.error.is_empty() {
+            msg.push_str("State: ${x.error}\n")
+        }
+        let val_str = std.text.show(x.value)
+        let indented_val = indent_lines(val_str, 4)
+        msg.push_str("Additional info:\n$indented_val")
+        s.push(indent_lines(msg.finish(), 4))
+    }
+}
+
+/// All 41 WebDriver error variants matching Rust `thirtyfour` v0.38.3.
+@derive(std.Eq)
+pub enum WebDriverError {
+    UnknownResponse { status: u16, body: str },
+    RequestFailed { msg: str },
+    NotFound { item: str, detail: str },
+    ParseError { msg: str },
+    Timeout { msg: str },
+    Json { msg: str },
+    DecodeError { msg: str },
+    IoError { msg: str },
+    HttpError { msg: str },
+    NotInSpec { info: WebDriverErrorInfo },
+    ElementClickIntercepted { info: WebDriverErrorInfo },
+    ElementNotInteractable { info: WebDriverErrorInfo },
+    InsecureCertificate { info: WebDriverErrorInfo },
+    InvalidArgument { info: WebDriverErrorInfo },
+    InvalidUrl { msg: str },
+    InvalidCookieDomain { info: WebDriverErrorInfo },
+    InvalidElementState { info: WebDriverErrorInfo },
+    InvalidSelector { info: WebDriverErrorInfo },
+    InvalidSessionId { info: WebDriverErrorInfo },
+    JavascriptError { info: WebDriverErrorInfo },
+    MoveTargetOutOfBounds { info: WebDriverErrorInfo },
+    NoSuchAlert { info: WebDriverErrorInfo },
+    NoSuchCookie { info: WebDriverErrorInfo },
+    NoSuchElement { info: WebDriverErrorInfo },
+    NoSuchFrame { info: WebDriverErrorInfo },
+    NoSuchWindow { info: WebDriverErrorInfo },
+    ScriptTimeout { info: WebDriverErrorInfo },
+    SessionNotCreated { info: WebDriverErrorInfo },
+    StaleElementReference { info: WebDriverErrorInfo },
+    WebDriverTimeout { info: WebDriverErrorInfo },
+    UnableToSetCookie { info: WebDriverErrorInfo },
+    UnableToCaptureScreen { info: WebDriverErrorInfo },
+    UnexpectedAlertOpen { info: WebDriverErrorInfo },
+    UnknownCommand { info: WebDriverErrorInfo },
+    UnknownError { info: WebDriverErrorInfo },
+    UnknownMethod { info: WebDriverErrorInfo },
+    UnsupportedOperation { info: WebDriverErrorInfo },
+    FatalError { msg: str },
+    CommandRecvError { msg: str },
+    CommandSendError { msg: str },
+    SessionCreateError { msg: str },
+}
+
+priv fn parse_error_info(status: u16, root: std.json.Value) -> Option<WebDriverErrorInfo> {
+    if !root.is_object() {
+        return .None
+    }
+    let state = ""
+    if root.get_view("state") is .Some(st_v) {
+        if st_v.as_str() is .Some(st_s) {
+            state = move st_s
+        } else {
+            return .None
+        }
+    }
+    let val_view = match root.get_view("value") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if !val_view.is_object() {
+        return .None
+    }
+    let message = match val_view.get_view("message") {
+        .Some(m_v) => match m_v.as_str() {
+            .Some(m_s) => move m_s,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let val_error: Option<str> = match val_view.get_view("error") {
+        .Some(e_v) => {
+            if e_v.is_null() {
+                .None
+            } else if e_v.as_str() is .Some(e_s) {
+                .Some(move e_s)
+            } else {
+                return .None
+            }
+        },
+        .None => .None,
+    }
+    let stacktrace: Option<str> = match val_view.get_view("stacktrace") {
+        .Some(s_v) => {
+            if s_v.is_null() {
+                .None
+            } else if s_v.as_str() is .Some(s_s) {
+                .Some(move s_s)
+            } else {
+                return .None
+            }
+        },
+        .None => .None,
+    }
+    let data: Option<std.json.Value> = match val_view.get_view("data") {
+        .Some(d_v) => {
+            if d_v.is_null() {
+                .None
+            } else {
+                .Some(d_v.to_owned())
+            }
+        },
+        .None => .None,
+    }
+    .Some(WebDriverErrorInfo {
+        status,
+        error: move state,
+        value: WebDriverErrorValue {
+            message: move message,
+            error: move val_error,
+            stacktrace: move stacktrace,
+            data: move data,
+        },
+    })
+}
+
+/// Parse an HTTP error response body from a WebDriver server into a typed `WebDriverError`.
+pub fn WebDriverError.parse(status: u16, body: str) -> WebDriverError {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(body)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let root = match move parsed {
+        .Some(v) => move v,
+        .None => return .UnknownResponse { status, body: body.clone() },
+    }
+    let payload = match parse_error_info(status, root) {
+        .Some(info) => move info,
+        .None => return .UnknownResponse { status, body: body.clone() },
+    }
+    let code = payload.error.clone()
+    if code.is_empty() {
+        code = match payload.value.error {
+            .Some(e) => e.clone(),
+            .None => "",
+        }
+        if code.is_empty() {
+            return .NotInSpec { info: move payload }
+        }
+    }
+    match code {
+        "element click intercepted" => .ElementClickIntercepted { info: move payload },
+        "element not interactable" => .ElementNotInteractable { info: move payload },
+        "insecure certificate" => .InsecureCertificate { info: move payload },
+        "invalid argument" => .InvalidArgument { info: move payload },
+        "invalid cookie domain" => .InvalidCookieDomain { info: move payload },
+        "invalid element state" => .InvalidElementState { info: move payload },
+        "invalid selector" => .InvalidSelector { info: move payload },
+        "invalid session id" => .InvalidSessionId { info: move payload },
+        "javascript error" => .JavascriptError { info: move payload },
+        "move target out of bounds" => .MoveTargetOutOfBounds { info: move payload },
+        "no such alert" => .NoSuchAlert { info: move payload },
+        "no such cookie" => .NoSuchCookie { info: move payload },
+        "no such element" => .NoSuchElement { info: move payload },
+        "no such frame" => .NoSuchFrame { info: move payload },
+        "no such window" => .NoSuchWindow { info: move payload },
+        "script timeout" => .ScriptTimeout { info: move payload },
+        "session not created" => .SessionNotCreated { info: move payload },
+        "stale element reference" => .StaleElementReference { info: move payload },
+        "timeout" => .WebDriverTimeout { info: move payload },
+        "unable to set cookie" => .UnableToSetCookie { info: move payload },
+        "unable to capture screen" => .UnableToCaptureScreen { info: move payload },
+        "unexpected alert open" => .UnexpectedAlertOpen { info: move payload },
+        "unknown command" => .UnknownCommand { info: move payload },
+        "unknown error" => .UnknownError { info: move payload },
+        "unknown method" => .UnknownMethod { info: move payload },
+        "unsupported operation" => .UnsupportedOperation { info: move payload },
+        _ => .NotInSpec { info: move payload },
+    }
+}
+
+/// Construct a simulated `NoSuchElement` error (HTTP 400).
+pub fn no_such_element(msg: str) -> WebDriverError {
+    .NoSuchElement {
+        info: WebDriverErrorInfo {
+            status: 400,
+            error: msg.clone(),
+            value: WebDriverErrorValue {
+                message: msg.clone(),
+                error: .None,
+                stacktrace: .None,
+                data: .None,
+            },
+        },
+    }
+}
+
+/// Returns true if this error is `StaleElementReference`.
+pub fn WebDriverError.is_stale(e: WebDriverError) -> bool {
+    e is .StaleElementReference { .. }
+}
+
+/// Returns true if this error is `NoSuchElement`.
+pub fn WebDriverError.is_no_such_element(e: WebDriverError) -> bool {
+    e is .NoSuchElement { .. }
+}
+
+/// Returns the HTTP status code carried by this error, if any.
+pub fn WebDriverError.http_status(e: WebDriverError) -> Option<u16> {
+    match e {
+        .UnknownResponse { status, .. } => .Some(status),
+        .NotInSpec { info }
+        | .ElementClickIntercepted { info }
+        | .ElementNotInteractable { info }
+        | .InsecureCertificate { info }
+        | .InvalidArgument { info }
+        | .InvalidCookieDomain { info }
+        | .InvalidElementState { info }
+        | .InvalidSelector { info }
+        | .InvalidSessionId { info }
+        | .JavascriptError { info }
+        | .MoveTargetOutOfBounds { info }
+        | .NoSuchAlert { info }
+        | .NoSuchCookie { info }
+        | .NoSuchElement { info }
+        | .NoSuchFrame { info }
+        | .NoSuchWindow { info }
+        | .ScriptTimeout { info }
+        | .SessionNotCreated { info }
+        | .StaleElementReference { info }
+        | .WebDriverTimeout { info }
+        | .UnableToSetCookie { info }
+        | .UnableToCaptureScreen { info }
+        | .UnexpectedAlertOpen { info }
+        | .UnknownCommand { info }
+        | .UnknownError { info }
+        | .UnknownMethod { info }
+        | .UnsupportedOperation { info } => {
+            if info.status != 0 { .Some(info.status) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+impl std.Show for WebDriverError {
+    fn show(e: WebDriverError, mut s: str) {
+        match e {
+            .UnknownResponse { status, body } => {
+                s.push("The WebDriver server returned an unrecognised response: $status :: $body")
+            },
+            .RequestFailed { msg } => s.push("Failed to send request to webdriver: $msg"),
+            .NotFound { item, detail } => s.push("The requested item '$item' was not found: $detail"),
+            .ParseError { msg } => s.push("parse error: $msg"),
+            .Timeout { msg } => s.push("operation timed out: $msg"),
+            .Json { msg } => s.push("Unable to parse JSON: $msg"),
+            .DecodeError { msg } => s.push("Unable to decode base64: $msg"),
+            .IoError { msg } => s.push("IO Error: $msg"),
+            .HttpError { msg } => s.push("The WebDriver request returned an error: $msg"),
+            .NotInSpec { info } => s.push("The WebDriver response does not conform to the W3C WebDriver spec: $info"),
+            .ElementClickIntercepted { info } => s.push("The click event was intercepted by another element: $info"),
+            .ElementNotInteractable { info } => s.push("The element is not interactable: $info"),
+            .InsecureCertificate { info } => s.push("The certificate is insecure: $info"),
+            .InvalidArgument { info } => s.push("An argument passed to the WebDriver server was invalid: $info"),
+            .InvalidUrl { msg } => s.push("An argument passed to the WebDriver server was invalid: $msg"),
+            .InvalidCookieDomain { info } => s.push("Invalid cookie domain: $info"),
+            .InvalidElementState { info } => s.push("The element is in an invalid state: $info"),
+            .InvalidSelector { info } => s.push("The specified element selector is invalid: $info"),
+            .InvalidSessionId { info } => s.push("The WebDriver session id is invalid: $info"),
+            .JavascriptError { info } => s.push("The Javascript code returned an error: $info"),
+            .MoveTargetOutOfBounds { info } => s.push("Unable to scroll the element into the viewport: $info"),
+            .NoSuchAlert { info } => s.push("Alert not found: $info"),
+            .NoSuchCookie { info } => s.push("Cookie not found: $info"),
+            .NoSuchElement { info } => s.push("Element not found: $info"),
+            .NoSuchFrame { info } => s.push("Frame not found: $info"),
+            .NoSuchWindow { info } => s.push("Window not found: $info"),
+            .ScriptTimeout { info } => s.push("The Javascript code did not complete within the script timeout: $info"),
+            .SessionNotCreated { info } => s.push("Unable to create WebDriver session: $info"),
+            .StaleElementReference { info } => s.push("Element is stale: $info"),
+            .WebDriverTimeout { info } => s.push("Operation timed out: $info"),
+            .UnableToSetCookie { info } => s.push("Unable to set cookie: $info"),
+            .UnableToCaptureScreen { info } => s.push("Unable to capture screenshot: $info"),
+            .UnexpectedAlertOpen { info } => s.push("An unexpected alert is currently open: $info"),
+            .UnknownCommand { info } => s.push("Unknown command: $info"),
+            .UnknownError { info } => s.push("Unknown error: $info"),
+            .UnknownMethod { info } => s.push("Unknown method: $info"),
+            .UnsupportedOperation { info } => s.push("Unsupport operation: $info"),
+            .FatalError { msg } => s.push("Session terminated: $msg"),
+            .CommandRecvError { msg } => s.push("Failed to receive command: $msg"),
+            .CommandSendError { msg } => s.push("The command could not be sent to the session: $msg"),
+            .SessionCreateError { msg } => s.push("Could not create session: $msg"),
+        }
+    }
+}

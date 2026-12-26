@@ -1,3 +1,17 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 namespace thirtyfour.protocol
 
+/// Thirtyfour upstream parity version.
 pub const VERSION: str = "0.38.3"
+
+/// W3C WebDriver Classic element reference JSON key.
+pub const MAGIC_ELEMENT_ID: str = "element-6066-11e4-a52e-4f735466cecf"
+
+/// W3C WebDriver Classic shadow root reference JSON key.
+pub const MAGIC_SHADOW_ROOT_ID: str = "shadow-6066-11e4-a52e-4f735466cecf"
+
+/// Legacy JSON Wire Protocol element reference key (decoded for backwards compatibility).
+pub const LEGACY_ELEMENT_ID: str = "ELEMENT"
+
+/// Default User-Agent header value for WebDriver HTTP requests.
+pub const DEFAULT_USER_AGENT: str = "thirtyfour/0.38.3 (blood/0.0.22)"

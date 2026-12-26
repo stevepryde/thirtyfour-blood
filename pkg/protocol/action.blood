@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// Mouse button code per W3C WebDriver Actions spec.
+@derive(Copy, std.Eq)
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+}
+
+pub fn MouseButton.as_u64(b: MouseButton) -> u64 {
+    match b {
+        .Left => 0,
+        .Middle => 1,
+        .Right => 2,
+    }
+}
+
+/// Coordinate origin for pointer move actions.
+@derive(std.Eq)
+pub enum PointerOrigin {
+    Viewport,
+    Pointer,
+    WebElement { id: ElementId },
+}
+
+pub fn PointerOrigin.to_json(o: PointerOrigin) -> std.json.Value {
+    match o {
+        .Viewport => val_str("viewport"),
+        .Pointer => val_str("pointer"),
+        .WebElement { id } => {
+            let b = std.json.object()
+            b.push(MAGIC_ELEMENT_ID, val_str(id.id))
+            b.finish()
+        },
+    }
+}
+
+/// Pointer input device kind.
+@derive(Copy, std.Eq)
+pub enum PointerActionType {
+    Mouse,
+    Pen,
+    Touch,
+}
+
+pub fn PointerActionType.as_str(t: PointerActionType) -> str {
+    match t {
+        .Mouse => "mouse",
+        .Pen => "pen",
+        .Touch => "touch",
+    }
+}
+
+/// Null input source action.
+@derive(Copy, std.Eq)
+pub enum NullAction {
+    Pause { duration: u64 },
+}
+
+pub fn NullAction.to_json(a: NullAction) -> std.json.Value {
+    match a {
+        .Pause { duration } => {
+            let b = std.json.object()
+            b.push("type", val_str("pause"))
+            b.push("duration", val_u64(duration))
+            b.finish()
+        },
+    }
+}
+
+priv fn validate_key_scalar(cp: u32) -> std.text.Char fails { WebDriverError } {
+    match std.text.Char.check(cp) {
+        .Some(c) => c,
+        .None => fail WebDriverError.ParseError { msg: "invalid Unicode scalar value for key action: $cp" },
+    }
+}
+
+priv fn parse_single_key_scalar(s: str) -> std.text.Char fails { WebDriverError } {
+    if s.is_empty() {
+        fail WebDriverError.ParseError { msg: "key action value must be a single character, got empty string" }
+    }
+    let dec = std.text.decode_char(s, 0)
+    if dec.len != s.len() {
+        fail WebDriverError.ParseError {
+            msg: "key action value must be a single Unicode character, got '$s'",
+        }
+    }
+    dec.c
+}
+
+priv fn key_to_char(k: Key) -> std.text.Char {
+    let dec = std.text.decode_char(k.as_str(), 0)
+    dec.c
+}
+
+/// Keyboard input source action.
+/// `KeyUp` and `KeyDown` carry a single Unicode scalar value (`std.text.Char`)
+/// so empty, multi-character, or surrogate key actions cannot be represented.
+@derive(Copy, std.Eq)
+pub enum KeyAction {
+    Pause { duration: u64 },
+    KeyUp { value: std.text.Char },
+    KeyDown { value: std.text.Char },
+}
+
+pub fn KeyAction.key_down_scalar(cp: u32) -> KeyAction fails { WebDriverError } {
+    .KeyDown { value: validate_key_scalar(cp)? }
+}
+
+pub fn KeyAction.key_up_scalar(cp: u32) -> KeyAction fails { WebDriverError } {
+    .KeyUp { value: validate_key_scalar(cp)? }
+}
+
+pub fn KeyAction.key_down_str(s: str) -> KeyAction fails { WebDriverError } {
+    .KeyDown { value: parse_single_key_scalar(s)? }
+}
+
+pub fn KeyAction.key_up_str(s: str) -> KeyAction fails { WebDriverError } {
+    .KeyUp { value: parse_single_key_scalar(s)? }
+}
+
+pub fn KeyAction.to_json(a: KeyAction) -> std.json.Value {
+    let b = std.json.object()
+    match a {
+        .Pause { duration } => {
+            b.push("type", val_str("pause"))
+            b.push("duration", val_u64(duration))
+        },
+        .KeyUp { value } => {
+            b.push("type", val_str("keyUp"))
+            b.push("value", val_str(std.text.from_scalar(value)))
+        },
+        .KeyDown { value } => {
+            b.push("type", val_str("keyDown"))
+            b.push("value", val_str(std.text.from_scalar(value)))
+        },
+    }
+    b.finish()
+}
+
+/// Pointer input source action.
+@derive(std.Eq)
+pub enum PointerAction {
+    Pause { duration: u64 },
+    PointerDown { button: MouseButton, duration: u64 },
+    PointerUp { button: MouseButton, duration: u64 },
+    PointerMove { duration: u64, origin: PointerOrigin, x: i64, y: i64 },
+    PointerCancel,
+}
+
+pub fn PointerAction.to_json(a: PointerAction) -> std.json.Value {
+    let b = std.json.object()
+    match a {
+        .Pause { duration } => {
+            b.push("type", val_str("pause"))
+            b.push("duration", val_u64(duration))
+        },
+        .PointerDown { button, duration } => {
+            b.push("type", val_str("pointerDown"))
+            b.push("button", val_u64(button.as_u64()))
+            b.push("duration", val_u64(duration))
+        },
+        .PointerUp { button, duration } => {
+            b.push("type", val_str("pointerUp"))
+            b.push("button", val_u64(button.as_u64()))
+            b.push("duration", val_u64(duration))
+        },
+        .PointerMove { duration, origin, x, y } => {
+            b.push("type", val_str("pointerMove"))
+            b.push("duration", val_u64(duration))
+            b.push("origin", origin.to_json())
+            b.push("x", val_i64(x))
+            b.push("y", val_i64(y))
+        },
+        .PointerCancel => {
+            b.push("type", val_str("pointerCancel"))
+        },
+    }
+    b.finish()
+}
+
+/// Null action source (`type: "none"`).
+@derive(std.Eq)
+pub struct NullActionSource {
+    pub id: str,
+    pub actions: Vec<NullAction>,
+}
+
+pub fn NullActionSource.new(name: str) -> NullActionSource {
+    NullActionSource {
+        id: name.clone(),
+        actions: Vec.new<NullAction>(),
+    }
+}
+
+pub fn NullActionSource.add_action(mut s: NullActionSource, action: NullAction) {
+    s.actions.push(action)
+}
+
+pub fn NullActionSource.pause(mut s: NullActionSource) {
+    s.actions.push(.Pause { duration: 0 })
+}
+
+pub fn NullActionSource.pause_for(mut s: NullActionSource, duration_ms: u64) {
+    s.actions.push(.Pause { duration: duration_ms })
+}
+
+pub fn NullActionSource.to_json(s: NullActionSource) -> std.json.Value {
+    let items = Vec.with_capacity<std.json.Value>(s.actions.len())
+    for a in s.actions {
+        items.push(a.to_json())
+    }
+    let b = std.json.object()
+    b.push("id", val_str(s.id))
+    b.push("type", val_str("none"))
+    b.push("actions", val_list(move items))
+    b.finish()
+}
+
+/// Keyboard action source (`type: "key"`, default duration 0ms).
+@derive(std.Eq)
+pub struct KeyActionSource {
+    pub id: str,
+    pub actions: Vec<KeyAction>,
+    pub duration: u64 = 0,
+}
+
+pub fn KeyActionSource.new(name: str, duration_ms: Option<u64>) -> KeyActionSource {
+    KeyActionSource {
+        id: name.clone(),
+        actions: Vec.new<KeyAction>(),
+        duration: duration_ms ?? 0,
+    }
+}
+
+pub fn KeyActionSource.add_action(mut s: KeyActionSource, move action: KeyAction) {
+    s.actions.push(move action)
+}
+
+pub fn KeyActionSource.pause(mut s: KeyActionSource) {
+    s.actions.push(.Pause { duration: 0 })
+}
+
+pub fn KeyActionSource.pause_for(mut s: KeyActionSource, duration_ms: u64) {
+    s.actions.push(.Pause { duration: duration_ms })
+}
+
+pub fn KeyActionSource.key_down(mut s: KeyActionSource, value: str) fails { WebDriverError } {
+    s.actions.push(.KeyDown { value: parse_single_key_scalar(value)? })
+}
+
+pub fn KeyActionSource.key_up(mut s: KeyActionSource, value: str) fails { WebDriverError } {
+    s.actions.push(.KeyUp { value: parse_single_key_scalar(value)? })
+}
+
+pub fn KeyActionSource.key_down_scalar(mut s: KeyActionSource, cp: u32) fails { WebDriverError } {
+    s.actions.push(.KeyDown { value: validate_key_scalar(cp)? })
+}
+
+pub fn KeyActionSource.key_up_scalar(mut s: KeyActionSource, cp: u32) fails { WebDriverError } {
+    s.actions.push(.KeyUp { value: validate_key_scalar(cp)? })
+}
+
+pub fn KeyActionSource.key_down_key(mut s: KeyActionSource, k: Key) {
+    s.actions.push(.KeyDown { value: key_to_char(k) })
+}
+
+pub fn KeyActionSource.key_up_key(mut s: KeyActionSource, k: Key) {
+    s.actions.push(.KeyUp { value: key_to_char(k) })
+}
+
+pub fn KeyActionSource.send_keys(mut s: KeyActionSource, data: TypingData) {
+    let text = data.to_str()
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let dec = std.text.decode_char(text, i)
+        s.actions.push(.KeyDown { value: dec.c })
+        s.actions.push(.KeyUp { value: dec.c })
+        i = i + dec.len
+    }
+}
+
+pub fn KeyActionSource.to_json(s: KeyActionSource) -> std.json.Value {
+    let items = Vec.with_capacity<std.json.Value>(s.actions.len())
+    for a in s.actions {
+        items.push(a.to_json())
+    }
+    let b = std.json.object()
+    b.push("id", val_str(s.id))
+    b.push("type", val_str("key"))
+    b.push("actions", val_list(move items))
+    b.finish()
+}
+
+/// Pointer action source (`type: "pointer"`, default duration 250ms).
+@derive(std.Eq)
+pub struct PointerActionSource {
+    pub id: str,
+    pub pointer_type: PointerActionType,
+    pub actions: Vec<PointerAction>,
+    pub duration: u64 = 250,
+}
+
+pub fn PointerActionSource.new(
+    name: str,
+    action_type: PointerActionType,
+    duration_ms: Option<u64>,
+) -> PointerActionSource {
+    PointerActionSource {
+        id: name.clone(),
+        pointer_type: action_type,
+        actions: Vec.new<PointerAction>(),
+        duration: duration_ms ?? 250,
+    }
+}
+
+pub fn PointerActionSource.add_action(mut s: PointerActionSource, move action: PointerAction) {
+    s.actions.push(move action)
+}
+
+pub fn PointerActionSource.pause(mut s: PointerActionSource) {
+    s.actions.push(.Pause { duration: 0 })
+}
+
+pub fn PointerActionSource.pause_for(mut s: PointerActionSource, duration_ms: u64) {
+    s.actions.push(.Pause { duration: duration_ms })
+}
+
+pub fn PointerActionSource.move_to(mut s: PointerActionSource, x: i64, y: i64) {
+    s.actions.push(.PointerMove {
+        duration: s.duration,
+        origin: .Viewport,
+        x,
+        y,
+    })
+}
+
+pub fn PointerActionSource.move_by(mut s: PointerActionSource, x: i64, y: i64) {
+    s.actions.push(.PointerMove {
+        duration: s.duration,
+        origin: .Pointer,
+        x,
+        y,
+    })
+}
+
+pub fn PointerActionSource.move_to_element(
+    mut s: PointerActionSource,
+    element_id: ElementId,
+    x: i64,
+    y: i64,
+) {
+    s.actions.push(.PointerMove {
+        duration: s.duration,
+        origin: .WebElement { id: element_id.clone() },
+        x,
+        y,
+    })
+}
+
+pub fn PointerActionSource.move_to_element_center(
+    mut s: PointerActionSource,
+    element_id: ElementId,
+) {
+    s.actions.push(.PointerMove {
+        duration: s.duration,
+        origin: .WebElement { id: element_id.clone() },
+        x: 0,
+        y: 0,
+    })
+}
+
+pub fn PointerActionSource.click(mut s: PointerActionSource) {
+    s.actions.push(.PointerDown { button: .Left, duration: 0 })
+    s.actions.push(.PointerUp { button: .Left, duration: 0 })
+}
+
+pub fn PointerActionSource.context_click(mut s: PointerActionSource) {
+    s.actions.push(.PointerDown { button: .Right, duration: 0 })
+    s.actions.push(.PointerUp { button: .Right, duration: 0 })
+}
+
+pub fn PointerActionSource.click_and_hold(mut s: PointerActionSource) {
+    s.actions.push(.PointerDown { button: .Left, duration: 0 })
+}
+
+pub fn PointerActionSource.click_element_and_hold(
+    mut s: PointerActionSource,
+    element_id: ElementId,
+) {
+    s.move_to_element_center(element_id)
+    s.click_and_hold()
+}
+
+pub fn PointerActionSource.release(mut s: PointerActionSource) {
+    s.actions.push(.PointerUp { button: .Left, duration: 0 })
+}
+
+pub fn PointerActionSource.double_click(mut s: PointerActionSource) {
+    s.click()
+    s.click()
+}
+
+pub fn PointerActionSource.double_click_element(
+    mut s: PointerActionSource,
+    element_id: ElementId,
+) {
+    s.move_to_element_center(element_id)
+    s.double_click()
+}
+
+pub fn PointerActionSource.to_json(s: PointerActionSource) -> std.json.Value {
+    let items = Vec.with_capacity<std.json.Value>(s.actions.len())
+    for a in s.actions {
+        items.push(a.to_json())
+    }
+    let params = std.json.object()
+    params.push("pointerType", val_str(s.pointer_type.as_str()))
+    let b = std.json.object()
+    b.push("id", val_str(s.id))
+    b.push("type", val_str("pointer"))
+    b.push("parameters", params.finish())
+    b.push("actions", val_list(move items))
+    b.finish()
+}
+
+/// Serialized W3C WebDriver Actions array payload.
+@derive(std.Eq)
+pub struct Actions {
+    pub value: std.json.Value,
+}
+
+pub fn Actions.new() -> Actions {
+    Actions { value: val_list(Vec.new<std.json.Value>()) }
+}
+
+pub fn Actions.from_value(move v: std.json.Value) -> Actions {
+    Actions { value: move v }
+}
+
+pub fn Actions.from_sources(move sources: Vec<std.json.Value>) -> Actions {
+    Actions { value: val_list(move sources) }
+}
+
+pub fn Actions.push_source(mut a: Actions, move source: std.json.Value) {
+    let prev = std.mem.replace(mut a.value, .Null)
+    match move prev {
+        .List { items } => {
+            let next = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                next.push(items.get(i).clone())
+            }
+            next.push(move source)
+            a.value = .List { items: next }
+        },
+        _ => {
+            let next = std.buf.new<std.json.Value>()
+            next.push(move source)
+            a.value = .List { items: next }
+        },
+    }
+}
+
+pub fn Actions.push_key_source(mut a: Actions, src: KeyActionSource) {
+    a.push_source(src.to_json())
+}
+
+pub fn Actions.push_pointer_source(mut a: Actions, src: PointerActionSource) {
+    a.push_source(src.to_json())
+}
+
+pub fn Actions.push_null_source(mut a: Actions, src: NullActionSource) {
+    a.push_source(src.to_json())
+}
+
+pub fn Actions.to_json(a: Actions) -> std.json.Value {
+    a.value.clone()
+}

@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+priv const FIREFOX_OPTIONS_KEY: str = "moz:firefoxOptions"
+priv const IE_OPTIONS_KEY: str = "se:ieOptions"
+
+/// Log level used by `geckodriver` (`moz:firefoxOptions.log.level`).
+@derive(Copy, std.Eq)
+pub enum FirefoxLogLevel {
+    Trace,
+    Debug,
+    Config,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+    Default,
+}
+
+pub fn FirefoxLogLevel.as_str(l: FirefoxLogLevel) -> str {
+    match l {
+        .Trace => "trace",
+        .Debug => "debug",
+        .Config => "config",
+        .Info => "info",
+        .Warn => "warn",
+        .Error => "error",
+        .Fatal => "fatal",
+        .Default => "default",
+    }
+}
+
+pub fn FirefoxLogLevel.from_str(s: str) -> FirefoxLogLevel fails { WebDriverError } {
+    match s {
+        "trace" => .Trace,
+        "debug" => .Debug,
+        "config" => .Config,
+        "info" => .Info,
+        "warn" => .Warn,
+        "error" => .Error,
+        "fatal" => .Fatal,
+        "default" => .Default,
+        _ => fail WebDriverError.ParseError { msg: "invalid FirefoxLogLevel: $s" },
+    }
+}
+
+/// Log driver level for Firefox profile preferences (`webdriver.log.driver`).
+@derive(Copy, std.Eq)
+pub enum FirefoxProfileLogDriver {
+    Debug,
+    Info,
+    Warning,
+    Error,
+    Off,
+}
+
+pub fn FirefoxProfileLogDriver.as_str(d: FirefoxProfileLogDriver) -> str {
+    match d {
+        .Debug => "DEBUG",
+        .Info => "INFO",
+        .Warning => "WARNING",
+        .Error => "ERROR",
+        .Off => "OFF",
+    }
+}
+
+/// Firefox preference map (`moz:firefoxOptions.prefs`).
+@derive(std.Eq)
+pub struct FirefoxPreferences {
+    pub raw: std.json.Value,
+}
+
+pub fn FirefoxPreferences.new() -> FirefoxPreferences {
+    FirefoxPreferences { raw: obj_empty() }
+}
+
+pub fn FirefoxPreferences.to_json(p: FirefoxPreferences) -> std.json.Value {
+    p.raw.clone()
+}
+
+pub fn FirefoxPreferences.set(mut p: FirefoxPreferences, key: str, move value: std.json.Value) {
+    obj_set(mut p.raw, key, move value)
+}
+
+pub fn FirefoxPreferences.unset(mut p: FirefoxPreferences, key: str) {
+    let _ = obj_remove(mut p.raw, key)
+}
+
+pub fn FirefoxPreferences.set_accept_untrusted_certs(mut p: FirefoxPreferences, value: bool) {
+    p.set("webdriver_accept_untrusted_certs", val_bool(value))
+}
+
+pub fn FirefoxPreferences.unset_accept_untrusted_certs(mut p: FirefoxPreferences) {
+    p.unset("webdriver_accept_untrusted_certs")
+}
+
+pub fn FirefoxPreferences.set_assume_untrusted_issuer(mut p: FirefoxPreferences, value: bool) {
+    p.set("webdriver_assume_untrusted_issuer", val_bool(value))
+}
+
+pub fn FirefoxPreferences.unset_assume_untrusted_issuer(mut p: FirefoxPreferences) {
+    p.unset("webdriver_assume_untrusted_issuer")
+}
+
+pub fn FirefoxPreferences.set_log_driver(mut p: FirefoxPreferences, value: FirefoxProfileLogDriver) {
+    p.set("webdriver.log.driver", val_str(value.as_str()))
+}
+
+pub fn FirefoxPreferences.unset_log_driver(mut p: FirefoxPreferences) {
+    p.unset("webdriver.log.driver")
+}
+
+pub fn FirefoxPreferences.set_log_file(mut p: FirefoxPreferences, value: str) {
+    p.set("webdriver.log.file", val_str(value))
+}
+
+pub fn FirefoxPreferences.unset_log_file(mut p: FirefoxPreferences) {
+    p.unset("webdriver.log.file")
+}
+
+pub fn FirefoxPreferences.set_load_strategy(mut p: FirefoxPreferences, value: str) {
+    p.set("webdriver.load.strategy", val_str(value))
+}
+
+pub fn FirefoxPreferences.unset_load_strategy(mut p: FirefoxPreferences) {
+    p.unset("webdriver.load.strategy")
+}
+
+pub fn FirefoxPreferences.set_webdriver_port(mut p: FirefoxPreferences, value: u16) {
+    p.set("webdriver_firefox_port", val_u64(value.to_u64()))
+}
+
+pub fn FirefoxPreferences.unset_webdriver_port(mut p: FirefoxPreferences) {
+    p.unset("webdriver_firefox_port")
+}
+
+pub fn FirefoxPreferences.set_user_agent(mut p: FirefoxPreferences, value: str) {
+    p.set("general.useragent.override", val_str(value))
+}
+
+pub fn FirefoxPreferences.unset_user_agent(mut p: FirefoxPreferences) {
+    p.unset("general.useragent.override")
+}
+
+/// Capabilities for Mozilla Firefox (`browserName: "firefox"`, `"moz:firefoxOptions"`).
+@derive(std.Eq)
+pub struct FirefoxCapabilities {
+    pub capabilities: Capabilities,
+}
+
+pub fn FirefoxCapabilities.new() -> FirefoxCapabilities {
+    let c = Capabilities.new()
+    c.set("browserName", val_str("firefox"))
+    FirefoxCapabilities { capabilities: move c }
+}
+
+pub fn FirefoxCapabilities.into_capabilities(move c: FirefoxCapabilities) -> Capabilities { c.capabilities }
+pub fn FirefoxCapabilities.to_json(c: FirefoxCapabilities) -> std.json.Value { c.capabilities.to_json() }
+pub fn FirefoxCapabilities.enable_bidi(mut c: FirefoxCapabilities) { c.capabilities.enable_bidi() }
+
+pub fn FirefoxCapabilities.args(c: FirefoxCapabilities) -> Vec<str> {
+    c.capabilities.browser_str_list(FIREFOX_OPTIONS_KEY, "args")
+}
+
+pub fn FirefoxCapabilities.add_arg(mut c: FirefoxCapabilities, arg: str) {
+    c.capabilities.add_browser_str_list_item(FIREFOX_OPTIONS_KEY, "args", arg)
+}
+
+pub fn FirefoxCapabilities.remove_arg(mut c: FirefoxCapabilities, arg: str) {
+    c.capabilities.remove_browser_str_list_item(FIREFOX_OPTIONS_KEY, "args", arg)
+}
+
+pub fn FirefoxCapabilities.has_arg(c: FirefoxCapabilities, arg: str) -> bool {
+    c.args().contains(arg)
+}
+
+pub fn FirefoxCapabilities.set_headless(mut c: FirefoxCapabilities) {
+    c.add_arg("-headless")
+}
+
+pub fn FirefoxCapabilities.unset_headless(mut c: FirefoxCapabilities) {
+    c.remove_arg("-headless")
+}
+
+pub fn FirefoxCapabilities.is_headless(c: FirefoxCapabilities) -> bool {
+    c.has_arg("-headless")
+}
+
+pub fn FirefoxCapabilities.set_firefox_binary(mut c: FirefoxCapabilities, start_cmd: str) {
+    c.capabilities.set_browser_option(FIREFOX_OPTIONS_KEY, "binary", val_str(start_cmd))
+}
+
+pub fn FirefoxCapabilities.set_preferences(mut c: FirefoxCapabilities, preferences: FirefoxPreferences) {
+    c.capabilities.set_browser_option(FIREFOX_OPTIONS_KEY, "prefs", preferences.to_json())
+}
+
+pub fn FirefoxCapabilities.encoded_profile(c: FirefoxCapabilities) -> Option<str> {
+    if c.capabilities.browser_option(FIREFOX_OPTIONS_KEY, "profile") is .Some(v) {
+        v.as_str()
+    } else {
+        .None
+    }
+}
+
+pub fn FirefoxCapabilities.set_encoded_profile(mut c: FirefoxCapabilities, profile: str) {
+    c.capabilities.set_browser_option(FIREFOX_OPTIONS_KEY, "profile", val_str(profile))
+}
+
+pub fn FirefoxCapabilities.log_level(c: FirefoxCapabilities) -> FirefoxLogLevel fails { WebDriverError } {
+    match c.capabilities.browser_option(FIREFOX_OPTIONS_KEY, "log") {
+        .Some(log_v) => match log_v.get_view("level") {
+            .Some(lv) => match lv.as_str() {
+                .Some(s) => FirefoxLogLevel.from_str(s)?,
+                .None => fail WebDriverError.Json { msg: "expected string for moz:firefoxOptions.log.level" },
+            },
+            .None => .Default,
+        },
+        .None => .Default,
+    }
+}
+
+pub fn FirefoxCapabilities.set_log_level(mut c: FirefoxCapabilities, level: FirefoxLogLevel) {
+    let b = std.json.object()
+    b.push("level", val_str(level.as_str()))
+    c.capabilities.set_browser_option(FIREFOX_OPTIONS_KEY, "log", b.finish())
+}
+
+pub fn FirefoxCapabilities.set_logging_prefs(
+    mut c: FirefoxCapabilities,
+    component: str,
+    log_level: LoggingPrefsLogLevel,
+) {
+    let b = std.json.object()
+    b.push(component, log_level.to_json())
+    c.capabilities.set("loggingPrefs", b.finish())
+}
+
+/// Capabilities for Internet Explorer (`browserName: "internet explorer"`, `"se:ieOptions"`).
+@derive(std.Eq)
+pub struct InternetExplorerCapabilities {
+    pub capabilities: Capabilities,
+}
+
+pub fn InternetExplorerCapabilities.new() -> InternetExplorerCapabilities {
+    let c = Capabilities.new()
+    c.set("browserName", val_str("internet explorer"))
+    InternetExplorerCapabilities { capabilities: move c }
+}
+
+pub fn InternetExplorerCapabilities.into_capabilities(move c: InternetExplorerCapabilities) -> Capabilities { c.capabilities }
+pub fn InternetExplorerCapabilities.to_json(c: InternetExplorerCapabilities) -> std.json.Value { c.capabilities.to_json() }
+
+pub fn InternetExplorerCapabilities.set_browser_option(
+    mut c: InternetExplorerCapabilities,
+    key: str,
+    move value: std.json.Value,
+) {
+    c.capabilities.set_browser_option(IE_OPTIONS_KEY, key, move value)
+}
+
+pub fn InternetExplorerCapabilities.remove_browser_option(mut c: InternetExplorerCapabilities, key: str) {
+    c.capabilities.remove_browser_option(IE_OPTIONS_KEY, key)
+}
+
+pub fn InternetExplorerCapabilities.browser_option(
+    c: InternetExplorerCapabilities,
+    key: str,
+) -> Option<view std.json.Value> {
+    c.capabilities.browser_option(IE_OPTIONS_KEY, key)
+}
+
+/// Capabilities for Safari (`browserName: "safari"`).
+@derive(std.Eq)
+pub struct SafariCapabilities {
+    pub capabilities: Capabilities,
+}
+
+pub fn SafariCapabilities.new() -> SafariCapabilities {
+    let c = Capabilities.new()
+    c.set("browserName", val_str("safari"))
+    SafariCapabilities { capabilities: move c }
+}
+
+pub fn SafariCapabilities.into_capabilities(move c: SafariCapabilities) -> Capabilities { c.capabilities }
+pub fn SafariCapabilities.to_json(c: SafariCapabilities) -> std.json.Value { c.capabilities.to_json() }
+pub fn SafariCapabilities.enable_bidi(mut c: SafariCapabilities) { c.capabilities.enable_bidi() }
+
+/// Factory namespace struct for constructing browser-specific capabilities.
+@derive(Copy, std.Eq)
+pub struct DesiredCapabilities {}
+
+pub fn DesiredCapabilities.chrome() -> ChromeCapabilities { ChromeCapabilities.new() }
+pub fn DesiredCapabilities.chromium() -> ChromiumCapabilities { ChromiumCapabilities.new() }
+pub fn DesiredCapabilities.edge() -> EdgeCapabilities { EdgeCapabilities.new() }
+pub fn DesiredCapabilities.firefox() -> FirefoxCapabilities { FirefoxCapabilities.new() }
+pub fn DesiredCapabilities.internet_explorer() -> InternetExplorerCapabilities { InternetExplorerCapabilities.new() }
+pub fn DesiredCapabilities.opera() -> OperaCapabilities { OperaCapabilities.new() }
+pub fn DesiredCapabilities.safari() -> SafariCapabilities { SafariCapabilities.new() }

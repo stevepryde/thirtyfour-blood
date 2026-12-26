@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// WebDriver session identifier.
+@derive(std.Eq, std.Hash)
+pub struct SessionId {
+    pub id: str,
+}
+
+pub fn SessionId.new(id: str) -> SessionId {
+    SessionId { id: id.clone() }
+}
+
+/// Placeholder empty session id (e.g., for `NewSession` and `Status`).
+pub fn SessionId.null() -> SessionId {
+    SessionId { id: "" }
+}
+
+pub fn SessionId.as_str(s: SessionId) -> view str {
+    s.id
+}
+
+impl std.Show for SessionId {
+    fn show(x: SessionId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// WebDriver element identifier.
+@derive(std.Eq, std.Hash)
+pub struct ElementId {
+    pub id: str,
+}
+
+pub fn ElementId.new(id: str) -> ElementId {
+    ElementId { id: id.clone() }
+}
+
+pub fn ElementId.as_str(e: ElementId) -> view str {
+    e.id
+}
+
+impl std.Show for ElementId {
+    fn show(x: ElementId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// WebDriver shadow root identifier.
+@derive(std.Eq, std.Hash)
+pub struct ShadowRootId {
+    pub id: str,
+}
+
+pub fn ShadowRootId.new(id: str) -> ShadowRootId {
+    ShadowRootId { id: id.clone() }
+}
+
+pub fn ShadowRootId.as_str(r: ShadowRootId) -> view str {
+    r.id
+}
+
+impl std.Show for ShadowRootId {
+    fn show(x: ShadowRootId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// W3C WebDriver element or shadow root wire reference.
+@derive(std.Eq)
+pub enum ElementRef {
+    Element { id: str },
+    ShadowElement { id: str },
+}
+
+pub fn ElementRef.id(r: ElementRef) -> view str {
+    match r {
+        .Element { id } => id,
+        .ShadowElement { id } => id,
+    }
+}
+
+pub fn ElementRef.is_shadow(r: ElementRef) -> bool {
+    r is .ShadowElement { .. }
+}
+
+pub fn ElementRef.to_json(r: ElementRef) -> std.json.Value {
+    let b = std.json.object()
+    match r {
+        .Element { id } => b.push(MAGIC_ELEMENT_ID, val_str(id)),
+        .ShadowElement { id } => b.push(MAGIC_SHADOW_ROOT_ID, val_str(id)),
+    }
+    b.finish()
+}
+
+/// Decode an `ElementRef` from a W3C element object, shadow root object, or legacy `"ELEMENT"` object.
+pub fn ElementRef.from_json(v: std.json.Value) -> ElementRef fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for ElementRef" }
+    }
+    if v.get_view(MAGIC_ELEMENT_ID) is .Some(ev) {
+        if ev.as_str() is .Some(id) {
+            return .Element { id: move id }
+        }
+        fail WebDriverError.Json { msg: "element reference id must be a string" }
+    }
+    if v.get_view(MAGIC_SHADOW_ROOT_ID) is .Some(sv) {
+        if sv.as_str() is .Some(id) {
+            return .ShadowElement { id: move id }
+        }
+        fail WebDriverError.Json { msg: "shadow root reference id must be a string" }
+    }
+    if v.get_view(LEGACY_ELEMENT_ID) is .Some(lv) {
+        if lv.as_str() is .Some(id) {
+            return .Element { id: move id }
+        }
+        fail WebDriverError.Json { msg: "legacy ELEMENT reference id must be a string" }
+    }
+    fail WebDriverError.Json { msg: "missing element or shadow root reference key" }
+}
+
+/// Browser window handle.
+@derive(std.Eq, std.Hash)
+pub struct WindowHandle {
+    pub handle: str,
+}
+
+pub fn WindowHandle.new(handle: str) -> WindowHandle {
+    WindowHandle { handle: handle.clone() }
+}
+
+pub fn WindowHandle.as_str(w: WindowHandle) -> view str {
+    w.handle
+}
+
+impl std.Show for WindowHandle {
+    fn show(x: WindowHandle, mut s: str) {
+        s.push(x.handle)
+    }
+}
+
+/// Browser window type (`tab` or `window`).
+@derive(Copy, std.Eq)
+pub enum WindowType {
+    Tab,
+    Window,
+}
+
+pub fn WindowType.as_str(t: WindowType) -> str {
+    match t {
+        .Tab => "tab",
+        .Window => "window",
+    }
+}
+
+pub fn WindowType.from_str(s: str) -> WindowType fails { WebDriverError } {
+    match s {
+        "tab" => .Tab,
+        "window" => .Window,
+        _ => fail WebDriverError.ParseError { msg: "unknown WindowType: $s" },
+    }
+}
+
+impl std.Show for WindowType {
+    fn show(x: WindowType, mut s: str) {
+        s.push(x.as_str())
+    }
+}
+
+priv fn json_field_i64(v: std.json.Value, key: str) -> i64 fails { WebDriverError } {
+    let field = match v.get_view(key) {
+        .Some(f) => f,
+        .None => fail WebDriverError.Json { msg: "missing integer field '$key'" },
+    }
+    if field.as_i64() is .Some(n) {
+        return n
+    }
+    fail WebDriverError.Json { msg: "expected integer for field '$key'" }
+}
+
+priv fn json_field_f64(v: std.json.Value, key: str) -> f64 fails { WebDriverError } {
+    let field = match v.get_view(key) {
+        .Some(f) => f,
+        .None => fail WebDriverError.Json { msg: "missing numeric field '$key'" },
+    }
+    if field.as_f64() is .Some(f) {
+        return f
+    }
+    fail WebDriverError.Json { msg: "expected number for field '$key'" }
+}
+
+/// Integer window position and dimensions.
+@derive(Copy, std.Eq)
+pub struct Rect {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+}
+
+pub fn Rect.new(x: i64, y: i64, width: i64, height: i64) -> Rect {
+    Rect { x, y, width, height }
+}
+
+pub fn Rect.to_json(r: Rect) -> std.json.Value {
+    let b = std.json.object()
+    b.push("x", val_i64(r.x))
+    b.push("y", val_i64(r.y))
+    b.push("width", val_i64(r.width))
+    b.push("height", val_i64(r.height))
+    b.finish()
+}
+
+pub fn Rect.from_json(v: std.json.Value) -> Rect fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for Rect" }
+    }
+    Rect {
+        x: json_field_i64(v, "x")?,
+        y: json_field_i64(v, "y")?,
+        width: json_field_i64(v, "width")?,
+        height: json_field_i64(v, "height")?,
+    }
+}
+
+/// Optional window rect for W3C Set Window Rect.
+/// Unset fields serialize explicitly as JSON `null` per W3C spec.
+@derive(Copy, std.Eq)
+pub struct OptionRect {
+    pub x: Option<i64> = .None,
+    pub y: Option<i64> = .None,
+    pub width: Option<i64> = .None,
+    pub height: Option<i64> = .None,
+}
+
+pub fn OptionRect.new() -> OptionRect {
+    OptionRect {}
+}
+
+pub fn OptionRect.from_rect(r: Rect) -> OptionRect {
+    OptionRect {
+        x: .Some(r.x),
+        y: .Some(r.y),
+        width: .Some(r.width),
+        height: .Some(r.height),
+    }
+}
+
+pub fn OptionRect.with_x(r: OptionRect, value: i64) -> OptionRect {
+    OptionRect { x: .Some(value), ..r }
+}
+
+pub fn OptionRect.with_y(r: OptionRect, value: i64) -> OptionRect {
+    OptionRect { y: .Some(value), ..r }
+}
+
+pub fn OptionRect.with_width(r: OptionRect, value: i64) -> OptionRect {
+    OptionRect { width: .Some(value), ..r }
+}
+
+pub fn OptionRect.with_height(r: OptionRect, value: i64) -> OptionRect {
+    OptionRect { height: .Some(value), ..r }
+}
+
+pub fn OptionRect.with_pos(r: OptionRect, x: i64, y: i64) -> OptionRect {
+    OptionRect { x: .Some(x), y: .Some(y), ..r }
+}
+
+pub fn OptionRect.with_size(r: OptionRect, width: i64, height: i64) -> OptionRect {
+    OptionRect { width: .Some(width), height: .Some(height), ..r }
+}
+
+priv fn opt_i64_to_json(v: Option<i64>) -> std.json.Value {
+    match v {
+        .Some(n) => val_i64(n),
+        .None => .Null,
+    }
+}
+
+pub fn OptionRect.to_json(r: OptionRect) -> std.json.Value {
+    let b = std.json.object()
+    b.push("x", opt_i64_to_json(r.x))
+    b.push("y", opt_i64_to_json(r.y))
+    b.push("width", opt_i64_to_json(r.width))
+    b.push("height", opt_i64_to_json(r.height))
+    b.finish()
+}
+
+/// Floating-point bounding rectangle of a DOM element.
+@derive(Copy, std.Eq)
+pub struct ElementRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn ElementRect.new(x: f64, y: f64, width: f64, height: f64) -> ElementRect {
+    ElementRect { x, y, width, height }
+}
+
+pub fn ElementRect.center(r: ElementRect) -> (f64, f64) {
+    (r.x + (r.width / 2.0), r.y + (r.height / 2.0))
+}
+
+pub fn ElementRect.icenter(r: ElementRect) -> (i64, i64) {
+    let c = r.center()
+    (c.0.to_i64(), c.1.to_i64())
+}
+
+pub fn ElementRect.to_json(r: ElementRect) -> std.json.Value {
+    let b = std.json.object()
+    b.push("x", val_f64(r.x))
+    b.push("y", val_f64(r.y))
+    b.push("width", val_f64(r.width))
+    b.push("height", val_f64(r.height))
+    b.finish()
+}
+
+pub fn ElementRect.from_json(v: std.json.Value) -> ElementRect fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for ElementRect" }
+    }
+    ElementRect {
+        x: json_field_f64(v, "x")?,
+        y: json_field_f64(v, "y")?,
+        width: json_field_f64(v, "width")?,
+        height: json_field_f64(v, "height")?,
+    }
+}
+
+/// Session timeout configuration in milliseconds.
+/// Defaults: script = 60_000ms, page_load = 60_000ms, implicit = 0ms.
+@derive(Copy, std.Eq)
+pub struct TimeoutConfiguration {
+    pub script: Option<u64> = .Some(60_000),
+    pub page_load: Option<u64> = .Some(60_000),
+    pub implicit: Option<u64> = .Some(0),
+}
+
+pub fn TimeoutConfiguration.default() -> TimeoutConfiguration {
+    TimeoutConfiguration {
+        script: .Some(60_000),
+        page_load: .Some(60_000),
+        implicit: .Some(0),
+    }
+}
+
+pub fn TimeoutConfiguration.new(
+    script: Option<u64>,
+    page_load: Option<u64>,
+    implicit: Option<u64>,
+) -> TimeoutConfiguration {
+    TimeoutConfiguration { script, page_load, implicit }
+}
+
+pub fn TimeoutConfiguration.set_script(mut t: TimeoutConfiguration, ms: Option<u64>) {
+    t.script = ms
+}
+
+pub fn TimeoutConfiguration.set_page_load(mut t: TimeoutConfiguration, ms: Option<u64>) {
+    t.page_load = ms
+}
+
+pub fn TimeoutConfiguration.set_implicit(mut t: TimeoutConfiguration, ms: Option<u64>) {
+    t.implicit = ms
+}
+
+pub fn TimeoutConfiguration.to_json(t: TimeoutConfiguration) -> std.json.Value {
+    let b = std.json.object()
+    if t.script is .Some(ms) {
+        b.push("script", val_u64(ms))
+    }
+    if t.page_load is .Some(ms) {
+        b.push("pageLoad", val_u64(ms))
+    }
+    if t.implicit is .Some(ms) {
+        b.push("implicit", val_u64(ms))
+    }
+    b.finish()
+}
+
+priv fn opt_u64_field(v: std.json.Value, key: str) -> Option<u64> fails { WebDriverError } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_u64() is .Some(n) {
+                .Some(n)
+            } else {
+                fail WebDriverError.Json { msg: "expected unsigned integer or null for '$key'" }
+            }
+        },
+    }
+}
+
+pub fn TimeoutConfiguration.from_json(v: std.json.Value) -> TimeoutConfiguration fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for TimeoutConfiguration" }
+    }
+    TimeoutConfiguration {
+        script: opt_u64_field(v, "script")?,
+        page_load: opt_u64_field(v, "pageLoad")?,
+        implicit: opt_u64_field(v, "implicit")?,
+    }
+}
+
+/// WebDriver `/status` response payload.
+@derive(std.Eq)
+pub struct WebDriverStatus {
+    pub ready: bool,
+    pub message: str,
+}
+
+pub fn WebDriverStatus.to_json(s: WebDriverStatus) -> std.json.Value {
+    let b = std.json.object()
+    b.push("ready", val_bool(s.ready))
+    b.push("message", val_str(s.message))
+    b.finish()
+}
+
+pub fn WebDriverStatus.from_json(v: std.json.Value) -> WebDriverStatus fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for WebDriverStatus" }
+    }
+    let ready = match v.get_view("ready") {
+        .Some(rv) => match rv.as_bool() {
+            .Some(b) => b,
+            .None => fail WebDriverError.Json { msg: "expected bool for 'ready'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'ready' in WebDriverStatus" },
+    }
+    let message = match v.get_view("message") {
+        .Some(mv) => match mv.as_str() {
+            .Some(s) => move s,
+            .None => fail WebDriverError.Json { msg: "expected string for 'message'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'message' in WebDriverStatus" },
+    }
+    WebDriverStatus { ready, message: move message }
+}
+
+/// Entry returned by the legacy `POST /session/{id}/log` endpoint.
+@derive(std.Eq)
+pub struct BrowserLogEntry {
+    pub level: str,
+    pub message: str,
+    pub timestamp: i64,
+    pub source: Option<str> = .None,
+}
+
+pub fn BrowserLogEntry.to_json(e: BrowserLogEntry) -> std.json.Value {
+    let b = std.json.object()
+    b.push("level", val_str(e.level))
+    b.push("message", val_str(e.message))
+    b.push("timestamp", val_i64(e.timestamp))
+    if e.source is .Some(src) {
+        b.push("source", val_str(src))
+    }
+    b.finish()
+}
+
+pub fn BrowserLogEntry.from_json(v: std.json.Value) -> BrowserLogEntry fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for BrowserLogEntry" }
+    }
+    let level = match v.get_view("level") {
+        .Some(lv) => match lv.as_str() {
+            .Some(s) => move s,
+            .None => fail WebDriverError.Json { msg: "expected string for 'level'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'level' in BrowserLogEntry" },
+    }
+    let message = match v.get_view("message") {
+        .Some(mv) => match mv.as_str() {
+            .Some(s) => move s,
+            .None => fail WebDriverError.Json { msg: "expected string for 'message'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'message' in BrowserLogEntry" },
+    }
+    let timestamp = json_field_i64(v, "timestamp")?
+    let source: Option<str> = match v.get_view("source") {
+        .None => .None,
+        .Some(sv) => {
+            if sv.is_null() {
+                .None
+            } else if sv.as_str() is .Some(s) {
+                .Some(move s)
+            } else {
+                fail WebDriverError.Json { msg: "expected string or null for 'source'" }
+            }
+        },
+    }
+    BrowserLogEntry {
+        level: move level,
+        message: move message,
+        timestamp,
+        source: move source,
+    }
+}
+
+/// Selenium logging preference level capability enum (UPPERCASE wire strings).
+@derive(Copy, std.Eq)
+pub enum LoggingPrefsLogLevel {
+    Off,
+    Severe,
+    Warning,
+    Info,
+    Config,
+    Fine,
+    Finer,
+    Finest,
+    All,
+}
+
+pub fn LoggingPrefsLogLevel.as_str(l: LoggingPrefsLogLevel) -> str {
+    match l {
+        .Off => "OFF",
+        .Severe => "SEVERE",
+        .Warning => "WARNING",
+        .Info => "INFO",
+        .Config => "CONFIG",
+        .Fine => "FINE",
+        .Finer => "FINER",
+        .Finest => "FINEST",
+        .All => "ALL",
+    }
+}
+
+pub fn LoggingPrefsLogLevel.from_str(s: str) -> LoggingPrefsLogLevel fails { WebDriverError } {
+    match s {
+        "OFF" => .Off,
+        "SEVERE" => .Severe,
+        "WARNING" => .Warning,
+        "INFO" => .Info,
+        "CONFIG" => .Config,
+        "FINE" => .Fine,
+        "FINER" => .Finer,
+        "FINEST" => .Finest,
+        "ALL" => .All,
+        _ => fail WebDriverError.ParseError { msg: "unknown LoggingPrefsLogLevel: $s" },
+    }
+}
+
+pub fn LoggingPrefsLogLevel.to_json(l: LoggingPrefsLogLevel) -> std.json.Value {
+    val_str(l.as_str())
+}
+
+pub fn LoggingPrefsLogLevel.from_json(v: std.json.Value) -> LoggingPrefsLogLevel fails { WebDriverError } {
+    match v.as_str() {
+        .Some(s) => LoggingPrefsLogLevel.from_str(s)?,
+        .None => fail WebDriverError.Json { msg: "expected string for LoggingPrefsLogLevel" },
+    }
+}
+
+impl std.Show for LoggingPrefsLogLevel {
+    fn show(x: LoggingPrefsLogLevel, mut s: str) {
+        s.push(x.as_str())
+    }
+}

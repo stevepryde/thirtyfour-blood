@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+test "to_w3c_caps converts OSS keys, keeps W3C + vendor keys, strips unknown keys" {
+    let caps = Capabilities.new()
+    caps.set("browserName", val_str("chrome"))
+    caps.set_version("120.0")
+    caps.set_platform("LINUX")
+    caps.set("acceptSslCerts", val_bool(true))
+    caps.set("javascriptEnabled", val_bool(true))
+    caps.set("customNonW3c", val_str("drop-me"))
+    caps.set("goog:chromeOptions", obj_empty())
+    caps.enable_bidi()
+
+    let w3c = to_w3c_caps(caps.to_json())
+    assert obj_get(w3c, "firstMatch") is .Some(fm) && fm.is_array() && fm.len() == 1
+    let am = match obj_get(w3c, "alwaysMatch") {
+        .Some(v) => v.to_owned(),
+        .None => { assert false; obj_empty() },
+    }
+    assert obj_get(am, "browserName") is .Some(v) && v.as_str() == .Some("chrome")
+    assert obj_get(am, "browserVersion") is .Some(v) && v.as_str() == .Some("120.0")
+    assert obj_get(am, "platformName") is .Some(v) && v.as_str() == .Some("LINUX")
+    assert obj_get(am, "acceptInsecureCerts") is .Some(v) && v.as_bool() == .Some(true)
+    assert obj_get(am, "webSocketUrl") is .Some(v) && v.as_bool() == .Some(true)
+    assert obj_contains(am, "goog:chromeOptions")
+    assert !obj_contains(am, "javascriptEnabled")
+    assert !obj_contains(am, "customNonW3c")
+    assert !obj_contains(am, "version")
+    assert !obj_contains(am, "platform")
+
+    // Null OSS value is not converted into W3C key
+    let null_oss = Capabilities.new()
+    null_oss.set("version", .Null)
+    let w3c_null = to_w3c_caps(null_oss.to_json())
+    let am_null = match obj_get(w3c_null, "alwaysMatch") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert !obj_contains(am_null, "browserVersion")
+}
+
+test "Proxy, AlertBehaviour, ScrollBehaviour, PageLoadStrategy, and common Capabilities" {
+    let caps = Capabilities.new()
+    caps.accept_insecure_certs(true)
+    caps.set_page_load_strategy(.Eager)
+    assert caps.page_load_strategy()? == .Eager
+    caps.set_unexpected_alert_behaviour(.Dismiss)
+    caps.set_element_scroll_behaviour(.Bottom)
+    caps.set_proxy(.AutoConfig { url: "http://proxy.local/pac.js" })
+
+    let j = caps.to_json()
+    assert obj_get(j, "unexpectedAlertBehaviour") is .Some(v) && v.as_str() == .Some("dismiss")
+    assert obj_get(j, "elementScrollBehavior") is .Some(v) && v.as_str() == .Some("Bottom")
+    caps.set_element_scroll_behaviour(.Top)
+    assert obj_get(caps.to_json(), "elementScrollBehavior") is .Some(v) && v.as_str() == .Some("Top")
+    assert ScrollBehaviour.Top.as_str() == "Top"
+    assert ScrollBehaviour.Bottom.as_str() == "Bottom"
+    let proxy = match obj_get(j, "proxy") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(proxy, "proxyType") is .Some(v) && v.as_str() == .Some("pac")
+    assert obj_get(proxy, "proxyAutoconfigUrl") is .Some(v) && v.as_str() == .Some("http://proxy.local/pac.js")
+
+    // Manual proxy omits unset fields and encodes noProxy + socksVersion
+    let no_p = Vec.new<str>()
+    no_p.push("localhost")
+    no_p.push("127.0.0.1")
+    let manual = Proxy.Manual {
+        http_proxy: .Some("127.0.0.1:8080"),
+        socks_version: .Some(5u8),
+        no_proxy: .Some(move no_p),
+    }.to_json()
+    assert obj_get(manual, "proxyType") is .Some(v) && v.as_str() == .Some("manual")
+    assert obj_get(manual, "httpProxy") is .Some(v) && v.as_str() == .Some("127.0.0.1:8080")
+    assert obj_get(manual, "socksVersion") is .Some(v) && v.as_u64() == .Some(5)
+    assert !obj_contains(manual, "ftpProxy")
+    assert obj_get(manual, "noProxy") is .Some(arr) && arr.len() == 2
+
+    assert obj_get(Proxy.Direct.to_json(), "proxyType") is .Some(v) && v.as_str() == .Some("direct")
+    assert obj_get(Proxy.AutoDetect.to_json(), "proxyType") is .Some(v) && v.as_str() == .Some("autodetect")
+    assert obj_get(Proxy.System.to_json(), "proxyType") is .Some(v) && v.as_str() == .Some("system")
+}
+
+test "Chrome, Chromium, Edge, Opera capabilities helpers, dedup, flags, and loggingPrefs" {
+    let chrome = DesiredCapabilities.chrome()
+    assert obj_get(chrome.to_json(), "browserName") is .Some(v) && v.as_str() == .Some("chrome")
+    chrome.set_binary("/usr/bin/chrome")
+    assert chrome.binary() == .Some("/usr/bin/chrome")
+    chrome.unset_binary()
+    assert chrome.binary() == .None
+
+    chrome.set_debugger_address("127.0.0.1:9222")
+    assert chrome.debugger_address() == .Some("127.0.0.1:9222")
+    chrome.unset_debugger_address()
+    assert chrome.debugger_address() == .None
+
+    // Arg deduplication and removal
+    chrome.add_arg("--window-size=1280,720")
+    chrome.add_arg("--window-size=1280,720")
+    assert chrome.args().len() == 1
+    assert chrome.has_arg("--window-size=1280,720")
+    chrome.remove_arg("--window-size=1280,720")
+    assert !chrome.has_arg("--window-size=1280,720")
+
+    // All 7 flag triplets
+    chrome.set_headless()
+    chrome.set_disable_web_security()
+    chrome.set_ignore_certificate_errors()
+    chrome.set_no_sandbox()
+    chrome.set_disable_gpu()
+    chrome.set_disable_dev_shm_usage()
+    chrome.set_disable_local_storage()
+    assert chrome.is_headless()
+    assert chrome.is_disable_web_security()
+    assert chrome.is_ignore_certificate_errors()
+    assert chrome.is_no_sandbox()
+    assert chrome.is_disable_gpu()
+    assert chrome.is_disable_dev_shm_usage()
+    assert chrome.is_disable_local_storage()
+    assert chrome.has_arg("--headless")
+    chrome.unset_headless()
+    assert !chrome.is_headless()
+
+    // Exclude switches & extensions deduplication
+    chrome.add_exclude_switch("enable-automation")
+    chrome.add_exclude_switch("enable-automation")
+    assert chrome.exclude_switches().len() == 1
+    chrome.remove_exclude_switch("enable-automation")
+    assert chrome.exclude_switches().len() == 0
+
+    chrome.add_encoded_extension("QUJD")
+    chrome.add_encoded_extension("QUJD")
+    assert chrome.extensions().len() == 1
+    chrome.remove_encoded_extension("QUJD")
+    assert chrome.extensions().len() == 0
+
+    // goog:loggingPrefs merges multiple components
+    chrome.set_browser_log_level(.All)
+    chrome.set_logging_prefs("performance", .Info)
+    let cj = chrome.to_json()
+    let lp = match obj_get(cj, "goog:loggingPrefs") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(lp, "browser") is .Some(v) && v.as_str() == .Some("ALL")
+    assert obj_get(lp, "performance") is .Some(v) && v.as_str() == .Some("INFO")
+
+    // Chromium, Edge, Opera vendor keys and browserName
+    let chromium = DesiredCapabilities.chromium()
+    chromium.set_headless()
+    assert obj_get(chromium.to_json(), "browserName") is .Some(v) && v.as_str() == .Some("chromium")
+    assert obj_contains(chromium.to_json(), "goog:chromeOptions")
+
+    let edge = DesiredCapabilities.edge()
+    edge.set_headless()
+    assert obj_get(edge.to_json(), "browserName") is .Some(v) && v.as_str() == .Some("MicrosoftEdge")
+    assert obj_contains(edge.to_json(), "ms:edgeOptions")
+
+    let opera = DesiredCapabilities.opera()
+    opera.set_headless()
+    assert obj_get(opera.to_json(), "browserName") is .Some(v) && v.as_str() == .Some("opera")
+    assert obj_contains(opera.to_json(), "operaOptions")
+}
+
+test "Firefox, IE, and Safari capabilities (including -headless vs --headless)" {
+    let ff = DesiredCapabilities.firefox()
+    assert obj_get(ff.to_json(), "browserName") is .Some(v) && v.as_str() == .Some("firefox")
+    ff.set_headless()
+    ff.set_headless()
+    assert ff.is_headless()
+    assert ff.has_arg("-headless")
+    assert !ff.has_arg("--headless")
+    assert ff.args().len() == 1
+    ff.unset_headless()
+    assert !ff.is_headless()
+
+    ff.set_firefox_binary("/usr/bin/firefox")
+    ff.set_encoded_profile("UEsDB...")
+    assert ff.encoded_profile() == .Some("UEsDB...")
+    ff.set_log_level(.Trace)
+    assert ff.log_level()? == .Trace
+    ff.set_logging_prefs("browser", .Severe)
+
+    let prefs = FirefoxPreferences.new()
+    prefs.set_accept_untrusted_certs(true)
+    prefs.set_assume_untrusted_issuer(false)
+    prefs.set_log_driver(.Warning)
+    prefs.set_log_file("/tmp/ff.log")
+    prefs.set_load_strategy("eager")
+    prefs.set_webdriver_port(7055u16)
+    prefs.set_user_agent("CustomAgent/1.0")
+    ff.set_preferences(prefs)
+
+    let fj = ff.to_json()
+    let moz = match obj_get(fj, "moz:firefoxOptions") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(moz, "binary") is .Some(v) && v.as_str() == .Some("/usr/bin/firefox")
+    let p_obj = match obj_get(moz, "prefs") {
+        .Some(v) => v.to_owned(),
+        .None => obj_empty(),
+    }
+    assert obj_get(p_obj, "webdriver.log.driver") is .Some(v) && v.as_str() == .Some("WARNING")
+    assert obj_get(p_obj, "webdriver_firefox_port") is .Some(v) && v.as_u64() == .Some(7055)
+    assert obj_get(p_obj, "general.useragent.override") is .Some(v) && v.as_str() == .Some("CustomAgent/1.0")
+
+    let ie = DesiredCapabilities.internet_explorer()
+    ie.set_browser_option("ignoreZoomSetting", val_bool(true))
+    assert obj_get(ie.to_json(), "browserName") is .Some(v) && v.as_str() == .Some("internet explorer")
+    assert ie.browser_option("ignoreZoomSetting") is .Some(v) && v.as_bool() == .Some(true)
+
+    let safari = DesiredCapabilities.safari()
+    safari.enable_bidi()
+    assert obj_get(safari.to_json(), "browserName") is .Some(v) && v.as_str() == .Some("safari")
+    assert obj_get(safari.to_json(), "webSocketUrl") is .Some(v) && v.as_bool() == .Some(true)
+}

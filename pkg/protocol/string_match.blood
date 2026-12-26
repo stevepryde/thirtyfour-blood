@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// Match strategy for `StringMatch`.
+pub enum StringMatchKind {
+    Exact { pattern: str },
+    Contains { pattern: str },
+    Regex { pattern: str },
+    Word { pattern: str },
+    Not { inner: Box<StringMatch> },
+}
+
+/// Composable string matcher supporting exact, substring, whole-word, regex,
+/// case-insensitive, and negated matching.
+pub struct StringMatch {
+    pub kind: StringMatchKind,
+    pub case_insensitive: bool = false,
+    pub negated: bool = false,
+}
+
+impl std.Eq for StringMatchKind {
+    fn eq(a: StringMatchKind, b: StringMatchKind) -> bool {
+        match a {
+            .Exact { pattern: pa } => match b {
+                .Exact { pattern: pb } => pa == pb,
+                _ => false,
+            },
+            .Contains { pattern: pa } => match b {
+                .Contains { pattern: pb } => pa == pb,
+                _ => false,
+            },
+            .Regex { pattern: pa } => match b {
+                .Regex { pattern: pb } => pa == pb,
+                _ => false,
+            },
+            .Word { pattern: pa } => match b {
+                .Word { pattern: pb } => pa == pb,
+                _ => false,
+            },
+            .Not { inner: ia } => match b {
+                .Not { inner: ib } => ia.view() == ib.view(),
+                _ => false,
+            },
+        }
+    }
+}
+
+impl std.Eq for StringMatch {
+    fn eq(a: StringMatch, b: StringMatch) -> bool {
+        a.case_insensitive == b.case_insensitive && a.negated == b.negated && a.kind == b.kind
+    }
+}
+
+pub fn StringMatch.exact(pattern: str) -> StringMatch {
+    StringMatch { kind: .Exact { pattern: pattern.clone() } }
+}
+
+pub fn StringMatch.contains(pattern: str) -> StringMatch {
+    StringMatch { kind: .Contains { pattern: pattern.clone() } }
+}
+
+pub fn StringMatch.regex(pattern: str) -> StringMatch {
+    StringMatch { kind: .Regex { pattern: pattern.clone() } }
+}
+
+pub fn StringMatch.word(pattern: str) -> StringMatch {
+    StringMatch { kind: .Word { pattern: pattern.clone() } }
+}
+
+pub fn StringMatch.not(move inner: StringMatch) -> StringMatch {
+    StringMatch { kind: .Not { inner: Box.new(move inner) } }
+}
+
+/// Return a copy/updated matcher with case-insensitive matching enabled.
+pub fn StringMatch.case_insensitive(move m: StringMatch) -> StringMatch {
+    StringMatch { case_insensitive: true, ..m }
+}
+
+/// Return a copy/updated matcher with explicit case-insensitivity setting.
+pub fn StringMatch.with_case_insensitive(move m: StringMatch, ci: bool) -> StringMatch {
+    StringMatch { case_insensitive: ci, ..m }
+}
+
+/// Toggle negation on this matcher.
+pub fn StringMatch.negate(move m: StringMatch) -> StringMatch {
+    StringMatch { negated: !m.negated, ..m }
+}
+
+priv fn fold_unicode(s: str) -> str {
+    let b = std.text.Builder.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        let folded = std.text.fold_char(dec.c)
+        b.push_char(folded)
+        i = i + dec.len
+    }
+    b.finish()
+}
+
+priv fn is_ws_before(s: str, at: u64) -> bool {
+    if at == 0 {
+        return true
+    }
+    if at > s.len() || !s.is_char_boundary(at) {
+        return false
+    }
+    let prev = std.text.char_start_before(s, at)
+    let dec = std.text.decode_char(s, prev)
+    std.text.is_whitespace(dec.c)
+}
+
+priv fn is_ws_at(s: str, at: u64) -> bool {
+    if at >= s.len() {
+        return true
+    }
+    if !s.is_char_boundary(at) {
+        return false
+    }
+    let dec = std.text.decode_char(s, at)
+    std.text.is_whitespace(dec.c)
+}
+
+priv fn eval_word_match(text: str, word: str, ci: bool) -> bool {
+    if word.is_empty() {
+        return false
+    }
+    let hay = if ci { fold_unicode(text) } else { text.clone() }
+    let needle = if ci { fold_unicode(word) } else { word.clone() }
+    let needle_len = needle.len()
+    let hay_len = hay.len()
+    let pos: u64 = 0
+    while pos <= hay_len {
+        let found = try {
+            std.text.find_from(hay, needle, pos)?
+        } catch {
+            NotFound => return false
+        }
+        let end = found + needle_len
+        if is_ws_before(hay, found) && is_ws_at(hay, end) {
+            return true
+        }
+        if found >= hay_len {
+            return false
+        }
+        let step = if hay.is_char_boundary(found) {
+            std.text.decode_char(hay, found).len
+        } else {
+            1
+        }
+        pos = found + step
+    }
+    false
+}
+
+priv fn eval_regex_match(pattern: str, text: str, ci: bool) -> bool fails { WebDriverError } {
+    let effective = if ci { "(?i)$pattern" } else { pattern.clone() }
+    let opts = regex.CompileOptions {
+        unicode: true,
+        budget: regex.BudgetMode.Runtime,
+    }
+    let matcher = try {
+        regex.Matcher.compile(effective, opts)?
+    } catch {
+        regex.Refused { from, to, why } => {
+            fail WebDriverError.ParseError { msg: "invalid regex at $from..$to: $why" }
+        }
+    }
+    regex.is_match(matcher, text)
+}
+
+priv fn eval_match(m: StringMatch, text: str, inherit_ci: bool) -> bool fails { WebDriverError } {
+    let ci = m.case_insensitive || inherit_ci
+    let matched = match m.kind {
+        .Exact { pattern } => {
+            if ci {
+                std.text.eq_fold(text, pattern)
+            } else {
+                text == pattern
+            }
+        },
+        .Contains { pattern } => {
+            if pattern.is_empty() {
+                true
+            } else if ci {
+                fold_unicode(text).contains(fold_unicode(pattern))
+            } else {
+                text.contains(pattern)
+            }
+        },
+        .Regex { pattern } => eval_regex_match(pattern, text, ci)?,
+        .Word { pattern } => eval_word_match(text, pattern, ci),
+        .Not { inner } => !eval_match(inner.view(), text, ci)?,
+    }
+    if m.negated { !matched } else { matched }
+}
+
+/// Test whether `text` satisfies this `StringMatch`.
+pub fn StringMatch.matches(m: StringMatch, text: str) -> bool fails { WebDriverError } {
+    eval_match(m, text, false)?
+}

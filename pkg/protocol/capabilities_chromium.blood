@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+priv const CHROME_OPTIONS_KEY: str = "goog:chromeOptions"
+priv const EDGE_OPTIONS_KEY: str = "ms:edgeOptions"
+priv const OPERA_OPTIONS_KEY: str = "operaOptions"
+priv const GOOG_LOGGING_PREFS_KEY: str = "goog:loggingPrefs"
+
+priv fn chromium_binary(c: Capabilities, vendor_key: str) -> Option<str> {
+    if c.browser_option(vendor_key, "binary") is .Some(v) { v.as_str() } else { .None }
+}
+
+priv fn chromium_debugger_address(c: Capabilities, vendor_key: str) -> Option<str> {
+    if c.browser_option(vendor_key, "debuggerAddress") is .Some(v) { v.as_str() } else { .None }
+}
+
+priv fn chromium_set_logging_prefs(
+    mut c: Capabilities,
+    component: str,
+    log_level: LoggingPrefsLogLevel,
+) {
+    let prefs = match obj_get_cloned(c.raw, GOOG_LOGGING_PREFS_KEY) {
+        .Some(v) => if v.is_object() { move v } else { obj_empty() },
+        .None => obj_empty(),
+    }
+    obj_set(mut prefs, component, log_level.to_json())
+    c.set(GOOG_LOGGING_PREFS_KEY, move prefs)
+}
+
+/// Capabilities for Google Chrome (`browserName: "chrome"`, `"goog:chromeOptions"`).
+@derive(std.Eq)
+pub struct ChromeCapabilities {
+    pub capabilities: Capabilities,
+}
+
+pub fn ChromeCapabilities.new() -> ChromeCapabilities {
+    let c = Capabilities.new()
+    c.set("browserName", val_str("chrome"))
+    ChromeCapabilities { capabilities: move c }
+}
+
+pub fn ChromeCapabilities.into_capabilities(move c: ChromeCapabilities) -> Capabilities { c.capabilities }
+pub fn ChromeCapabilities.to_json(c: ChromeCapabilities) -> std.json.Value { c.capabilities.to_json() }
+pub fn ChromeCapabilities.binary(c: ChromeCapabilities) -> Option<str> { chromium_binary(c.capabilities, CHROME_OPTIONS_KEY) }
+pub fn ChromeCapabilities.set_binary(mut c: ChromeCapabilities, path: str) { c.capabilities.set_browser_option(CHROME_OPTIONS_KEY, "binary", val_str(path)) }
+pub fn ChromeCapabilities.unset_binary(mut c: ChromeCapabilities) { c.capabilities.remove_browser_option(CHROME_OPTIONS_KEY, "binary") }
+pub fn ChromeCapabilities.debugger_address(c: ChromeCapabilities) -> Option<str> { chromium_debugger_address(c.capabilities, CHROME_OPTIONS_KEY) }
+pub fn ChromeCapabilities.set_debugger_address(mut c: ChromeCapabilities, address: str) { c.capabilities.set_browser_option(CHROME_OPTIONS_KEY, "debuggerAddress", val_str(address)) }
+pub fn ChromeCapabilities.unset_debugger_address(mut c: ChromeCapabilities) { c.capabilities.remove_browser_option(CHROME_OPTIONS_KEY, "debuggerAddress") }
+pub fn ChromeCapabilities.args(c: ChromeCapabilities) -> Vec<str> { c.capabilities.browser_str_list(CHROME_OPTIONS_KEY, "args") }
+pub fn ChromeCapabilities.add_arg(mut c: ChromeCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(CHROME_OPTIONS_KEY, "args", arg) }
+pub fn ChromeCapabilities.remove_arg(mut c: ChromeCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(CHROME_OPTIONS_KEY, "args", arg) }
+pub fn ChromeCapabilities.has_arg(c: ChromeCapabilities, arg: str) -> bool { c.args().contains(arg) }
+pub fn ChromeCapabilities.add_experimental_option(mut c: ChromeCapabilities, name: str, move value: std.json.Value) { c.capabilities.set_browser_option(CHROME_OPTIONS_KEY, name, move value) }
+pub fn ChromeCapabilities.remove_experimental_option(mut c: ChromeCapabilities, name: str) { c.capabilities.remove_browser_option(CHROME_OPTIONS_KEY, name) }
+pub fn ChromeCapabilities.extensions(c: ChromeCapabilities) -> Vec<str> { c.capabilities.browser_str_list(CHROME_OPTIONS_KEY, "extensions") }
+pub fn ChromeCapabilities.add_encoded_extension(mut c: ChromeCapabilities, ext_b64: str) { c.capabilities.add_browser_str_list_item(CHROME_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn ChromeCapabilities.remove_encoded_extension(mut c: ChromeCapabilities, ext_b64: str) { c.capabilities.remove_browser_str_list_item(CHROME_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn ChromeCapabilities.exclude_switches(c: ChromeCapabilities) -> Vec<str> { c.capabilities.browser_str_list(CHROME_OPTIONS_KEY, "excludeSwitches") }
+pub fn ChromeCapabilities.add_exclude_switch(mut c: ChromeCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(CHROME_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn ChromeCapabilities.remove_exclude_switch(mut c: ChromeCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(CHROME_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn ChromeCapabilities.set_logging_prefs(mut c: ChromeCapabilities, component: str, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, component, level) }
+pub fn ChromeCapabilities.set_browser_log_level(mut c: ChromeCapabilities, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, "browser", level) }
+pub fn ChromeCapabilities.enable_bidi(mut c: ChromeCapabilities) { c.capabilities.enable_bidi() }
+pub fn ChromeCapabilities.set_headless(mut c: ChromeCapabilities) { c.add_arg("--headless") }
+pub fn ChromeCapabilities.unset_headless(mut c: ChromeCapabilities) { c.remove_arg("--headless") }
+pub fn ChromeCapabilities.is_headless(c: ChromeCapabilities) -> bool { c.has_arg("--headless") }
+pub fn ChromeCapabilities.set_disable_web_security(mut c: ChromeCapabilities) { c.add_arg("--disable-web-security") }
+pub fn ChromeCapabilities.unset_disable_web_security(mut c: ChromeCapabilities) { c.remove_arg("--disable-web-security") }
+pub fn ChromeCapabilities.is_disable_web_security(c: ChromeCapabilities) -> bool { c.has_arg("--disable-web-security") }
+pub fn ChromeCapabilities.set_ignore_certificate_errors(mut c: ChromeCapabilities) { c.add_arg("--ignore-certificate-errors") }
+pub fn ChromeCapabilities.unset_ignore_certificate_errors(mut c: ChromeCapabilities) { c.remove_arg("--ignore-certificate-errors") }
+pub fn ChromeCapabilities.is_ignore_certificate_errors(c: ChromeCapabilities) -> bool { c.has_arg("--ignore-certificate-errors") }
+pub fn ChromeCapabilities.set_no_sandbox(mut c: ChromeCapabilities) { c.add_arg("--no-sandbox") }
+pub fn ChromeCapabilities.unset_no_sandbox(mut c: ChromeCapabilities) { c.remove_arg("--no-sandbox") }
+pub fn ChromeCapabilities.is_no_sandbox(c: ChromeCapabilities) -> bool { c.has_arg("--no-sandbox") }
+pub fn ChromeCapabilities.set_disable_gpu(mut c: ChromeCapabilities) { c.add_arg("--disable-gpu") }
+pub fn ChromeCapabilities.unset_disable_gpu(mut c: ChromeCapabilities) { c.remove_arg("--disable-gpu") }
+pub fn ChromeCapabilities.is_disable_gpu(c: ChromeCapabilities) -> bool { c.has_arg("--disable-gpu") }
+pub fn ChromeCapabilities.set_disable_dev_shm_usage(mut c: ChromeCapabilities) { c.add_arg("--disable-dev-shm-usage") }
+pub fn ChromeCapabilities.unset_disable_dev_shm_usage(mut c: ChromeCapabilities) { c.remove_arg("--disable-dev-shm-usage") }
+pub fn ChromeCapabilities.is_disable_dev_shm_usage(c: ChromeCapabilities) -> bool { c.has_arg("--disable-dev-shm-usage") }
+pub fn ChromeCapabilities.set_disable_local_storage(mut c: ChromeCapabilities) { c.add_arg("--disable-local-storage") }
+pub fn ChromeCapabilities.unset_disable_local_storage(mut c: ChromeCapabilities) { c.remove_arg("--disable-local-storage") }
+pub fn ChromeCapabilities.is_disable_local_storage(c: ChromeCapabilities) -> bool { c.has_arg("--disable-local-storage") }
+
+/// Capabilities for Chromium (`browserName: "chromium"`, `"goog:chromeOptions"`).
+@derive(std.Eq)
+pub struct ChromiumCapabilities {
+    pub capabilities: Capabilities,
+}
+
+pub fn ChromiumCapabilities.new() -> ChromiumCapabilities {
+    let c = Capabilities.new()
+    c.set("browserName", val_str("chromium"))
+    ChromiumCapabilities { capabilities: move c }
+}
+
+pub fn ChromiumCapabilities.into_capabilities(move c: ChromiumCapabilities) -> Capabilities { c.capabilities }
+pub fn ChromiumCapabilities.to_json(c: ChromiumCapabilities) -> std.json.Value { c.capabilities.to_json() }
+pub fn ChromiumCapabilities.binary(c: ChromiumCapabilities) -> Option<str> { chromium_binary(c.capabilities, CHROME_OPTIONS_KEY) }
+pub fn ChromiumCapabilities.set_binary(mut c: ChromiumCapabilities, path: str) { c.capabilities.set_browser_option(CHROME_OPTIONS_KEY, "binary", val_str(path)) }
+pub fn ChromiumCapabilities.unset_binary(mut c: ChromiumCapabilities) { c.capabilities.remove_browser_option(CHROME_OPTIONS_KEY, "binary") }
+pub fn ChromiumCapabilities.debugger_address(c: ChromiumCapabilities) -> Option<str> { chromium_debugger_address(c.capabilities, CHROME_OPTIONS_KEY) }
+pub fn ChromiumCapabilities.set_debugger_address(mut c: ChromiumCapabilities, address: str) { c.capabilities.set_browser_option(CHROME_OPTIONS_KEY, "debuggerAddress", val_str(address)) }
+pub fn ChromiumCapabilities.unset_debugger_address(mut c: ChromiumCapabilities) { c.capabilities.remove_browser_option(CHROME_OPTIONS_KEY, "debuggerAddress") }
+pub fn ChromiumCapabilities.args(c: ChromiumCapabilities) -> Vec<str> { c.capabilities.browser_str_list(CHROME_OPTIONS_KEY, "args") }
+pub fn ChromiumCapabilities.add_arg(mut c: ChromiumCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(CHROME_OPTIONS_KEY, "args", arg) }
+pub fn ChromiumCapabilities.remove_arg(mut c: ChromiumCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(CHROME_OPTIONS_KEY, "args", arg) }
+pub fn ChromiumCapabilities.has_arg(c: ChromiumCapabilities, arg: str) -> bool { c.args().contains(arg) }
+pub fn ChromiumCapabilities.add_experimental_option(mut c: ChromiumCapabilities, name: str, move value: std.json.Value) { c.capabilities.set_browser_option(CHROME_OPTIONS_KEY, name, move value) }
+pub fn ChromiumCapabilities.remove_experimental_option(mut c: ChromiumCapabilities, name: str) { c.capabilities.remove_browser_option(CHROME_OPTIONS_KEY, name) }
+pub fn ChromiumCapabilities.extensions(c: ChromiumCapabilities) -> Vec<str> { c.capabilities.browser_str_list(CHROME_OPTIONS_KEY, "extensions") }
+pub fn ChromiumCapabilities.add_encoded_extension(mut c: ChromiumCapabilities, ext_b64: str) { c.capabilities.add_browser_str_list_item(CHROME_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn ChromiumCapabilities.remove_encoded_extension(mut c: ChromiumCapabilities, ext_b64: str) { c.capabilities.remove_browser_str_list_item(CHROME_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn ChromiumCapabilities.exclude_switches(c: ChromiumCapabilities) -> Vec<str> { c.capabilities.browser_str_list(CHROME_OPTIONS_KEY, "excludeSwitches") }
+pub fn ChromiumCapabilities.add_exclude_switch(mut c: ChromiumCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(CHROME_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn ChromiumCapabilities.remove_exclude_switch(mut c: ChromiumCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(CHROME_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn ChromiumCapabilities.set_logging_prefs(mut c: ChromiumCapabilities, component: str, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, component, level) }
+pub fn ChromiumCapabilities.set_browser_log_level(mut c: ChromiumCapabilities, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, "browser", level) }
+pub fn ChromiumCapabilities.enable_bidi(mut c: ChromiumCapabilities) { c.capabilities.enable_bidi() }
+pub fn ChromiumCapabilities.set_headless(mut c: ChromiumCapabilities) { c.add_arg("--headless") }
+pub fn ChromiumCapabilities.unset_headless(mut c: ChromiumCapabilities) { c.remove_arg("--headless") }
+pub fn ChromiumCapabilities.is_headless(c: ChromiumCapabilities) -> bool { c.has_arg("--headless") }
+pub fn ChromiumCapabilities.set_disable_web_security(mut c: ChromiumCapabilities) { c.add_arg("--disable-web-security") }
+pub fn ChromiumCapabilities.unset_disable_web_security(mut c: ChromiumCapabilities) { c.remove_arg("--disable-web-security") }
+pub fn ChromiumCapabilities.is_disable_web_security(c: ChromiumCapabilities) -> bool { c.has_arg("--disable-web-security") }
+pub fn ChromiumCapabilities.set_ignore_certificate_errors(mut c: ChromiumCapabilities) { c.add_arg("--ignore-certificate-errors") }
+pub fn ChromiumCapabilities.unset_ignore_certificate_errors(mut c: ChromiumCapabilities) { c.remove_arg("--ignore-certificate-errors") }
+pub fn ChromiumCapabilities.is_ignore_certificate_errors(c: ChromiumCapabilities) -> bool { c.has_arg("--ignore-certificate-errors") }
+pub fn ChromiumCapabilities.set_no_sandbox(mut c: ChromiumCapabilities) { c.add_arg("--no-sandbox") }
+pub fn ChromiumCapabilities.unset_no_sandbox(mut c: ChromiumCapabilities) { c.remove_arg("--no-sandbox") }
+pub fn ChromiumCapabilities.is_no_sandbox(c: ChromiumCapabilities) -> bool { c.has_arg("--no-sandbox") }
+pub fn ChromiumCapabilities.set_disable_gpu(mut c: ChromiumCapabilities) { c.add_arg("--disable-gpu") }
+pub fn ChromiumCapabilities.unset_disable_gpu(mut c: ChromiumCapabilities) { c.remove_arg("--disable-gpu") }
+pub fn ChromiumCapabilities.is_disable_gpu(c: ChromiumCapabilities) -> bool { c.has_arg("--disable-gpu") }
+pub fn ChromiumCapabilities.set_disable_dev_shm_usage(mut c: ChromiumCapabilities) { c.add_arg("--disable-dev-shm-usage") }
+pub fn ChromiumCapabilities.unset_disable_dev_shm_usage(mut c: ChromiumCapabilities) { c.remove_arg("--disable-dev-shm-usage") }
+pub fn ChromiumCapabilities.is_disable_dev_shm_usage(c: ChromiumCapabilities) -> bool { c.has_arg("--disable-dev-shm-usage") }
+pub fn ChromiumCapabilities.set_disable_local_storage(mut c: ChromiumCapabilities) { c.add_arg("--disable-local-storage") }
+pub fn ChromiumCapabilities.unset_disable_local_storage(mut c: ChromiumCapabilities) { c.remove_arg("--disable-local-storage") }
+pub fn ChromiumCapabilities.is_disable_local_storage(c: ChromiumCapabilities) -> bool { c.has_arg("--disable-local-storage") }
+
+/// Capabilities for Microsoft Edge (`browserName: "MicrosoftEdge"`, `"ms:edgeOptions"`).
+@derive(std.Eq)
+pub struct EdgeCapabilities {
+    pub capabilities: Capabilities,
+}
+
+pub fn EdgeCapabilities.new() -> EdgeCapabilities {
+    let c = Capabilities.new()
+    c.set("browserName", val_str("MicrosoftEdge"))
+    EdgeCapabilities { capabilities: move c }
+}
+
+pub fn EdgeCapabilities.into_capabilities(move c: EdgeCapabilities) -> Capabilities { c.capabilities }
+pub fn EdgeCapabilities.to_json(c: EdgeCapabilities) -> std.json.Value { c.capabilities.to_json() }
+pub fn EdgeCapabilities.binary(c: EdgeCapabilities) -> Option<str> { chromium_binary(c.capabilities, EDGE_OPTIONS_KEY) }
+pub fn EdgeCapabilities.set_binary(mut c: EdgeCapabilities, path: str) { c.capabilities.set_browser_option(EDGE_OPTIONS_KEY, "binary", val_str(path)) }
+pub fn EdgeCapabilities.unset_binary(mut c: EdgeCapabilities) { c.capabilities.remove_browser_option(EDGE_OPTIONS_KEY, "binary") }
+pub fn EdgeCapabilities.debugger_address(c: EdgeCapabilities) -> Option<str> { chromium_debugger_address(c.capabilities, EDGE_OPTIONS_KEY) }
+pub fn EdgeCapabilities.set_debugger_address(mut c: EdgeCapabilities, address: str) { c.capabilities.set_browser_option(EDGE_OPTIONS_KEY, "debuggerAddress", val_str(address)) }
+pub fn EdgeCapabilities.unset_debugger_address(mut c: EdgeCapabilities) { c.capabilities.remove_browser_option(EDGE_OPTIONS_KEY, "debuggerAddress") }
+pub fn EdgeCapabilities.args(c: EdgeCapabilities) -> Vec<str> { c.capabilities.browser_str_list(EDGE_OPTIONS_KEY, "args") }
+pub fn EdgeCapabilities.add_arg(mut c: EdgeCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(EDGE_OPTIONS_KEY, "args", arg) }
+pub fn EdgeCapabilities.remove_arg(mut c: EdgeCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(EDGE_OPTIONS_KEY, "args", arg) }
+pub fn EdgeCapabilities.has_arg(c: EdgeCapabilities, arg: str) -> bool { c.args().contains(arg) }
+pub fn EdgeCapabilities.add_experimental_option(mut c: EdgeCapabilities, name: str, move value: std.json.Value) { c.capabilities.set_browser_option(EDGE_OPTIONS_KEY, name, move value) }
+pub fn EdgeCapabilities.remove_experimental_option(mut c: EdgeCapabilities, name: str) { c.capabilities.remove_browser_option(EDGE_OPTIONS_KEY, name) }
+pub fn EdgeCapabilities.extensions(c: EdgeCapabilities) -> Vec<str> { c.capabilities.browser_str_list(EDGE_OPTIONS_KEY, "extensions") }
+pub fn EdgeCapabilities.add_encoded_extension(mut c: EdgeCapabilities, ext_b64: str) { c.capabilities.add_browser_str_list_item(EDGE_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn EdgeCapabilities.remove_encoded_extension(mut c: EdgeCapabilities, ext_b64: str) { c.capabilities.remove_browser_str_list_item(EDGE_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn EdgeCapabilities.exclude_switches(c: EdgeCapabilities) -> Vec<str> { c.capabilities.browser_str_list(EDGE_OPTIONS_KEY, "excludeSwitches") }
+pub fn EdgeCapabilities.add_exclude_switch(mut c: EdgeCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(EDGE_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn EdgeCapabilities.remove_exclude_switch(mut c: EdgeCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(EDGE_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn EdgeCapabilities.set_logging_prefs(mut c: EdgeCapabilities, component: str, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, component, level) }
+pub fn EdgeCapabilities.set_browser_log_level(mut c: EdgeCapabilities, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, "browser", level) }
+pub fn EdgeCapabilities.enable_bidi(mut c: EdgeCapabilities) { c.capabilities.enable_bidi() }
+pub fn EdgeCapabilities.set_headless(mut c: EdgeCapabilities) { c.add_arg("--headless") }
+pub fn EdgeCapabilities.unset_headless(mut c: EdgeCapabilities) { c.remove_arg("--headless") }
+pub fn EdgeCapabilities.is_headless(c: EdgeCapabilities) -> bool { c.has_arg("--headless") }
+pub fn EdgeCapabilities.set_disable_web_security(mut c: EdgeCapabilities) { c.add_arg("--disable-web-security") }
+pub fn EdgeCapabilities.unset_disable_web_security(mut c: EdgeCapabilities) { c.remove_arg("--disable-web-security") }
+pub fn EdgeCapabilities.is_disable_web_security(c: EdgeCapabilities) -> bool { c.has_arg("--disable-web-security") }
+pub fn EdgeCapabilities.set_ignore_certificate_errors(mut c: EdgeCapabilities) { c.add_arg("--ignore-certificate-errors") }
+pub fn EdgeCapabilities.unset_ignore_certificate_errors(mut c: EdgeCapabilities) { c.remove_arg("--ignore-certificate-errors") }
+pub fn EdgeCapabilities.is_ignore_certificate_errors(c: EdgeCapabilities) -> bool { c.has_arg("--ignore-certificate-errors") }
+pub fn EdgeCapabilities.set_no_sandbox(mut c: EdgeCapabilities) { c.add_arg("--no-sandbox") }
+pub fn EdgeCapabilities.unset_no_sandbox(mut c: EdgeCapabilities) { c.remove_arg("--no-sandbox") }
+pub fn EdgeCapabilities.is_no_sandbox(c: EdgeCapabilities) -> bool { c.has_arg("--no-sandbox") }
+pub fn EdgeCapabilities.set_disable_gpu(mut c: EdgeCapabilities) { c.add_arg("--disable-gpu") }
+pub fn EdgeCapabilities.unset_disable_gpu(mut c: EdgeCapabilities) { c.remove_arg("--disable-gpu") }
+pub fn EdgeCapabilities.is_disable_gpu(c: EdgeCapabilities) -> bool { c.has_arg("--disable-gpu") }
+pub fn EdgeCapabilities.set_disable_dev_shm_usage(mut c: EdgeCapabilities) { c.add_arg("--disable-dev-shm-usage") }
+pub fn EdgeCapabilities.unset_disable_dev_shm_usage(mut c: EdgeCapabilities) { c.remove_arg("--disable-dev-shm-usage") }
+pub fn EdgeCapabilities.is_disable_dev_shm_usage(c: EdgeCapabilities) -> bool { c.has_arg("--disable-dev-shm-usage") }
+pub fn EdgeCapabilities.set_disable_local_storage(mut c: EdgeCapabilities) { c.add_arg("--disable-local-storage") }
+pub fn EdgeCapabilities.unset_disable_local_storage(mut c: EdgeCapabilities) { c.remove_arg("--disable-local-storage") }
+pub fn EdgeCapabilities.is_disable_local_storage(c: EdgeCapabilities) -> bool { c.has_arg("--disable-local-storage") }
+
+/// Capabilities for Opera (`browserName: "opera"`, `"operaOptions"`).
+@derive(std.Eq)
+pub struct OperaCapabilities {
+    pub capabilities: Capabilities,
+}
+
+pub fn OperaCapabilities.new() -> OperaCapabilities {
+    let c = Capabilities.new()
+    c.set("browserName", val_str("opera"))
+    OperaCapabilities { capabilities: move c }
+}
+
+pub fn OperaCapabilities.into_capabilities(move c: OperaCapabilities) -> Capabilities { c.capabilities }
+pub fn OperaCapabilities.to_json(c: OperaCapabilities) -> std.json.Value { c.capabilities.to_json() }
+pub fn OperaCapabilities.binary(c: OperaCapabilities) -> Option<str> { chromium_binary(c.capabilities, OPERA_OPTIONS_KEY) }
+pub fn OperaCapabilities.set_binary(mut c: OperaCapabilities, path: str) { c.capabilities.set_browser_option(OPERA_OPTIONS_KEY, "binary", val_str(path)) }
+pub fn OperaCapabilities.unset_binary(mut c: OperaCapabilities) { c.capabilities.remove_browser_option(OPERA_OPTIONS_KEY, "binary") }
+pub fn OperaCapabilities.debugger_address(c: OperaCapabilities) -> Option<str> { chromium_debugger_address(c.capabilities, OPERA_OPTIONS_KEY) }
+pub fn OperaCapabilities.set_debugger_address(mut c: OperaCapabilities, address: str) { c.capabilities.set_browser_option(OPERA_OPTIONS_KEY, "debuggerAddress", val_str(address)) }
+pub fn OperaCapabilities.unset_debugger_address(mut c: OperaCapabilities) { c.capabilities.remove_browser_option(OPERA_OPTIONS_KEY, "debuggerAddress") }
+pub fn OperaCapabilities.args(c: OperaCapabilities) -> Vec<str> { c.capabilities.browser_str_list(OPERA_OPTIONS_KEY, "args") }
+pub fn OperaCapabilities.add_arg(mut c: OperaCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(OPERA_OPTIONS_KEY, "args", arg) }
+pub fn OperaCapabilities.remove_arg(mut c: OperaCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(OPERA_OPTIONS_KEY, "args", arg) }
+pub fn OperaCapabilities.has_arg(c: OperaCapabilities, arg: str) -> bool { c.args().contains(arg) }
+pub fn OperaCapabilities.add_experimental_option(mut c: OperaCapabilities, name: str, move value: std.json.Value) { c.capabilities.set_browser_option(OPERA_OPTIONS_KEY, name, move value) }
+pub fn OperaCapabilities.remove_experimental_option(mut c: OperaCapabilities, name: str) { c.capabilities.remove_browser_option(OPERA_OPTIONS_KEY, name) }
+pub fn OperaCapabilities.extensions(c: OperaCapabilities) -> Vec<str> { c.capabilities.browser_str_list(OPERA_OPTIONS_KEY, "extensions") }
+pub fn OperaCapabilities.add_encoded_extension(mut c: OperaCapabilities, ext_b64: str) { c.capabilities.add_browser_str_list_item(OPERA_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn OperaCapabilities.remove_encoded_extension(mut c: OperaCapabilities, ext_b64: str) { c.capabilities.remove_browser_str_list_item(OPERA_OPTIONS_KEY, "extensions", ext_b64) }
+pub fn OperaCapabilities.exclude_switches(c: OperaCapabilities) -> Vec<str> { c.capabilities.browser_str_list(OPERA_OPTIONS_KEY, "excludeSwitches") }
+pub fn OperaCapabilities.add_exclude_switch(mut c: OperaCapabilities, arg: str) { c.capabilities.add_browser_str_list_item(OPERA_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn OperaCapabilities.remove_exclude_switch(mut c: OperaCapabilities, arg: str) { c.capabilities.remove_browser_str_list_item(OPERA_OPTIONS_KEY, "excludeSwitches", arg) }
+pub fn OperaCapabilities.set_logging_prefs(mut c: OperaCapabilities, component: str, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, component, level) }
+pub fn OperaCapabilities.set_browser_log_level(mut c: OperaCapabilities, level: LoggingPrefsLogLevel) { chromium_set_logging_prefs(mut c.capabilities, "browser", level) }
+pub fn OperaCapabilities.enable_bidi(mut c: OperaCapabilities) { c.capabilities.enable_bidi() }
+pub fn OperaCapabilities.set_headless(mut c: OperaCapabilities) { c.add_arg("--headless") }
+pub fn OperaCapabilities.unset_headless(mut c: OperaCapabilities) { c.remove_arg("--headless") }
+pub fn OperaCapabilities.is_headless(c: OperaCapabilities) -> bool { c.has_arg("--headless") }
+pub fn OperaCapabilities.set_disable_web_security(mut c: OperaCapabilities) { c.add_arg("--disable-web-security") }
+pub fn OperaCapabilities.unset_disable_web_security(mut c: OperaCapabilities) { c.remove_arg("--disable-web-security") }
+pub fn OperaCapabilities.is_disable_web_security(c: OperaCapabilities) -> bool { c.has_arg("--disable-web-security") }
+pub fn OperaCapabilities.set_ignore_certificate_errors(mut c: OperaCapabilities) { c.add_arg("--ignore-certificate-errors") }
+pub fn OperaCapabilities.unset_ignore_certificate_errors(mut c: OperaCapabilities) { c.remove_arg("--ignore-certificate-errors") }
+pub fn OperaCapabilities.is_ignore_certificate_errors(c: OperaCapabilities) -> bool { c.has_arg("--ignore-certificate-errors") }
+pub fn OperaCapabilities.set_no_sandbox(mut c: OperaCapabilities) { c.add_arg("--no-sandbox") }
+pub fn OperaCapabilities.unset_no_sandbox(mut c: OperaCapabilities) { c.remove_arg("--no-sandbox") }
+pub fn OperaCapabilities.is_no_sandbox(c: OperaCapabilities) -> bool { c.has_arg("--no-sandbox") }
+pub fn OperaCapabilities.set_disable_gpu(mut c: OperaCapabilities) { c.add_arg("--disable-gpu") }
+pub fn OperaCapabilities.unset_disable_gpu(mut c: OperaCapabilities) { c.remove_arg("--disable-gpu") }
+pub fn OperaCapabilities.is_disable_gpu(c: OperaCapabilities) -> bool { c.has_arg("--disable-gpu") }
+pub fn OperaCapabilities.set_disable_dev_shm_usage(mut c: OperaCapabilities) { c.add_arg("--disable-dev-shm-usage") }
+pub fn OperaCapabilities.unset_disable_dev_shm_usage(mut c: OperaCapabilities) { c.remove_arg("--disable-dev-shm-usage") }
+pub fn OperaCapabilities.is_disable_dev_shm_usage(c: OperaCapabilities) -> bool { c.has_arg("--disable-dev-shm-usage") }
+pub fn OperaCapabilities.set_disable_local_storage(mut c: OperaCapabilities) { c.add_arg("--disable-local-storage") }
+pub fn OperaCapabilities.unset_disable_local_storage(mut c: OperaCapabilities) { c.remove_arg("--disable-local-storage") }
+pub fn OperaCapabilities.is_disable_local_storage(c: OperaCapabilities) -> bool { c.has_arg("--disable-local-storage") }

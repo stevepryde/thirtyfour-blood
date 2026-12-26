@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// Create an empty JSON object `{}`.
+pub fn obj_empty() -> std.json.Value {
+    .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+/// Borrow the value associated with `key` in a JSON object, if present.
+pub fn obj_get(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    v.get_view(key)
+}
+
+/// Clone the value associated with `key` in a JSON object, if present.
+pub fn obj_get_cloned(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v.get_view(key) is .Some(found) {
+        .Some(found.to_owned())
+    } else {
+        .None
+    }
+}
+
+/// Set `key` to `val` on a JSON object, replacing any existing entries for `key`
+/// without leaving duplicate keys. If `v` is not an object, replaces `v` with `{key: val}`.
+pub fn obj_set(mut v: std.json.Value, key: str, move val: std.json.Value) {
+    let prev = std.mem.replace(mut v, .Null)
+    match move prev {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            let new_keys = std.buf.new<str>()
+            let new_values = std.buf.new<std.json.Value>()
+            let placed = false
+            for i in 0..n {
+                let k = keys.get(i).clone()
+                if k == key {
+                    if !placed {
+                        new_keys.push(key.clone())
+                        new_values.push(val.clone())
+                        placed = true
+                    }
+                } else {
+                    new_keys.push(move k)
+                    new_values.push(values.get(i).clone())
+                }
+            }
+            if !placed {
+                new_keys.push(key.clone())
+                new_values.push(move val)
+            }
+            v = .Object { keys: new_keys, values: new_values }
+        },
+        _ => {
+            let new_keys = std.buf.new<str>()
+            let new_values = std.buf.new<std.json.Value>()
+            new_keys.push(key.clone())
+            new_values.push(move val)
+            v = .Object { keys: new_keys, values: new_values }
+        },
+    }
+}
+
+/// Remove `key` from a JSON object, returning the last removed value if any.
+pub fn obj_remove(mut v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let prev = std.mem.replace(mut v, .Null)
+    match move prev {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            let new_keys = std.buf.new<str>()
+            let new_values = std.buf.new<std.json.Value>()
+            let removed: Option<std.json.Value> = .None
+            for i in 0..n {
+                let k = keys.get(i).clone()
+                let entry = values.get(i).clone()
+                if k == key {
+                    removed = .Some(move entry)
+                } else {
+                    new_keys.push(move k)
+                    new_values.push(move entry)
+                }
+            }
+            v = .Object { keys: new_keys, values: new_values }
+            removed
+        },
+        other => {
+            v = move other
+            .None
+        },
+    }
+}
+
+/// Returns true if `v` is a JSON object containing `key`.
+pub fn obj_contains(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(_)
+}
+
+/// Returns all keys of a JSON object in insertion order, or an empty Vec if not an object.
+pub fn obj_keys(v: std.json.Value) -> Vec<str> {
+    let out = Vec.new<str>()
+    match v {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                out.push(keys.get(i).clone())
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+/// Construct a JSON string value.
+pub fn val_str(s: str) -> std.json.Value {
+    .Str { value: s.clone() }
+}
+
+/// Construct a JSON boolean value.
+pub fn val_bool(b: bool) -> std.json.Value {
+    .Bool { value: b }
+}
+
+/// Construct a JSON integer value from `i64`.
+pub fn val_i64(n: i64) -> std.json.Value {
+    std.json.Value.from_i64(n)
+}
+
+/// Construct a JSON unsigned integer value from `u64`.
+pub fn val_u64(n: u64) -> std.json.Value {
+    std.json.Value.from_u64(n)
+}
+
+/// Construct a JSON number value from `f64` (or `null` for non-finite values).
+pub fn val_f64(n: f64) -> std.json.Value {
+    std.json.Value.from_f64(n)
+}
+
+/// Construct a JSON `null` value.
+pub fn val_null() -> std.json.Value {
+    .Null
+}
+
+/// Construct a JSON array from a `Vec<std.json.Value>`.
+pub fn val_list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for item in move items {
+        out.push(move item)
+    }
+    .List { items: out }
+}
+
+/// Construct a JSON array of strings from a `Vec<str>`.
+pub fn val_str_list(items: Vec<str>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for item in items {
+        out.push(.Str { value: item.clone() })
+    }
+    .List { items: out }
+}
+
+/// Escape a value for safe interpolation inside a double-quoted CSS attribute selector string,
+/// following CSSOM `serialize a string` (NUL -> `\fffd `, ASCII controls `0x01..=0x1f` and `0x7f`
+/// -> terminated lowercase hex escapes `\<hex> `, `\` -> `\\`, `"` -> `\"`).
+pub fn escape_css_attr_str(s: str) -> str {
+    let b = std.text.Builder.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        if dec.c == 0u32 {
+            // NUL -> CSS replacement character escape
+            b.push_str("\\fffd ")
+        } else if (dec.c >= 0x01u32 && dec.c <= 0x1Fu32) || dec.c == 0x7Fu32 {
+            // ASCII control characters -> terminated CSS hex escape
+            b.push_str("\\")
+            b.push_hex(dec.c.to_u64(), 0, .Lower)
+            b.push_str(" ")
+        } else if dec.c == 92u32 {
+            // backslash
+            b.push_str("\\\\")
+        } else if dec.c == 34u32 {
+            // double quote
+            b.push_str("\\\"")
+        } else {
+            let _ = b.push_scalar(dec.c)
+        }
+        i = i + dec.len
+    }
+    b.finish()
+}

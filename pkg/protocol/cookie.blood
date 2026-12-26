@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// The `sameSite` attribute of a browser cookie.
+@derive(Copy, std.Eq)
+pub enum SameSite {
+    Strict,
+    Lax,
+    None,
+    Default,
+}
+
+/// WebDriver Classic PascalCase representation (`"Strict"`, `"Lax"`, `"None"`, `"Default"`).
+pub fn SameSite.as_classic_str(s: SameSite) -> str {
+    match s {
+        .Strict => "Strict",
+        .Lax => "Lax",
+        .None => "None",
+        .Default => "Default",
+    }
+}
+
+/// WebDriver BiDi lowercase representation (`"strict"`, `"lax"`, `"none"`, `"default"`).
+pub fn SameSite.as_bidi_str(s: SameSite) -> str {
+    match s {
+        .Strict => "strict",
+        .Lax => "lax",
+        .None => "none",
+        .Default => "default",
+    }
+}
+
+/// Parse strictly from WebDriver Classic PascalCase form.
+pub fn SameSite.from_classic_str(s: str) -> SameSite fails { WebDriverError } {
+    match s {
+        "Strict" => .Strict,
+        "Lax" => .Lax,
+        "None" => .None,
+        "Default" => .Default,
+        _ => fail WebDriverError.ParseError { msg: "invalid Classic SameSite value: $s" },
+    }
+}
+
+/// Parse strictly from WebDriver BiDi lowercase form.
+pub fn SameSite.from_bidi_str(s: str) -> SameSite fails { WebDriverError } {
+    match s {
+        "strict" => .Strict,
+        "lax" => .Lax,
+        "none" => .None,
+        "default" => .Default,
+        _ => fail WebDriverError.ParseError { msg: "invalid BiDi SameSite value: $s" },
+    }
+}
+
+/// Parse from either Classic PascalCase or BiDi lowercase form.
+pub fn SameSite.from_str(s: str) -> SameSite fails { WebDriverError } {
+    match s {
+        "Strict" | "strict" => .Strict,
+        "Lax" | "lax" => .Lax,
+        "None" | "none" => .None,
+        "Default" | "default" => .Default,
+        _ => fail WebDriverError.ParseError { msg: "invalid SameSite value: $s" },
+    }
+}
+
+impl std.Show for SameSite {
+    fn show(x: SameSite, mut s: str) {
+        s.push(x.as_classic_str())
+    }
+}
+
+/// A browser cookie used by WebDriver Classic and WebDriver BiDi `storage.*`.
+/// Unset optional fields are omitted on serialization.
+@derive(std.Eq)
+pub struct Cookie {
+    pub name: str,
+    pub value: str,
+    pub path: Option<str> = .None,
+    pub domain: Option<str> = .None,
+    pub secure: Option<bool> = .None,
+    pub http_only: Option<bool> = .None,
+    pub expiry: Option<i64> = .None,
+    pub same_site: Option<SameSite> = .None,
+}
+
+pub fn Cookie.new(name: str, value: str) -> Cookie {
+    Cookie {
+        name: name.clone(),
+        value: value.clone(),
+    }
+}
+
+pub fn Cookie.set_path(mut c: Cookie, path: str) {
+    c.path = .Some(path.clone())
+}
+
+pub fn Cookie.set_domain(mut c: Cookie, domain: str) {
+    c.domain = .Some(domain.clone())
+}
+
+pub fn Cookie.set_secure(mut c: Cookie, secure: bool) {
+    c.secure = .Some(secure)
+}
+
+pub fn Cookie.set_http_only(mut c: Cookie, http_only: bool) {
+    c.http_only = .Some(http_only)
+}
+
+pub fn Cookie.set_expiry(mut c: Cookie, expiry: i64) {
+    c.expiry = .Some(expiry)
+}
+
+pub fn Cookie.set_same_site(mut c: Cookie, same_site: SameSite) {
+    c.same_site = .Some(same_site)
+}
+
+/// Serialize to W3C WebDriver Classic wire format (PascalCase `sameSite`, `"httpOnly"`).
+pub fn Cookie.to_json(c: Cookie) -> std.json.Value {
+    let b = std.json.object()
+    b.push("name", val_str(c.name))
+    b.push("value", val_str(c.value))
+    if c.path is .Some(p) {
+        b.push("path", val_str(p))
+    }
+    if c.domain is .Some(d) {
+        b.push("domain", val_str(d))
+    }
+    if c.secure is .Some(s) {
+        b.push("secure", val_bool(s))
+    }
+    if c.http_only is .Some(h) {
+        b.push("httpOnly", val_bool(h))
+    }
+    if c.expiry is .Some(e) {
+        b.push("expiry", val_i64(e))
+    }
+    if c.same_site is .Some(ss) {
+        b.push("sameSite", val_str(ss.as_classic_str()))
+    }
+    b.finish()
+}
+
+/// Serialize to W3C WebDriver BiDi wire format (`network.BytesValue` for `value`, lowercase `sameSite`).
+pub fn Cookie.to_bidi_json(c: Cookie) -> std.json.Value {
+    let b = std.json.object()
+    b.push("name", val_str(c.name))
+    let val_obj = std.json.object()
+    val_obj.push("type", val_str("string"))
+    val_obj.push("value", val_str(c.value))
+    b.push("value", val_obj.finish())
+    if c.path is .Some(p) {
+        b.push("path", val_str(p))
+    }
+    if c.domain is .Some(d) {
+        b.push("domain", val_str(d))
+    }
+    if c.secure is .Some(s) {
+        b.push("secure", val_bool(s))
+    }
+    if c.http_only is .Some(h) {
+        b.push("httpOnly", val_bool(h))
+    }
+    if c.expiry is .Some(e) {
+        b.push("expiry", val_i64(e))
+    }
+    if c.same_site is .Some(ss) {
+        b.push("sameSite", val_str(ss.as_bidi_str()))
+    }
+    b.finish()
+}
+
+priv fn opt_str_cookie_field(v: std.json.Value, key: str) -> Option<str> fails { WebDriverError } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_str() is .Some(s) {
+                .Some(move s)
+            } else {
+                fail WebDriverError.Json { msg: "expected string for cookie field '$key'" }
+            }
+        },
+    }
+}
+
+priv fn opt_bool_cookie_field(v: std.json.Value, key: str) -> Option<bool> fails { WebDriverError } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_bool() is .Some(b) {
+                .Some(b)
+            } else {
+                fail WebDriverError.Json { msg: "expected bool for cookie field '$key'" }
+            }
+        },
+    }
+}
+
+priv fn opt_i64_cookie_field(v: std.json.Value, key: str) -> Option<i64> fails { WebDriverError } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_i64() is .Some(n) {
+                .Some(n)
+            } else {
+                fail WebDriverError.Json { msg: "expected integer for cookie field '$key'" }
+            }
+        },
+    }
+}
+
+/// Deserialize a `Cookie` from W3C WebDriver Classic JSON (strict PascalCase `sameSite`).
+pub fn Cookie.from_json(v: std.json.Value) -> Cookie fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for Cookie" }
+    }
+    let name = match v.get_view("name") {
+        .Some(nv) => match nv.as_str() {
+            .Some(s) => move s,
+            .None => fail WebDriverError.Json { msg: "expected string for cookie 'name'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'name' in Cookie" },
+    }
+    let value = match v.get_view("value") {
+        .Some(vv) => match vv.as_str() {
+            .Some(s) => move s,
+            .None => fail WebDriverError.Json { msg: "expected string for cookie 'value'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'value' in Cookie" },
+    }
+    let same_site: Option<SameSite> = match opt_str_cookie_field(v, "sameSite")? {
+        .Some(s) => .Some(SameSite.from_classic_str(s)?),
+        .None => .None,
+    }
+    Cookie {
+        name: move name,
+        value: move value,
+        path: opt_str_cookie_field(v, "path")?,
+        domain: opt_str_cookie_field(v, "domain")?,
+        secure: opt_bool_cookie_field(v, "secure")?,
+        http_only: opt_bool_cookie_field(v, "httpOnly")?,
+        expiry: opt_i64_cookie_field(v, "expiry")?,
+        same_site,
+    }
+}
+
+/// Deserialize a `Cookie` from W3C WebDriver BiDi JSON (`network.BytesValue` with `type: "string"`,
+/// lowercase `sameSite`). Non-`"string"` `BytesValue` types (e.g. `"base64"`) or missing `type`
+/// are rejected with `WebDriverError.Json`.
+pub fn Cookie.from_bidi_json(v: std.json.Value) -> Cookie fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for BiDi Cookie" }
+    }
+    let name = match v.get_view("name") {
+        .Some(nv) => match nv.as_str() {
+            .Some(s) => move s,
+            .None => fail WebDriverError.Json { msg: "expected string for BiDi cookie 'name'" },
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'name' in BiDi Cookie" },
+    }
+    let value = match v.get_view("value") {
+        .Some(vv) => {
+            if !vv.is_object() {
+                fail WebDriverError.Json { msg: "expected BytesValue object for BiDi cookie 'value'" }
+            }
+            let val_type = match vv.get_view("type") {
+                .Some(tv) => match tv.as_str() {
+                    .Some(s) => move s,
+                    .None => fail WebDriverError.Json { msg: "expected string for BiDi BytesValue 'type'" },
+                },
+                .None => fail WebDriverError.Json { msg: "missing 'type' in BiDi BytesValue" },
+            }
+            if val_type != "string" {
+                fail WebDriverError.Json {
+                    msg: "unsupported BiDi BytesValue type '$val_type' (only 'string' is supported)",
+                }
+            }
+            match vv.get_view("value") {
+                .Some(inner) => match inner.as_str() {
+                    .Some(s) => move s,
+                    .None => fail WebDriverError.Json { msg: "expected string for BiDi BytesValue 'value'" },
+                },
+                .None => fail WebDriverError.Json { msg: "missing 'value' in BiDi BytesValue" },
+            }
+        },
+        .None => fail WebDriverError.Json { msg: "missing 'value' in BiDi Cookie" },
+    }
+    let same_site: Option<SameSite> = match opt_str_cookie_field(v, "sameSite")? {
+        .Some(s) => .Some(SameSite.from_bidi_str(s)?),
+        .None => .None,
+    }
+    Cookie {
+        name: move name,
+        value: move value,
+        path: opt_str_cookie_field(v, "path")?,
+        domain: opt_str_cookie_field(v, "domain")?,
+        secure: opt_bool_cookie_field(v, "secure")?,
+        http_only: opt_bool_cookie_field(v, "httpOnly")?,
+        expiry: opt_i64_cookie_field(v, "expiry")?,
+        same_site,
+    }
+}

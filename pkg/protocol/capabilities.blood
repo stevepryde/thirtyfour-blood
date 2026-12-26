@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// Standard W3C WebDriver capability names (including BiDi `webSocketUrl`).
+pub const W3C_CAPABILITY_NAMES: [str; 11] = [
+    "acceptInsecureCerts",
+    "browserName",
+    "browserVersion",
+    "platformName",
+    "pageLoadStrategy",
+    "proxy",
+    "setWindowRect",
+    "timeouts",
+    "unhandledPromptBehavior",
+    "strictFileInteractability",
+    "webSocketUrl",
+]
+
+priv fn is_w3c_capability_name(key: str) -> bool {
+    for name in W3C_CAPABILITY_NAMES {
+        if name == key {
+            return true
+        }
+    }
+    false
+}
+
+/// Convert a flat capabilities JSON object into W3C `{"firstMatch": [{}], "alwaysMatch": ...}`.
+/// Applies OSS -> W3C conversion (`acceptSslCerts`, `version`, `platform`), keeps standard
+/// W3C capability names and extension `vendor:key` entries, and strips non-W3C keys.
+pub fn to_w3c_caps(caps: std.json.Value) -> std.json.Value {
+    let always_match = obj_empty()
+    match caps {
+        .Object { keys, values } => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            for i in 0..n {
+                let k = keys.get(i)
+                let v = values.get(i)
+                if !v.is_null() {
+                    if k == "acceptSslCerts" {
+                        obj_set(mut always_match, "acceptInsecureCerts", v.clone())
+                    } else if k == "version" {
+                        obj_set(mut always_match, "browserVersion", v.clone())
+                    } else if k == "platform" {
+                        obj_set(mut always_match, "platformName", v.clone())
+                    }
+                }
+                if is_w3c_capability_name(k) || k.contains(":") {
+                    obj_set(mut always_match, k, v.clone())
+                }
+            }
+        },
+        _ => (),
+    }
+    let first_match = Vec.new<std.json.Value>()
+    first_match.push(obj_empty())
+    let out = std.json.object()
+    out.push("firstMatch", val_list(move first_match))
+    out.push("alwaysMatch", always_match)
+    out.finish()
+}
+
+/// Proxy configuration capability.
+@derive(std.Eq)
+pub enum Proxy {
+    Direct,
+    Manual {
+        ftp_proxy: Option<str> = .None,
+        http_proxy: Option<str> = .None,
+        ssl_proxy: Option<str> = .None,
+        socks_proxy: Option<str> = .None,
+        socks_version: Option<u8> = .None,
+        socks_username: Option<str> = .None,
+        socks_password: Option<str> = .None,
+        no_proxy: Option<Vec<str>> = .None,
+    },
+    AutoConfig { url: str },
+    AutoDetect,
+    System,
+}
+
+pub fn Proxy.to_json(p: Proxy) -> std.json.Value {
+    let b = std.json.object()
+    match p {
+        .Direct => {
+            b.push("proxyType", val_str("direct"))
+        },
+        .Manual {
+            ftp_proxy,
+            http_proxy,
+            ssl_proxy,
+            socks_proxy,
+            socks_version,
+            socks_username,
+            socks_password,
+            no_proxy,
+        } => {
+            b.push("proxyType", val_str("manual"))
+            if ftp_proxy is .Some(v) { b.push("ftpProxy", val_str(v)) }
+            if http_proxy is .Some(v) { b.push("httpProxy", val_str(v)) }
+            if ssl_proxy is .Some(v) { b.push("sslProxy", val_str(v)) }
+            if socks_proxy is .Some(v) { b.push("socksProxy", val_str(v)) }
+            if socks_version is .Some(v) { b.push("socksVersion", val_u64(v.to_u64())) }
+            if socks_username is .Some(v) { b.push("socksUsername", val_str(v)) }
+            if socks_password is .Some(v) { b.push("socksPassword", val_str(v)) }
+            if no_proxy is .Some(vs) { b.push("noProxy", val_str_list(vs)) }
+        },
+        .AutoConfig { url } => {
+            b.push("proxyType", val_str("pac"))
+            b.push("proxyAutoconfigUrl", val_str(url))
+        },
+        .AutoDetect => {
+            b.push("proxyType", val_str("autodetect"))
+        },
+        .System => {
+            b.push("proxyType", val_str("system"))
+        },
+    }
+    b.finish()
+}
+
+/// Action to take when an unexpected alert is encountered.
+@derive(Copy, std.Eq)
+pub enum AlertBehaviour {
+    Accept,
+    Dismiss,
+    Ignore,
+}
+
+pub fn AlertBehaviour.as_str(b: AlertBehaviour) -> str {
+    match b {
+        .Accept => "accept",
+        .Dismiss => "dismiss",
+        .Ignore => "ignore",
+    }
+}
+
+pub fn AlertBehaviour.to_json(b: AlertBehaviour) -> std.json.Value {
+    val_str(b.as_str())
+}
+
+/// Automatic element scroll alignment behaviour (`"Top"` or `"Bottom"`).
+@derive(Copy, std.Eq)
+pub enum ScrollBehaviour {
+    Top,
+    Bottom,
+}
+
+pub fn ScrollBehaviour.as_str(b: ScrollBehaviour) -> str {
+    match b {
+        .Top => "Top",
+        .Bottom => "Bottom",
+    }
+}
+
+pub fn ScrollBehaviour.to_json(b: ScrollBehaviour) -> std.json.Value {
+    val_str(b.as_str())
+}
+
+/// Page load strategy capability (`normal`, `eager`, `none`).
+@derive(Copy, std.Eq)
+pub enum PageLoadStrategy {
+    Normal,
+    Eager,
+    None,
+}
+
+pub fn PageLoadStrategy.default() -> PageLoadStrategy {
+    .Normal
+}
+
+pub fn PageLoadStrategy.as_str(s: PageLoadStrategy) -> str {
+    match s {
+        .Normal => "normal",
+        .Eager => "eager",
+        .None => "none",
+    }
+}
+
+pub fn PageLoadStrategy.from_str(s: str) -> PageLoadStrategy fails { WebDriverError } {
+    match s {
+        "normal" => .Normal,
+        "eager" => .Eager,
+        "none" => .None,
+        _ => fail WebDriverError.ParseError { msg: "invalid PageLoadStrategy: $s" },
+    }
+}
+
+pub fn PageLoadStrategy.to_json(s: PageLoadStrategy) -> std.json.Value {
+    val_str(s.as_str())
+}
+
+/// W3C-compatible WebDriver capabilities wrapping a JSON object.
+@derive(std.Eq)
+pub struct Capabilities {
+    pub raw: std.json.Value,
+}
+
+pub fn Capabilities.new() -> Capabilities {
+    Capabilities { raw: obj_empty() }
+}
+
+pub fn Capabilities.from_json(move v: std.json.Value) -> Capabilities fails { WebDriverError } {
+    if !v.is_object() {
+        fail WebDriverError.Json { msg: "expected JSON object for Capabilities" }
+    }
+    Capabilities { raw: move v }
+}
+
+pub fn Capabilities.to_json(c: Capabilities) -> std.json.Value {
+    c.raw.clone()
+}
+
+pub fn Capabilities.to_w3c_json(c: Capabilities) -> std.json.Value {
+    to_w3c_caps(c.raw)
+}
+
+pub fn Capabilities.get(c: Capabilities, key: str) -> Option<view std.json.Value> {
+    c.raw.get_view(key)
+}
+
+pub fn Capabilities.set(mut c: Capabilities, key: str, move value: std.json.Value) {
+    obj_set(mut c.raw, key, move value)
+}
+
+pub fn Capabilities.remove(mut c: Capabilities, key: str) -> Option<std.json.Value> {
+    obj_remove(mut c.raw, key)
+}
+
+pub fn Capabilities.contains_key(c: Capabilities, key: str) -> bool {
+    obj_contains(c.raw, key)
+}
+
+pub fn Capabilities.len(c: Capabilities) -> u64 {
+    c.raw.len()
+}
+
+pub fn Capabilities.is_empty(c: Capabilities) -> bool {
+    c.raw.len() == 0
+}
+
+pub fn Capabilities.keys(c: Capabilities) -> Vec<str> {
+    obj_keys(c.raw)
+}
+
+pub fn Capabilities.set_version(mut c: Capabilities, version: str) {
+    c.set("version", val_str(version))
+}
+
+pub fn Capabilities.set_platform(mut c: Capabilities, platform: str) {
+    c.set("platform", val_str(platform))
+}
+
+pub fn Capabilities.set_javascript_enabled(mut c: Capabilities, enabled: bool) {
+    c.set("javascriptEnabled", val_bool(enabled))
+}
+
+pub fn Capabilities.set_database_enabled(mut c: Capabilities, enabled: bool) {
+    c.set("databaseEnabled", val_bool(enabled))
+}
+
+pub fn Capabilities.set_location_context_enabled(mut c: Capabilities, enabled: bool) {
+    c.set("locationContextEnabled", val_bool(enabled))
+}
+
+pub fn Capabilities.set_application_cache_enabled(mut c: Capabilities, enabled: bool) {
+    c.set("applicationCacheEnabled", val_bool(enabled))
+}
+
+pub fn Capabilities.set_browser_connection_enabled(mut c: Capabilities, enabled: bool) {
+    c.set("browserConnectionEnabled", val_bool(enabled))
+}
+
+pub fn Capabilities.set_web_storage_enabled(mut c: Capabilities, enabled: bool) {
+    c.set("webStorageEnabled", val_bool(enabled))
+}
+
+pub fn Capabilities.accept_insecure_certs(mut c: Capabilities, enabled: bool) {
+    c.set("acceptInsecureCerts", val_bool(enabled))
+}
+
+pub fn Capabilities.set_rotatable(mut c: Capabilities, enabled: bool) {
+    c.set("rotatable", val_bool(enabled))
+}
+
+pub fn Capabilities.set_native_events(mut c: Capabilities, enabled: bool) {
+    c.set("nativeEvents", val_bool(enabled))
+}
+
+pub fn Capabilities.set_proxy(mut c: Capabilities, proxy: Proxy) {
+    c.set("proxy", proxy.to_json())
+}
+
+pub fn Capabilities.set_unexpected_alert_behaviour(mut c: Capabilities, behaviour: AlertBehaviour) {
+    c.set("unexpectedAlertBehaviour", behaviour.to_json())
+}
+
+pub fn Capabilities.set_element_scroll_behaviour(mut c: Capabilities, behaviour: ScrollBehaviour) {
+    c.set("elementScrollBehavior", behaviour.to_json())
+}
+
+pub fn Capabilities.handles_alerts(c: Capabilities) -> Option<bool> {
+    if c.get("handlesAlerts") is .Some(v) { v.as_bool() } else { .None }
+}
+
+pub fn Capabilities.css_selectors_enabled(c: Capabilities) -> Option<bool> {
+    if c.get("cssSelectorsEnabled") is .Some(v) { v.as_bool() } else { .None }
+}
+
+pub fn Capabilities.page_load_strategy(c: Capabilities) -> PageLoadStrategy fails { WebDriverError } {
+    match c.get("pageLoadStrategy") {
+        .None => .Normal,
+        .Some(v) => match v.as_str() {
+            .Some(s) => PageLoadStrategy.from_str(s)?,
+            .None => fail WebDriverError.Json { msg: "expected string for 'pageLoadStrategy'" },
+        },
+    }
+}
+
+pub fn Capabilities.set_page_load_strategy(mut c: Capabilities, strategy: PageLoadStrategy) {
+    c.set("pageLoadStrategy", strategy.to_json())
+}
+
+/// Opt the session in to W3C WebDriver BiDi (`"webSocketUrl": true`).
+pub fn Capabilities.enable_bidi(mut c: Capabilities) {
+    c.set("webSocketUrl", val_bool(true))
+}
+
+/// Set a nested key inside a vendor options object (e.g. `"goog:chromeOptions"`).
+pub fn Capabilities.set_browser_option(
+    mut c: Capabilities,
+    vendor_key: str,
+    key: str,
+    move value: std.json.Value,
+) {
+    let opts = match obj_get_cloned(c.raw, vendor_key) {
+        .Some(v) => if v.is_object() { move v } else { obj_empty() },
+        .None => obj_empty(),
+    }
+    obj_set(mut opts, key, move value)
+    c.set(vendor_key, move opts)
+}
+
+/// Remove a nested key from a vendor options object.
+pub fn Capabilities.remove_browser_option(mut c: Capabilities, vendor_key: str, key: str) {
+    if obj_get_cloned(c.raw, vendor_key) is .Some(v) {
+        if v.is_object() {
+            let opts = move v
+            let _ = obj_remove(mut opts, key)
+            c.set(vendor_key, move opts)
+        }
+    }
+}
+
+/// Read a nested key from a vendor options object.
+pub fn Capabilities.browser_option(
+    c: Capabilities,
+    vendor_key: str,
+    key: str,
+) -> Option<view std.json.Value> {
+    if c.raw.get_view(vendor_key) is .Some(opts) {
+        opts.get_view(key)
+    } else {
+        .None
+    }
+}
+
+/// Read a string-list option inside a vendor options object.
+pub fn Capabilities.browser_str_list(c: Capabilities, vendor_key: str, key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if c.browser_option(vendor_key, key) is .Some(arr) {
+        if arr.is_array() {
+            for i in 0..arr.len() {
+                if arr.at_view(i) is .Some(item) {
+                    if item.as_str() is .Some(s) {
+                        out.push(move s)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Append a unique string to a string-list option inside a vendor options object.
+pub fn Capabilities.add_browser_str_list_item(
+    mut c: Capabilities,
+    vendor_key: str,
+    key: str,
+    item: str,
+) {
+    let items = c.browser_str_list(vendor_key, key)
+    if !items.contains(item) {
+        items.push(item.clone())
+    }
+    c.set_browser_option(vendor_key, key, val_str_list(items))
+}
+
+/// Remove matching strings from a string-list option inside a vendor options object.
+pub fn Capabilities.remove_browser_str_list_item(
+    mut c: Capabilities,
+    vendor_key: str,
+    key: str,
+    item: str,
+) {
+    let items = c.browser_str_list(vendor_key, key)
+    if items.is_empty() {
+        return
+    }
+    let filtered = Vec.new<str>()
+    for existing in items {
+        if existing != item {
+            filtered.push(existing.clone())
+        }
+    }
+    c.set_browser_option(vendor_key, key, val_str_list(filtered))
+}

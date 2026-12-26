@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+/// HTTP request method used by WebDriver Classic commands.
+@derive(Copy, std.Eq)
+pub enum RequestMethod {
+    Get,
+    Post,
+    Delete,
+}
+
+pub fn RequestMethod.as_str(m: RequestMethod) -> str {
+    match m {
+        .Get => "GET",
+        .Post => "POST",
+        .Delete => "DELETE",
+    }
+}
+
+impl std.Show for RequestMethod {
+    fn show(x: RequestMethod, mut s: str) {
+        s.push(x.as_str())
+    }
+}
+
+/// Formatted HTTP request specification for a WebDriver Classic command.
+@derive(std.Eq)
+pub struct RequestData {
+    pub method: RequestMethod,
+    pub uri: str,
+    pub body: Option<std.json.Value> = .None,
+}
+
+pub fn RequestData.new(method: RequestMethod, uri: str) -> RequestData {
+    RequestData {
+        method,
+        uri: uri.clone(),
+        body: .None,
+    }
+}
+
+pub fn RequestData.with_body(move req: RequestData, move body: std.json.Value) -> RequestData {
+    RequestData { body: .Some(move body), ..req }
+}
+
+impl std.Show for RequestData {
+    fn show(x: RequestData, mut s: str) {
+        match x.body {
+            .Some(b) => s.push("${x.method} ${x.uri} ${b.encode()}"),
+            .None => s.push("${x.method} ${x.uri}"),
+        }
+    }
+}
+
+/// W3C locator strategy name and query value.
+@derive(std.Eq)
+pub struct Selector {
+    pub name: str,
+    pub query: str,
+}
+
+pub fn Selector.new(name: str, query: str) -> Selector {
+    Selector { name: name.clone(), query: query.clone() }
+}
+
+/// Element selector variants.
+@derive(std.Eq)
+pub enum BySelector {
+    Id { id: str },
+    XPath { xpath: str },
+    LinkText { text: str },
+    PartialLinkText { text: str },
+    Name { name: str },
+    Tag { tag: str },
+    ClassName { class_name: str },
+    Css { css: str },
+    Testid { id: str },
+}
+
+impl std.Show for BySelector {
+    fn show(x: BySelector, mut s: str) {
+        match x {
+            .Id { id } => s.push("Id($id)"),
+            .XPath { xpath } => s.push("XPath($xpath)"),
+            .LinkText { text } => s.push("Link Text($text)"),
+            .PartialLinkText { text } => s.push("Partial Link Text($text)"),
+            .Name { name } => s.push("Name($name)"),
+            .Tag { tag } => s.push("Tag($tag)"),
+            .ClassName { class_name } => s.push("Class($class_name)"),
+            .Css { css } => s.push("CSS($css)"),
+            .Testid { id } => s.push("Testid($id)"),
+        }
+    }
+}
+
+pub fn BySelector.to_selector(by: BySelector) -> Selector {
+    match by {
+        .Id { id } => Selector.new("css selector", "[id=\"${escape_css_attr_str(id)}\"]"),
+        .XPath { xpath } => Selector.new("xpath", xpath),
+        .LinkText { text } => Selector.new("link text", text),
+        .PartialLinkText { text } => Selector.new("partial link text", text),
+        .Name { name } => Selector.new("css selector", "[name=\"${escape_css_attr_str(name)}\"]"),
+        .Tag { tag } => Selector.new("css selector", tag),
+        .ClassName { class_name } => Selector.new("css selector", ".$class_name"),
+        .Css { css } => Selector.new("css selector", css),
+        .Testid { id } => Selector.new("css selector", "[data-testid=\"${escape_css_attr_str(id)}\"]"),
+    }
+}
+
+/// High-level element locator wrapper matching Rust `thirtyfour::By`.
+@derive(std.Eq)
+pub struct By {
+    pub selector: BySelector,
+}
+
+pub fn By.Id(id: str) -> By { By { selector: .Id { id: id.clone() } } }
+pub fn By.XPath(xpath: str) -> By { By { selector: .XPath { xpath: xpath.clone() } } }
+pub fn By.LinkText(text: str) -> By { By { selector: .LinkText { text: text.clone() } } }
+pub fn By.PartialLinkText(text: str) -> By { By { selector: .PartialLinkText { text: text.clone() } } }
+pub fn By.Name(name: str) -> By { By { selector: .Name { name: name.clone() } } }
+pub fn By.Tag(tag: str) -> By { By { selector: .Tag { tag: tag.clone() } } }
+pub fn By.ClassName(name: str) -> By { By { selector: .ClassName { class_name: name.clone() } } }
+pub fn By.Css(css: str) -> By { By { selector: .Css { css: css.clone() } } }
+pub fn By.Testid(id: str) -> By { By { selector: .Testid { id: id.clone() } } }
+
+pub fn By.to_selector(b: By) -> Selector {
+    b.selector.to_selector()
+}
+
+impl std.Show for By {
+    fn show(x: By, mut s: str) {
+        std.Show.show(x.selector, mut s)
+    }
+}
+
+/// Vendor/extension command payload appended under `session/{sessionId}{endpoint}`.
+@derive(std.Eq)
+pub struct ExtensionRequest {
+    pub method: RequestMethod,
+    pub endpoint: str,
+    pub parameters: Option<std.json.Value> = .None,
+}
+
+pub fn ExtensionRequest.new(
+    method: RequestMethod,
+    endpoint: str,
+    move parameters: Option<std.json.Value>,
+) -> ExtensionRequest {
+    ExtensionRequest {
+        method,
+        endpoint: endpoint.clone(),
+        parameters: move parameters,
+    }
+}
+
+/// All 63 W3C WebDriver Classic commands (plus legacy log endpoints and `ExtensionCommand`).
+@derive(std.Eq)
+pub enum Command {
+    NewSession { capabilities: std.json.Value },
+    DeleteSession,
+    Status,
+    GetTimeouts,
+    SetTimeouts { timeouts: TimeoutConfiguration },
+    NavigateTo { url: str },
+    GetCurrentUrl,
+    Back,
+    Forward,
+    Refresh,
+    GetTitle,
+    GetWindowHandle,
+    CloseWindow,
+    SwitchToWindow { handle: WindowHandle },
+    GetWindowHandles,
+    NewWindow,
+    NewTab,
+    SwitchToFrameDefault,
+    SwitchToFrameNumber { frame_number: u16 },
+    SwitchToFrameElement { element_id: ElementId },
+    SwitchToParentFrame,
+    GetWindowRect,
+    SetWindowRect { rect: OptionRect },
+    MaximizeWindow,
+    MinimizeWindow,
+    FullscreenWindow,
+    GetActiveElement,
+    FindElement { selector: Selector },
+    FindElements { selector: Selector },
+    FindElementFromElement { element_id: ElementId, selector: Selector },
+    FindElementsFromElement { element_id: ElementId, selector: Selector },
+    IsElementSelected { element_id: ElementId },
+    IsElementDisplayed { element_id: ElementId },
+    GetElementAttribute { element_id: ElementId, name: str },
+    GetElementProperty { element_id: ElementId, name: str },
+    GetElementCssValue { element_id: ElementId, name: str },
+    GetElementText { element_id: ElementId },
+    GetElementTagName { element_id: ElementId },
+    GetElementRect { element_id: ElementId },
+    IsElementEnabled { element_id: ElementId },
+    ElementClick { element_id: ElementId },
+    ElementClear { element_id: ElementId },
+    ElementSendKeys { element_id: ElementId, data: TypingData },
+    GetPageSource,
+    ExecuteScript { script: str, args: Vec<std.json.Value> },
+    ExecuteAsyncScript { script: str, args: Vec<std.json.Value> },
+    GetAllCookies,
+    GetNamedCookie { name: str },
+    AddCookie { cookie: Cookie },
+    DeleteCookie { name: str },
+    DeleteAllCookies,
+    PerformActions { actions: Actions },
+    ReleaseActions,
+    DismissAlert,
+    AcceptAlert,
+    GetAlertText,
+    SendAlertText { data: TypingData },
+    PrintPage { params: PrintParameters },
+    TakeScreenshot,
+    TakeElementScreenshot { element_id: ElementId },
+    GetLogTypes,
+    GetLog { log_type: str },
+    ExtensionCommand { cmd: ExtensionRequest },
+}
+
+priv fn selector_body(sel: Selector) -> std.json.Value {
+    let b = std.json.object()
+    b.push("using", val_str(sel.name))
+    b.push("value", val_str(sel.query))
+    b.finish()
+}
+
+priv fn script_body(script: str, args: Vec<std.json.Value>) -> std.json.Value {
+    let list_items = Vec.with_capacity<std.json.Value>(args.len())
+    for a in args {
+        list_items.push(a.clone())
+    }
+    let b = std.json.object()
+    b.push("script", val_str(script))
+    b.push("args", val_list(move list_items))
+    b.finish()
+}
+
+/// Format a `Command` into its HTTP method, relative URI, and optional JSON body.
+pub fn Command.format_request(cmd: Command, session_id: SessionId) -> RequestData fails { WebDriverError } {
+    let sid = session_id.id
+    match cmd {
+        .NewSession { capabilities } => {
+            let w3c_caps = to_w3c_caps(capabilities)
+            let b = std.json.object()
+            b.push("capabilities", w3c_caps)
+            b.push("desiredCapabilities", capabilities)
+            RequestData.new(.Post, "session").with_body(b.finish())
+        },
+        .DeleteSession => RequestData.new(.Delete, "session/$sid"),
+        .Status => RequestData.new(.Get, "/status"),
+        .GetTimeouts => RequestData.new(.Get, "session/$sid/timeouts"),
+        .SetTimeouts { timeouts } => {
+            RequestData.new(.Post, "session/$sid/timeouts").with_body(timeouts.to_json())
+        },
+        .NavigateTo { url } => {
+            let b = std.json.object()
+            b.push("url", val_str(url))
+            RequestData.new(.Post, "session/$sid/url").with_body(b.finish())
+        },
+        .GetCurrentUrl => RequestData.new(.Get, "session/$sid/url"),
+        .Back => RequestData.new(.Post, "session/$sid/back").with_body(obj_empty()),
+        .Forward => RequestData.new(.Post, "session/$sid/forward").with_body(obj_empty()),
+        .Refresh => RequestData.new(.Post, "session/$sid/refresh").with_body(obj_empty()),
+        .GetTitle => RequestData.new(.Get, "session/$sid/title"),
+        .GetWindowHandle => RequestData.new(.Get, "session/$sid/window"),
+        .CloseWindow => RequestData.new(.Delete, "session/$sid/window"),
+        .SwitchToWindow { handle } => {
+            let b = std.json.object()
+            b.push("handle", val_str(handle.handle))
+            RequestData.new(.Post, "session/$sid/window").with_body(b.finish())
+        },
+        .GetWindowHandles => RequestData.new(.Get, "session/$sid/window/handles"),
+        .NewWindow => {
+            let b = std.json.object()
+            b.push("type", val_str("window"))
+            RequestData.new(.Post, "session/$sid/window/new").with_body(b.finish())
+        },
+        .NewTab => {
+            let b = std.json.object()
+            b.push("type", val_str("tab"))
+            RequestData.new(.Post, "session/$sid/window/new").with_body(b.finish())
+        },
+        .SwitchToFrameDefault => {
+            let b = std.json.object()
+            b.push("id", .Null)
+            RequestData.new(.Post, "session/$sid/frame").with_body(b.finish())
+        },
+        .SwitchToFrameNumber { frame_number } => {
+            let b = std.json.object()
+            b.push("id", val_u64(frame_number.to_u64()))
+            RequestData.new(.Post, "session/$sid/frame").with_body(b.finish())
+        },
+        .SwitchToFrameElement { element_id } => {
+            let elem = std.json.object()
+            elem.push(LEGACY_ELEMENT_ID, val_str(element_id.id))
+            elem.push(MAGIC_ELEMENT_ID, val_str(element_id.id))
+            let b = std.json.object()
+            b.push("id", elem.finish())
+            RequestData.new(.Post, "session/$sid/frame").with_body(b.finish())
+        },
+        .SwitchToParentFrame => RequestData.new(.Post, "session/$sid/frame/parent").with_body(obj_empty()),
+        .GetWindowRect => RequestData.new(.Get, "session/$sid/window/rect"),
+        .SetWindowRect { rect } => {
+            RequestData.new(.Post, "session/$sid/window/rect").with_body(rect.to_json())
+        },
+        .MaximizeWindow => RequestData.new(.Post, "session/$sid/window/maximize").with_body(obj_empty()),
+        .MinimizeWindow => RequestData.new(.Post, "session/$sid/window/minimize").with_body(obj_empty()),
+        .FullscreenWindow => RequestData.new(.Post, "session/$sid/window/fullscreen").with_body(obj_empty()),
+        .GetActiveElement => RequestData.new(.Get, "session/$sid/element/active"),
+        .FindElement { selector } => {
+            RequestData.new(.Post, "session/$sid/element").with_body(selector_body(selector))
+        },
+        .FindElements { selector } => {
+            RequestData.new(.Post, "session/$sid/elements").with_body(selector_body(selector))
+        },
+        .FindElementFromElement { element_id, selector } => {
+            RequestData.new(.Post, "session/$sid/element/${element_id.id}/element")
+                .with_body(selector_body(selector))
+        },
+        .FindElementsFromElement { element_id, selector } => {
+            RequestData.new(.Post, "session/$sid/element/${element_id.id}/elements")
+                .with_body(selector_body(selector))
+        },
+        .IsElementSelected { element_id } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/selected"),
+        .IsElementDisplayed { element_id } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/displayed"),
+        .GetElementAttribute { element_id, name } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/attribute/$name"),
+        .GetElementProperty { element_id, name } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/property/$name"),
+        .GetElementCssValue { element_id, name } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/css/$name"),
+        .GetElementText { element_id } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/text"),
+        .GetElementTagName { element_id } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/name"),
+        .GetElementRect { element_id } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/rect"),
+        .IsElementEnabled { element_id } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/enabled"),
+        .ElementClick { element_id } => RequestData.new(.Post, "session/$sid/element/${element_id.id}/click").with_body(obj_empty()),
+        .ElementClear { element_id } => RequestData.new(.Post, "session/$sid/element/${element_id.id}/clear").with_body(obj_empty()),
+        .ElementSendKeys { element_id, data } => {
+            let b = std.json.object()
+            b.push("text", val_str(data.to_str()))
+            b.push("value", val_str_list(data.to_char_strings()))
+            RequestData.new(.Post, "session/$sid/element/${element_id.id}/value").with_body(b.finish())
+        },
+        .GetPageSource => RequestData.new(.Get, "session/$sid/source"),
+        .ExecuteScript { script, args } => {
+            RequestData.new(.Post, "session/$sid/execute/sync").with_body(script_body(script, args))
+        },
+        .ExecuteAsyncScript { script, args } => {
+            RequestData.new(.Post, "session/$sid/execute/async").with_body(script_body(script, args))
+        },
+        .GetAllCookies => RequestData.new(.Get, "session/$sid/cookie"),
+        .GetNamedCookie { name } => RequestData.new(.Get, "session/$sid/cookie/$name"),
+        .AddCookie { cookie } => {
+            let b = std.json.object()
+            b.push("cookie", cookie.to_json())
+            RequestData.new(.Post, "session/$sid/cookie").with_body(b.finish())
+        },
+        .DeleteCookie { name } => RequestData.new(.Delete, "session/$sid/cookie/$name"),
+        .DeleteAllCookies => RequestData.new(.Delete, "session/$sid/cookie"),
+        .PerformActions { actions } => {
+            let b = std.json.object()
+            b.push("actions", actions.to_json())
+            RequestData.new(.Post, "session/$sid/actions").with_body(b.finish())
+        },
+        .ReleaseActions => RequestData.new(.Delete, "session/$sid/actions"),
+        .DismissAlert => RequestData.new(.Post, "session/$sid/alert/dismiss").with_body(obj_empty()),
+        .AcceptAlert => RequestData.new(.Post, "session/$sid/alert/accept").with_body(obj_empty()),
+        .GetAlertText => RequestData.new(.Get, "session/$sid/alert/text"),
+        .SendAlertText { data } => {
+            let b = std.json.object()
+            b.push("value", val_str_list(data.to_char_strings()))
+            b.push("text", val_str(data.to_str()))
+            RequestData.new(.Post, "session/$sid/alert/text").with_body(b.finish())
+        },
+        .PrintPage { params } => {
+            RequestData.new(.Post, "/session/$sid/print").with_body(params.to_json()?)
+        },
+        .TakeScreenshot => RequestData.new(.Get, "session/$sid/screenshot"),
+        .TakeElementScreenshot { element_id } => {
+            RequestData.new(.Get, "session/$sid/element/${element_id.id}/screenshot")
+        },
+        .GetLogTypes => RequestData.new(.Get, "session/$sid/log/types"),
+        .GetLog { log_type } => {
+            let b = std.json.object()
+            b.push("type", val_str(log_type))
+            RequestData.new(.Post, "session/$sid/log").with_body(b.finish())
+        },
+        .ExtensionCommand { cmd: ext } => {
+            let req = RequestData.new(ext.method, "session/$sid${ext.endpoint}")
+            match ext.parameters {
+                .Some(p) => req.with_body(p.clone()),
+                .None => move req,
+            }
+        },
+    }
+}

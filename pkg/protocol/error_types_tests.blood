@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.protocol
+
+priv fn w3c_err_body(code: str, message: str) -> str {
+    let val = std.json.object()
+    val.push("error", val_str(code))
+    val.push("message", val_str(message))
+    let root = std.json.object()
+    root.push("value", val.finish())
+    root.finish().encode()
+}
+
+test "WebDriverError.parse maps all 26 W3C error codes" {
+    assert WebDriverError.parse(400, w3c_err_body("element click intercepted", "m")) is .ElementClickIntercepted { .. }
+    assert WebDriverError.parse(400, w3c_err_body("element not interactable", "m")) is .ElementNotInteractable { .. }
+    assert WebDriverError.parse(400, w3c_err_body("insecure certificate", "m")) is .InsecureCertificate { .. }
+    assert WebDriverError.parse(400, w3c_err_body("invalid argument", "m")) is .InvalidArgument { .. }
+    assert WebDriverError.parse(400, w3c_err_body("invalid cookie domain", "m")) is .InvalidCookieDomain { .. }
+    assert WebDriverError.parse(400, w3c_err_body("invalid element state", "m")) is .InvalidElementState { .. }
+    assert WebDriverError.parse(400, w3c_err_body("invalid selector", "m")) is .InvalidSelector { .. }
+    assert WebDriverError.parse(404, w3c_err_body("invalid session id", "m")) is .InvalidSessionId { .. }
+    assert WebDriverError.parse(500, w3c_err_body("javascript error", "m")) is .JavascriptError { .. }
+    assert WebDriverError.parse(500, w3c_err_body("move target out of bounds", "m")) is .MoveTargetOutOfBounds { .. }
+    assert WebDriverError.parse(404, w3c_err_body("no such alert", "m")) is .NoSuchAlert { .. }
+    assert WebDriverError.parse(404, w3c_err_body("no such cookie", "m")) is .NoSuchCookie { .. }
+    assert WebDriverError.parse(404, w3c_err_body("no such element", "m")) is .NoSuchElement { .. }
+    assert WebDriverError.parse(404, w3c_err_body("no such frame", "m")) is .NoSuchFrame { .. }
+    assert WebDriverError.parse(404, w3c_err_body("no such window", "m")) is .NoSuchWindow { .. }
+    assert WebDriverError.parse(500, w3c_err_body("script timeout", "m")) is .ScriptTimeout { .. }
+    assert WebDriverError.parse(500, w3c_err_body("session not created", "m")) is .SessionNotCreated { .. }
+    assert WebDriverError.parse(404, w3c_err_body("stale element reference", "m")) is .StaleElementReference { .. }
+    assert WebDriverError.parse(500, w3c_err_body("timeout", "m")) is .WebDriverTimeout { .. }
+    assert WebDriverError.parse(500, w3c_err_body("unable to set cookie", "m")) is .UnableToSetCookie { .. }
+    assert WebDriverError.parse(500, w3c_err_body("unable to capture screen", "m")) is .UnableToCaptureScreen { .. }
+    assert WebDriverError.parse(500, w3c_err_body("unexpected alert open", "m")) is .UnexpectedAlertOpen { .. }
+    assert WebDriverError.parse(404, w3c_err_body("unknown command", "m")) is .UnknownCommand { .. }
+    assert WebDriverError.parse(500, w3c_err_body("unknown error", "m")) is .UnknownError { .. }
+    assert WebDriverError.parse(405, w3c_err_body("unknown method", "m")) is .UnknownMethod { .. }
+    assert WebDriverError.parse(500, w3c_err_body("unsupported operation", "m")) is .UnsupportedOperation { .. }
+}
+
+test "WebDriverError.parse handles OSS state fallback, NotInSpec, and UnknownResponse" {
+    // OSS top-level "state" without value.error
+    let oss = WebDriverError.parse(404, r#"{"state":"stale element reference","value":{"message":"gone","stacktrace":"line1\nline2","data":{"k":1}}}"#)
+    assert oss.is_stale()
+    assert !oss.is_no_such_element()
+    assert oss.http_status() == .Some(404u16)
+    let rendered = std.text.show(oss)
+    assert rendered.contains("Element is stale")
+    assert rendered.contains("Status: 404")
+    assert rendered.contains("State: stale element reference")
+    assert rendered.contains("Stacktrace:")
+    assert rendered.contains("Data:")
+
+    // Empty error -> NotInSpec
+    let empty_err = WebDriverError.parse(500, r#"{"value":{"message":"no error code"}}"#)
+    assert empty_err is .NotInSpec { .. }
+    assert empty_err.http_status() == .Some(500u16)
+
+    // Unknown error code -> NotInSpec
+    let unknown_code = WebDriverError.parse(500, w3c_err_body("future webdriver code", "msg"))
+    assert unknown_code is .NotInSpec { .. }
+
+    // Malformed JSON -> UnknownResponse
+    let bad_json = WebDriverError.parse(502, "<html>Bad Gateway</html>")
+    assert bad_json is .UnknownResponse { status: 502, .. }
+    assert bad_json.http_status() == .Some(502u16)
+
+    // Missing value/message -> UnknownResponse
+    assert WebDriverError.parse(500, r#"{"value":{}}"#) is .UnknownResponse { .. }
+    assert WebDriverError.parse(500, "[]") is .UnknownResponse { .. }
+
+    // Simulated no_such_element helper
+    let nse = no_such_element("missing button")
+    assert nse.is_no_such_element()
+    assert !nse.is_stale()
+    assert nse.http_status() == .Some(400u16)
+    assert std.text.show(nse).contains("missing button")
+
+    // Non-HTTP error variants have no http_status
+    let req_err = WebDriverError.RequestFailed { msg: "refused" }
+    assert req_err.http_status() == .None
+    assert std.text.show(req_err) == "Failed to send request to webdriver: refused"
+}
+
+test "ElementRef encodes W3C element/shadow keys and decodes legacy ELEMENT" {
+    let elem_id = "daaea226-43aa-400f-896c-210e5af2ac62"
+    let e = ElementRef.Element { id: elem_id.clone() }
+    assert !e.is_shadow()
+    let ej = e.to_json()
+    assert obj_get(ej, "element-6066-11e4-a52e-4f735466cecf") is .Some(v) && v.as_str() == .Some(elem_id.clone())
+    assert ej.encode() == r#"{"element-6066-11e4-a52e-4f735466cecf":"daaea226-43aa-400f-896c-210e5af2ac62"}"#
+    let e_back = ElementRef.from_json(ej)?
+    assert e_back == e
+    assert e_back.id() == elem_id
+
+    let s = ElementRef.ShadowElement { id: elem_id.clone() }
+    assert s.is_shadow()
+    let sj = s.to_json()
+    assert obj_get(sj, "shadow-6066-11e4-a52e-4f735466cecf") is .Some(v) && v.as_str() == .Some(elem_id)
+    assert sj.encode() == r#"{"shadow-6066-11e4-a52e-4f735466cecf":"daaea226-43aa-400f-896c-210e5af2ac62"}"#
+    let s_back = ElementRef.from_json(sj)?
+    assert s_back == s
+
+    // Legacy JSON Wire Protocol fallback
+    let legacy_json = std.json.Value.parse(r#"{"ELEMENT":"legacy-123"}"#)?
+    let legacy_ref = ElementRef.from_json(legacy_json)?
+    assert legacy_ref == ElementRef.Element { id: "legacy-123" }
+
+    // Invalid ElementRef fails cleanly
+    let bad = try {
+        let _ = ElementRef.from_json(obj_empty())?
+        false
+    } catch {
+        WebDriverError.Json { .. } => true,
+        _ => ?,
+    }
+    assert bad
+}
+
+test "Rect, OptionRect explicit null serialization, and ElementRect center" {
+    let r = Rect.new(10, 20, 800, 600)
+    assert Rect.from_json(r.to_json())? == r
+
+    // Rect.from_json must reject fractional and overflowing values
+    let bad_rects: [str; 3] = [
+        r#"{"x":1.5,"y":20,"width":800,"height":600}"#,
+        r#"{"x":10,"y":9223372036854775808,"width":800,"height":600}"#,
+        r#"{"x":10,"y":20,"width":1e30,"height":600}"#,
+    ]
+    for raw in bad_rects {
+        let parsed = std.json.Value.parse(raw)?
+        let rejected = try {
+            let _ = Rect.from_json(parsed)?
+            false
+        } catch {
+            WebDriverError.Json { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+
+    // OptionRect must emit explicit null for None fields per W3C Set Window Rect
+    let opt = OptionRect.new().with_pos(100, 200)
+    let oj = opt.to_json()
+    assert oj.len() == 4
+    assert obj_get(oj, "x") is .Some(v) && v.as_i64() == .Some(100)
+    assert obj_get(oj, "y") is .Some(v) && v.as_i64() == .Some(200)
+    assert obj_get(oj, "width") is .Some(v) && v.is_null()
+    assert obj_get(oj, "height") is .Some(v) && v.is_null()
+
+    let full = OptionRect.from_rect(r)
+    assert full.x == .Some(10) && full.height == .Some(600)
+
+    let er = ElementRect.new(10.0, 20.5, 100.0, 50.0)
+    let c = er.center()
+    assert c.0 == 60.0 && c.1 == 45.5
+    let ic = er.icenter()
+    assert ic.0 == 60 && ic.1 == 45
+    assert ElementRect.from_json(er.to_json())? == er
+}
+
+test "TimeoutConfiguration defaults, pageLoad wire key, and None omission" {
+    let def = TimeoutConfiguration.default()
+    assert def.script == .Some(60_000)
+    assert def.page_load == .Some(60_000)
+    assert def.implicit == .Some(0)
+    let j = def.to_json()
+    assert obj_get(j, "script") is .Some(v) && v.as_u64() == .Some(60_000)
+    assert obj_get(j, "pageLoad") is .Some(v) && v.as_u64() == .Some(60_000)
+    assert obj_get(j, "implicit") is .Some(v) && v.as_u64() == .Some(0)
+    assert TimeoutConfiguration.from_json(j)? == def
+
+    // Omitting None fields on wire
+    let partial = TimeoutConfiguration.new(.None, .Some(15_000), .None)
+    let pj = partial.to_json()
+    assert !obj_contains(pj, "script")
+    assert obj_contains(pj, "pageLoad")
+    assert !obj_contains(pj, "implicit")
+
+    // W3C GET /timeouts can return null script timeout
+    let null_script = std.json.Value.parse(r#"{"script":null,"pageLoad":30000,"implicit":0}"#)?
+    let decoded = TimeoutConfiguration.from_json(null_script)?
+    assert decoded.script == .None
+    assert decoded.page_load == .Some(30_000)
+    assert decoded.implicit == .Some(0)
+}
+
+test "WebDriverStatus, BrowserLogEntry, LoggingPrefsLogLevel, json_util, and config" {
+    let st = WebDriverStatus { ready: true, message: "ready" }
+    assert WebDriverStatus.from_json(st.to_json())? == st
+
+    let entry = BrowserLogEntry { level: "SEVERE", message: "boom", timestamp: 1700000, source: .Some("console-api") }
+    assert BrowserLogEntry.from_json(entry.to_json())? == entry
+    let no_src = BrowserLogEntry { level: "INFO", message: "hi", timestamp: 1 }
+    assert !obj_contains(no_src.to_json(), "source")
+    assert BrowserLogEntry.from_json(no_src.to_json())? == no_src
+
+    // BrowserLogEntry.from_json must reject fractional or overflowing timestamps
+    let bad_logs: [str; 3] = [
+        r#"{"level":"INFO","message":"hi","timestamp":1700000.5}"#,
+        r#"{"level":"INFO","message":"hi","timestamp":9223372036854775808}"#,
+        r#"{"level":"INFO","message":"hi","timestamp":1e30}"#,
+    ]
+    for raw in bad_logs {
+        let parsed = std.json.Value.parse(raw)?
+        let rejected = try {
+            let _ = BrowserLogEntry.from_json(parsed)?
+            false
+        } catch {
+            WebDriverError.Json { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+
+    // All 9 LoggingPrefsLogLevel variants
+    let levels: [LoggingPrefsLogLevel; 9] = [
+        .Off, .Severe, .Warning, .Info, .Config, .Fine, .Finer, .Finest, .All
+    ]
+    let expected: [str; 9] = [
+        "OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"
+    ]
+    for i in 0..9 {
+        assert levels[i].as_str() == expected[i]
+        assert LoggingPrefsLogLevel.from_str(expected[i])? == levels[i]
+    }
+    let bad_level = try {
+        let _ = LoggingPrefsLogLevel.from_str("info")?
+        false
+    } catch {
+        WebDriverError.ParseError { .. } => true,
+        _ => ?,
+    }
+    assert bad_level
+
+    // json_util mutation and CSSOM string escaping
+    let obj = obj_empty()
+    obj_set(mut obj, "a", val_i64(1))
+    obj_set(mut obj, "b", val_bool(true))
+    obj_set(mut obj, "a", val_i64(2))
+    assert obj_keys(obj).len() == 2
+    assert obj_get(obj, "a") is .Some(v) && v.as_i64() == .Some(2)
+    let removed = obj_remove(mut obj, "a")
+    assert removed is .Some(v) && v.as_i64() == .Some(2)
+    assert !obj_contains(obj, "a")
+    assert escape_css_attr_str("a\"b\\c") == "a\\\"b\\\\c"
+    let ctl = std.text.Builder.new()
+    let _ = ctl.push_scalar(0u32)
+    let _ = ctl.push_scalar(0x01u32)
+    let _ = ctl.push_scalar(0x0Au32)
+    let _ = ctl.push_scalar(0x0Cu32)
+    let _ = ctl.push_scalar(0x0Du32)
+    let _ = ctl.push_scalar(0x1Fu32)
+    let _ = ctl.push_scalar(0x7Fu32)
+    assert escape_css_attr_str(ctl.finish()) == "\\fffd \\1 \\a \\c \\d \\1f \\7f "
+
+    // WebDriverConfig defaults
+    let cfg = WebDriverConfig.default()
+    assert cfg.keep_alive
+    assert cfg.request_timeout_ms == 120_000
+    assert cfg.user_agent.starts_with("thirtyfour/")
+    assert cfg.poller == ElementPollerConfig.TimeoutWithInterval { timeout_ms: 20_000, interval_ms: 500 }
+}
