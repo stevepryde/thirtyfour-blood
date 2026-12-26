@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace example.direct_chrome_contexts
+
+priv fn log_out(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("${line}\n").view_of())?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: ${std.text.show(err)}"),
+    }
+}
+
+priv fn assert_cookie_missing(
+    driver: thirtyfour.WebDriver,
+    name: str,
+    context_label: str,
+) needs { thirtyfour.WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let res: Result<thirtyfour.protocol.Cookie, thirtyfour.protocol.WebDriverError> = try {
+        driver.get_named_cookie(name)?
+    }
+    match res {
+        .Err(.NoSuchCookie { .. }) => (),
+        .Ok(c) => fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "isolation breach: $context_label unexpectedly saw cookie '${c.name}=${c.value}'",
+        },
+        .Err(other) => fail other,
+    }
+}
+
+priv fn run_contexts_demo(
+    mut driver: thirtyfour.WebDriver,
+) -> Result<(), thirtyfour.protocol.WebDriverError>
+    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    try {
+        if !driver.is_direct_chrome() {
+            fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "expected Direct Chrome backend to be active",
+            }
+        }
+        log_out("Direct Chrome backend active: true")
+
+        let default_tab: thirtyfour.protocol.WindowHandle = driver.window()?
+        driver.goto("https://example.com")?
+        driver.add_cookie(thirtyfour.protocol.Cookie.new("ctx_default", "default"))?
+
+        // Create two isolated Playwright-style BrowserContexts (separate cookies & storage).
+        let ctx_a: thirtyfour.cdp.BrowserContextId = driver.create_browser_context()?
+        let ctx_b: thirtyfour.cdp.BrowserContextId = driver.create_browser_context()?
+
+        let tab_a: thirtyfour.protocol.WindowHandle = driver.new_tab_in_context(ctx_a)?
+        let tab_b: thirtyfour.protocol.WindowHandle = driver.new_tab_in_context(ctx_b)?
+
+        // Context A: sees only ctx_a, never ctx_default or ctx_b.
+        driver.switch_to_window(tab_a)?
+        driver.goto("https://example.com")?
+        driver.add_cookie(thirtyfour.protocol.Cookie.new("ctx_a", "alpha"))?
+        let val_a: str = driver.get_named_cookie("ctx_a")?.value
+        if val_a != "alpha" {
+            fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "expected ctx_a='alpha', got '$val_a'",
+            }
+        }
+        assert_cookie_missing(driver, "ctx_default", "context A")?
+        assert_cookie_missing(driver, "ctx_b", "context A")?
+        log_out("Context A isolated cookie verified: ctx_a=$val_a")
+
+        // Context B: sees only ctx_b, never ctx_a or ctx_default.
+        driver.switch_to_window(tab_b)?
+        driver.goto("https://example.com")?
+        driver.add_cookie(thirtyfour.protocol.Cookie.new("ctx_b", "beta"))?
+        let val_b: str = driver.get_named_cookie("ctx_b")?.value
+        if val_b != "beta" {
+            fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "expected ctx_b='beta', got '$val_b'",
+            }
+        }
+        assert_cookie_missing(driver, "ctx_a", "context B")?
+        assert_cookie_missing(driver, "ctx_default", "context B")?
+        log_out("Context B isolated cookie verified: ctx_b=$val_b")
+
+        // Default context: sees only ctx_default, never ctx_a or ctx_b.
+        driver.switch_to_window(default_tab)?
+        let val_def: str = driver.get_named_cookie("ctx_default")?.value
+        if val_def != "default" {
+            fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "expected ctx_default='default', got '$val_def'",
+            }
+        }
+        assert_cookie_missing(driver, "ctx_a", "default context")?
+        assert_cookie_missing(driver, "ctx_b", "default context")?
+        log_out("Default context isolated cookie verified: ctx_default=$val_def")
+
+        // Dispose isolated contexts explicitly.
+        driver.dispose_browser_context(ctx_a)?
+        driver.dispose_browser_context(ctx_b)?
+
+        // Subscribe to live CDP console events on the Direct Chrome session.
+        let ws: thirtyfour.cdp.Session = driver.cdp_connect()?
+        let ev_res: Result<str, thirtyfour.cdp.Error> = try {
+            ws.runtime_enable()?
+            let _ = ws.runtime_evaluate(thirtyfour.cdp.RuntimeEvaluate {
+                expression: "console.log('hello from Direct Chrome CDP')",
+            })?
+            match ws.next_event_for(thirtyfour.cdp.RuntimeConsoleApiCalled.method(), 5_000u64)? {
+                .Some(raw) => {
+                    let ev: thirtyfour.cdp.RuntimeConsoleApiCalled =
+                        thirtyfour.cdp.RuntimeConsoleApiCalled.from_json(raw.params)?
+                    let text: str = ""
+                    for arg in ev.args {
+                        if arg.value is .Some(v) {
+                            if v.as_str() is .Some(s) {
+                                text = move s
+                            }
+                        }
+                    }
+                    text
+                },
+                .None => fail thirtyfour.cdp.Error.new(
+                    thirtyfour.cdp.RuntimeConsoleApiCalled.method(),
+                    -32000i32,
+                    "timed out waiting for Runtime.consoleAPICalled",
+                    .None,
+                ),
+            }
+        }
+        let detach_res: Result<(), thirtyfour.cdp.Error> = try {
+            ws.detach()?
+            ()
+        }
+        match (move ev_res, move detach_res) {
+            (.Ok(msg), .Ok(())) => log_out("Observed CDP console event: $msg"),
+            (.Ok(_), .Err(de)) => fail de.to_webdriver_error(),
+            (.Err(be), .Ok(())) => fail be.to_webdriver_error(),
+            (.Err(be), .Err(de)) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "CDP event demo failed (${std.text.show(be)}) and detach failed (${std.text.show(de)})",
+            },
+        }
+        ()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+        caps.set_headless()
+        let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+        // `with_managed_runtime` establishes an explicit ARCH-3 fallible Runtime.shutdown
+        // boundary covering any drivers launched inside the closure.
+        let rt_res: Result<(), thirtyfour.BrowserTestError<thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>> =
+            thirtyfour.with_managed_runtime(|rt: thirtyfour.Runtime| -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> {
+                provide { thirtyfour.DirectRuntime.With(rt), thirtyfour.WebDriverHttp.Managed } {
+                    thirtyfour.run_managed(
+                        raw_caps,
+                        |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+                            run_contexts_demo(mut driver)
+                        },
+                    )
+                }
+            })
+
+        match move rt_res {
+            .Ok(()) => 0u8,
+            .Err(err) => {
+                std.sys.Stdio.eprintln("direct_chrome_contexts failed: ${std.text.show(err)}")
+                1u8
+            },
+        }
+    }
+}

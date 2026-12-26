@@ -212,6 +212,32 @@ priv fn cmd_doctor(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         browser_versions.push((b, move detected))
     }
     let cached: Vec<CachedDriverInfo> = list_cached_drivers(cache_dir, platform)
+    let chrome_ver: Option<str> = .None
+    let edge_ver: Option<str> = .None
+    for pair in browser_versions {
+        if pair.0 is .Chrome {
+            chrome_ver = pair.1.clone()
+        } else if pair.0 is .Edge {
+            edge_ver = pair.1.clone()
+        }
+    }
+    let chrome_bin: Option<str> = try {
+        .Some(thirtyfour.chrome.resolve_browser_binary(.Chrome, .None)?)
+    } catch {
+        err => {
+            let _ = err
+            .None
+        },
+    }
+    let edge_bin: Option<str> = try {
+        .Some(thirtyfour.chrome.resolve_browser_binary(.Edge, .None)?)
+    } catch {
+        err => {
+            let _ = err
+            .None
+        },
+    }
+    let direct_ready: bool = chrome_bin.is_some() || edge_bin.is_some()
 
     if as_json {
         let root = std.json.object()
@@ -223,6 +249,27 @@ priv fn cmd_doctor(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         plat_obj.push("edge_platform", thirtyfour.protocol.val_str(platform.edge_platform()))
         root.push("platform", plat_obj.finish())
         root.push("cache_dir", thirtyfour.protocol.val_str(cache_dir))
+
+        let dc_obj = std.json.object()
+        dc_obj.push("ready", thirtyfour.protocol.val_bool(direct_ready))
+        dc_obj.push("default_for", thirtyfour.protocol.val_str_list(["chrome", "chromium", "edge"]))
+        match chrome_bin {
+            .Some(p) => dc_obj.push("chrome_binary", thirtyfour.protocol.val_str(p)),
+            .None => dc_obj.push("chrome_binary", .Null),
+        }
+        match edge_bin {
+            .Some(p) => dc_obj.push("edge_binary", thirtyfour.protocol.val_str(p)),
+            .None => dc_obj.push("edge_binary", .Null),
+        }
+        match chrome_ver {
+            .Some(v) => dc_obj.push("chrome_version", thirtyfour.protocol.val_str(v)),
+            .None => dc_obj.push("chrome_version", .Null),
+        }
+        match edge_ver {
+            .Some(v) => dc_obj.push("edge_version", thirtyfour.protocol.val_str(v)),
+            .None => dc_obj.push("edge_version", .Null),
+        }
+        root.push("direct_chrome", dc_obj.finish())
 
         let browsers_arr: Vec<std.json.Value> = Vec.new<std.json.Value>()
         for pair in browser_versions {
@@ -245,6 +292,12 @@ priv fn cmd_doctor(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     b.push_str("thirtyfour doctor (${thirtyfour.protocol.VERSION})\n")
     b.push_str(
         "platform: ${host_os_str(platform.os)}/${host_arch_str(platform.arch)} (chrome=${platform.chrome_platform()}, edge=${platform.edge_platform()})\n",
+    )
+    let dc_state: str = if direct_ready { "ready" } else { "not ready" }
+    let dc_chrome_s: str = chrome_ver ?? "not found"
+    let dc_edge_s: str = edge_ver ?? "not found"
+    b.push_str(
+        "direct_chrome: $dc_state (default for: chrome, chromium, edge; zero chromedriver required; chrome=$dc_chrome_s, edge=$dc_edge_s)\n",
     )
     b.push_str("cache_dir: $cache_dir\n")
     b.push_str("browsers:\n")

@@ -44,6 +44,103 @@ impl<E: std.Show> std.Show for WebDriverRunError<E> {
     }
 }
 
+/// Options controlling managed browser launch via `WebDriver.managed_auto` and `run_managed_with`.
+///
+/// By default (`force_webdriver: false`), Chrome/Chromium/Edge launch directly over
+/// Chrome DevTools Protocol (`thirtyfour.chrome`, zero `chromedriver`). Firefox, Safari,
+/// W3C BiDi (`webSocketUrl`), `debuggerAddress`, and `force_webdriver: true` automatically
+/// route through `thirtyfour.manager.WebDriverManager`.
+pub struct ManagedOptions {
+    pub force_webdriver: bool = false,
+    pub config: thirtyfour.protocol.WebDriverConfig = thirtyfour.protocol.WebDriverConfig.default(),
+    pub chrome_binary: Option<str> = .None,
+    pub user_data_dir: Option<str> = .None,
+    pub startup_timeout_ms: Option<u64> = .None,
+    pub shutdown_timeout_ms: Option<u64> = .None,
+    pub manager_builder: Option<thirtyfour.manager.WebDriverManagerBuilder> = .None,
+}
+
+/// Construct default `ManagedOptions` (Direct Chrome enabled for Chrome/Chromium/Edge).
+pub fn ManagedOptions.default() -> ManagedOptions {
+    ManagedOptions {}
+}
+
+/// Release any attached `WebDriverManagerBuilder` handles held by `options`.
+pub fn ManagedOptions.release(move options: ManagedOptions) {
+    let ManagedOptions {
+        force_webdriver: _,
+        config: _,
+        chrome_binary: _,
+        user_data_dir: _,
+        startup_timeout_ms: _,
+        shutdown_timeout_ms: _,
+        manager_builder,
+    } = move options
+    if move manager_builder is .Some(b) {
+        b.release()
+    }
+}
+
+pub fn ManagedOptions.with_force_webdriver(
+    move options: ManagedOptions,
+    force_webdriver: bool,
+) -> ManagedOptions {
+    options.force_webdriver = force_webdriver
+    options
+}
+
+pub fn ManagedOptions.with_config(
+    move options: ManagedOptions,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> ManagedOptions {
+    options.config = config.clone()
+    options
+}
+
+pub fn ManagedOptions.with_chrome_binary(
+    move options: ManagedOptions,
+    binary: str,
+) -> ManagedOptions {
+    options.chrome_binary = .Some(binary.clone())
+    options
+}
+
+pub fn ManagedOptions.with_user_data_dir(
+    move options: ManagedOptions,
+    dir: str,
+) -> ManagedOptions {
+    options.user_data_dir = .Some(dir.clone())
+    options
+}
+
+pub fn ManagedOptions.with_startup_timeout_ms(
+    move options: ManagedOptions,
+    ms: u64,
+) -> ManagedOptions {
+    options.startup_timeout_ms = .Some(ms)
+    options
+}
+
+pub fn ManagedOptions.with_shutdown_timeout_ms(
+    move options: ManagedOptions,
+    ms: u64,
+) -> ManagedOptions {
+    options.shutdown_timeout_ms = .Some(ms)
+    options
+}
+
+pub fn ManagedOptions.with_manager_builder(
+    move options: ManagedOptions,
+    move builder: thirtyfour.manager.WebDriverManagerBuilder,
+) -> ManagedOptions {
+    let prev: Option<thirtyfour.manager.WebDriverManagerBuilder> =
+        std.mem.replace(mut options.manager_builder, .Some(move builder))
+    if move prev is .Some(old) {
+        old.release()
+    }
+    options
+}
+
 /// Linear WebDriver browser session handle (`ARCH-3`, `D-4`).
 ///
 /// Must be explicitly consumed via `WebDriver.quit(move d)`, `WebDriver.leak(move d)`,
@@ -53,6 +150,9 @@ pub linear struct WebDriver {
     priv lease: Option<thirtyfour.manager.DriverLease>,
     priv owned_manager: Option<thirtyfour.manager.WebDriverManager>,
     priv cleanup_profile: Option<str>,
+    priv direct_key: Option<str>,
+    priv direct_runtime: Option<Runtime>,
+    priv direct_log_sink: Option<thirtyfour.manager.DriverLogSink>,
     priv already_quit: bool,
 }
 
@@ -115,6 +215,9 @@ pub fn WebDriver.from_handle(handle: SessionHandle) -> WebDriver {
         lease: .None,
         owned_manager: .None,
         cleanup_profile: .None,
+        direct_key: .None,
+        direct_runtime: .None,
+        direct_log_sink: .None,
         already_quit: false,
     }
 }
@@ -150,6 +253,9 @@ pub fn WebDriver.new_with_config(
         lease: .None,
         owned_manager: .None,
         cleanup_profile: .None,
+        direct_key: .None,
+        direct_runtime: .None,
+        direct_log_sink: .None,
         already_quit: false,
     }
 }
@@ -217,20 +323,23 @@ pub fn WebDriver.managed_with_manager(
         lease: .Some(move lease),
         owned_manager: .None,
         cleanup_profile: move cleanup_profile,
+        direct_key: .None,
+        direct_runtime: .None,
+        direct_log_sink: .None,
         already_quit: false,
     }
 }
 
 /// Launch a managed browser session using a dedicated single-session
-/// `WebDriverManager` built from `builder` and live HTTP transport.
-pub fn WebDriver.managed_live_with_builder(
+/// `WebDriverManager` built from `builder`, explicit `WebDriverConfig`, and live HTTP transport.
+pub fn WebDriver.managed_live_with_builder_and_config(
     move builder: thirtyfour.manager.WebDriverManagerBuilder,
     capabilities: thirtyfour.protocol.Capabilities,
+    config: thirtyfour.protocol.WebDriverConfig,
 ) -> WebDriver
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { thirtyfour.protocol.WebDriverError } {
     let mgr: thirtyfour.manager.WebDriverManager = builder.build()
-    let config = thirtyfour.protocol.WebDriverConfig.default()
     let lease: thirtyfour.manager.DriverLease = try {
         mgr.acquire_driver(capabilities)?
     } catch {
@@ -287,8 +396,26 @@ pub fn WebDriver.managed_live_with_builder(
         lease: .Some(move lease),
         owned_manager: .Some(move mgr),
         cleanup_profile: move cleanup_profile,
+        direct_key: .None,
+        direct_runtime: .None,
+        direct_log_sink: .None,
         already_quit: false,
     }
+}
+
+/// Launch a managed browser session using a dedicated single-session
+/// `WebDriverManager` built from `builder` and live HTTP transport.
+pub fn WebDriver.managed_live_with_builder(
+    move builder: thirtyfour.manager.WebDriverManagerBuilder,
+    capabilities: thirtyfour.protocol.Capabilities,
+) -> WebDriver
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    WebDriver.managed_live_with_builder_and_config(
+        move builder,
+        capabilities,
+        thirtyfour.protocol.WebDriverConfig.default(),
+    )?
 }
 
 /// Plug-and-play managed browser session using default `WebDriverManagerBuilder`
@@ -302,6 +429,226 @@ pub fn WebDriver.managed_live(
         thirtyfour.manager.WebDriverManager.builder(),
         capabilities,
     )?
+}
+
+/// Launch Chrome/Chromium/Edge directly via CDP (`thirtyfour.chrome`, zero `chromedriver`),
+/// register it in `rt`, and return a `WebDriver` addressed at `direct://chrome-N`.
+pub fn WebDriver.managed_chrome_direct_with_options(
+    rt: Runtime,
+    capabilities: thirtyfour.protocol.Capabilities,
+    move launch_options: thirtyfour.chrome.LaunchOptions,
+    config: thirtyfour.protocol.WebDriverConfig = thirtyfour.protocol.WebDriverConfig.default(),
+) -> WebDriver
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let _ = capabilities
+    let thirtyfour.chrome.LaunchOptions {
+        browser: lo_browser,
+        binary: lo_binary,
+        headless: lo_headless,
+        user_data_dir: lo_user_data_dir,
+        extra_args: lo_extra_args,
+        prefs: lo_prefs,
+        accept_insecure_certs: lo_accept_insecure_certs,
+        startup_timeout_ms: lo_startup_timeout_ms,
+        shutdown_timeout_ms: lo_shutdown_timeout_ms,
+        log_sink: lo_log_sink,
+    } = move launch_options
+    let (direct_sink, final_log_sink): (
+        thirtyfour.manager.DriverLogSink,
+        Option<thirtyfour.manager.DriverLogSink>,
+    ) = match move lo_log_sink {
+        .Some(existing) => {
+            let shared: thirtyfour.manager.DriverLogSink = existing.share()
+            (move shared, .Some(move existing))
+        },
+        .None => {
+            let fresh = thirtyfour.manager.DriverLogSink.new()
+            let shared: thirtyfour.manager.DriverLogSink = fresh.share()
+            (move fresh, .Some(move shared))
+        },
+    }
+    let resolved_launch = thirtyfour.chrome.LaunchOptions {
+        browser: lo_browser,
+        binary: move lo_binary,
+        headless: lo_headless,
+        user_data_dir: move lo_user_data_dir,
+        extra_args: move lo_extra_args,
+        prefs: move lo_prefs,
+        accept_insecure_certs: lo_accept_insecure_certs,
+        startup_timeout_ms: lo_startup_timeout_ms,
+        shutdown_timeout_ms: lo_shutdown_timeout_ms,
+        log_sink: move final_log_sink,
+    }
+    let sess_res: Result<thirtyfour.chrome.DirectSession, thirtyfour.protocol.WebDriverError> = try {
+        .Ok(thirtyfour.chrome.DirectSession.launch(move resolved_launch)?)
+    } catch {
+        err => .Err(err),
+    }
+    let sess: thirtyfour.chrome.DirectSession = match move sess_res {
+        .Ok(s) => move s,
+        .Err(err) => {
+            direct_sink.release()
+            fail err
+        },
+    }
+    let sid_str: str = sess.session_id.clone()
+    let neg_caps: thirtyfour.protocol.Capabilities = sess.negotiated_capabilities()
+    let (key, server_url): (str, str) = rt.register_session(move sess)
+    let handle = SessionHandle.new(
+        server_url,
+        thirtyfour.protocol.SessionId.new(sid_str),
+        neg_caps,
+        config,
+        .None,
+    )
+    WebDriver {
+        handle: move handle,
+        lease: .None,
+        owned_manager: .None,
+        cleanup_profile: .None,
+        direct_key: .Some(move key),
+        direct_runtime: .Some(rt.share()),
+        direct_log_sink: .Some(move direct_sink),
+        already_quit: false,
+    }
+}
+
+/// Launch Chrome/Chromium/Edge directly via CDP using `LaunchOptions.from_capabilities(capabilities)`.
+pub fn WebDriver.managed_chrome_direct(
+    rt: Runtime,
+    capabilities: thirtyfour.protocol.Capabilities,
+    config: thirtyfour.protocol.WebDriverConfig = thirtyfour.protocol.WebDriverConfig.default(),
+) -> WebDriver
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let launch_options: thirtyfour.chrome.LaunchOptions =
+        thirtyfour.chrome.LaunchOptions.from_capabilities(capabilities)?
+    WebDriver.managed_chrome_direct_with_options(rt, capabilities, move launch_options, config)?
+}
+
+/// Automatically select Direct Chrome CDP (default for Chrome/Chromium/Edge unless
+/// BiDi `webSocketUrl`, `debuggerAddress`, or `options.force_webdriver` is requested)
+/// or managed W3C WebDriver (`chromedriver`/`geckodriver`/`msedgedriver`).
+pub fn WebDriver.managed_auto(
+    rt: Runtime,
+    capabilities: thirtyfour.protocol.Capabilities,
+    move options: ManagedOptions = ManagedOptions.default(),
+) -> WebDriver
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let ManagedOptions {
+        force_webdriver,
+        config,
+        chrome_binary,
+        user_data_dir,
+        startup_timeout_ms,
+        shutdown_timeout_ms,
+        manager_builder,
+    } = move options
+    if thirtyfour.chrome.should_use_direct_chrome(capabilities, force_webdriver) {
+        if move manager_builder is .Some(b) {
+            b.release()
+        }
+        let launch_options: thirtyfour.chrome.LaunchOptions =
+            thirtyfour.chrome.LaunchOptions.from_capabilities(capabilities)?
+        if chrome_binary is .Some(bin) {
+            launch_options.binary = .Some(move bin)
+        }
+        if user_data_dir is .Some(dir) {
+            launch_options.user_data_dir = .Some(move dir)
+        }
+        if startup_timeout_ms is .Some(ms) {
+            launch_options.startup_timeout_ms = ms
+        }
+        if shutdown_timeout_ms is .Some(ms) {
+            launch_options.shutdown_timeout_ms = ms
+        }
+        return WebDriver.managed_chrome_direct_with_options(
+            rt,
+            capabilities,
+            move launch_options,
+            config,
+        )?
+    }
+    let builder: thirtyfour.manager.WebDriverManagerBuilder = match move manager_builder {
+        .Some(b) => move b,
+        .None => thirtyfour.manager.WebDriverManager.builder(),
+    }
+    let effective_caps: thirtyfour.protocol.Capabilities = capabilities.clone()
+    if chrome_binary is .Some(bin) {
+        let browser_res: Result<thirtyfour.manager.BrowserKind, thirtyfour.manager.Error> = try {
+            .Ok(thirtyfour.manager.BrowserKind.from_capabilities(effective_caps)?)
+        } catch {
+            err => .Err(err),
+        }
+        match move browser_res {
+            .Ok(.Chrome) => {
+                effective_caps.set_browser_option(
+                    "goog:chromeOptions",
+                    "binary",
+                    thirtyfour.protocol.val_str(bin),
+                )
+            },
+            .Ok(.Edge) => {
+                effective_caps.set_browser_option(
+                    "ms:edgeOptions",
+                    "binary",
+                    thirtyfour.protocol.val_str(bin),
+                )
+            },
+            .Ok(.Firefox) | .Ok(.Safari) => {
+                builder.release()
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: "chrome_binary option is only supported for Chrome/Chromium/Edge",
+                }
+            },
+            .Err(err) => {
+                builder.release()
+                fail err.to_webdriver_error()
+            },
+        }
+    }
+    if user_data_dir is .Some(dir) {
+        let browser_res: Result<thirtyfour.manager.BrowserKind, thirtyfour.manager.Error> = try {
+            .Ok(thirtyfour.manager.BrowserKind.from_capabilities(effective_caps)?)
+        } catch {
+            err => .Err(err),
+        }
+        match move browser_res {
+            .Ok(.Chrome) => {
+                effective_caps.add_browser_str_list_item(
+                    "goog:chromeOptions",
+                    "args",
+                    "--user-data-dir=${dir}",
+                )
+            },
+            .Ok(.Edge) => {
+                effective_caps.add_browser_str_list_item(
+                    "ms:edgeOptions",
+                    "args",
+                    "--user-data-dir=${dir}",
+                )
+            },
+            .Ok(.Firefox) | .Ok(.Safari) => {
+                builder.release()
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: "user_data_dir option is only supported for Chrome/Chromium/Edge",
+                }
+            },
+            .Err(err) => {
+                builder.release()
+                fail err.to_webdriver_error()
+            },
+        }
+    }
+    if startup_timeout_ms is .Some(ms) {
+        builder = builder.ready_timeout_ms(ms)
+    }
+    if shutdown_timeout_ms is .Some(ms) {
+        builder = builder.shutdown_timeout_ms(ms)
+    }
+    WebDriver.managed_live_with_builder_and_config(move builder, effective_caps, config)?
 }
 
 pub fn WebDriver.handle(d: WebDriver) -> SessionHandle {
@@ -359,14 +706,22 @@ pub fn WebDriver.is_quit(d: WebDriver) -> bool {
     d.already_quit
 }
 
-/// Send `DELETE /session/{id}` if not already sent, marking `already_quit = true`
-/// so a subsequent `WebDriver.quit(move d)` skips duplicate session deletion while
-/// still releasing any managed driver lease cleanly.
+/// Send `DELETE /session/{id}` (or close the Direct Chrome session) if not already sent,
+/// marking `already_quit = true` so a subsequent `WebDriver.quit(move d)` skips duplicate
+/// session deletion while still releasing any managed driver lease or runtime reference cleanly.
 pub fn WebDriver.close_session(
     mut d: WebDriver,
-) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+) needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
     if d.already_quit {
         return
+    }
+    if d.direct_key is .Some(key) {
+        if d.direct_runtime is .Some(rt) {
+            d.already_quit = true
+            rt.close_session(key)?
+            return
+        }
     }
     let _ = d.handle.cmd(.DeleteSession)?
     d.already_quit = true
@@ -376,9 +731,28 @@ pub fn WebDriver.driver_id(d: WebDriver) -> Option<thirtyfour.manager.DriverId> 
     d.handle.driver_id()
 }
 
-/// Drain newly emitted stdout/stderr lines from the managed driver subprocess
-/// into its `DriverLogSink` (no-op for externally managed sessions).
-pub fn WebDriver.drain_driver_logs(d: WebDriver) needs { std.sys.Fs } {
+/// Return the profile directory path for a Direct Chrome session, or `.None`
+/// for non-Direct sessions.
+pub fn WebDriver.direct_profile_dir(d: WebDriver) -> Option<str> {
+    if d.direct_key is .Some(key) {
+        if d.direct_runtime is .Some(rt) {
+            return rt.session_profile_dir(key)
+        }
+    }
+    .None
+}
+
+/// Drain newly emitted stdout/stderr lines from the managed driver or Direct Chrome
+/// browser subprocess into its `DriverLogSink` (no-op for externally managed sessions).
+pub fn WebDriver.drain_driver_logs(
+    d: WebDriver,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    if d.direct_key is .Some(key) {
+        if d.direct_runtime is .Some(rt) {
+            rt.drain_session_logs(key)
+            return
+        }
+    }
     if d.lease is .Some(lease) {
         lease.drain_logs()
     }
@@ -387,6 +761,9 @@ pub fn WebDriver.drain_driver_logs(d: WebDriver) needs { std.sys.Fs } {
 /// Return a shared handle to this managed driver's `DriverLogSink`, or `.None`
 /// for externally managed sessions. Callers must release the returned sink.
 pub fn WebDriver.driver_log_sink(d: WebDriver) -> Option<thirtyfour.manager.DriverLogSink> {
+    if d.direct_log_sink is .Some(sink) {
+        return .Some(sink.share())
+    }
     match d.lease {
         .Some(lease) => .Some(lease.log_sink.share()),
         .None => .None,
@@ -431,16 +808,59 @@ priv fn release_managed_resources(
     }
 }
 
-/// Close the browser session (`DELETE /session/{id}`) and release any managed
-/// driver lease cleanly (`ARCH-3`, `D-4`).
+/// Close the browser session (`DELETE /session/{id}` or Direct Chrome `DirectSession.close`)
+/// and release any managed driver lease or runtime handle cleanly (`ARCH-3`, `D-4`).
 ///
-/// Even if `DELETE /session/{id}` fails, any managed driver lease is still
+/// Even if session close fails, any managed driver lease or runtime handle is still
 /// released so no subprocess leaks, and the combined error is propagated.
 pub fn WebDriver.quit(
     move d: WebDriver,
 ) needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
   fails { thirtyfour.protocol.WebDriverError } {
-    let WebDriver { handle, lease, owned_manager, cleanup_profile, already_quit } = move d
+    let WebDriver {
+        handle,
+        lease,
+        owned_manager,
+        cleanup_profile,
+        direct_key,
+        direct_runtime,
+        direct_log_sink,
+        already_quit,
+    } = move d
+    if move direct_log_sink is .Some(sink) {
+        sink.release()
+    }
+    if move direct_runtime is .Some(rt) {
+        let close_err: Option<thirtyfour.protocol.WebDriverError> = if !already_quit {
+            if direct_key is .Some(key) {
+                try {
+                    rt.close_session(key)?
+                    .None
+                } catch {
+                    err => .Some(err),
+                }
+            } else {
+                .None
+            }
+        } else {
+            .None
+        }
+        rt.release_ref()
+        let rel_err: Option<thirtyfour.protocol.WebDriverError> =
+            release_managed_resources(move lease, move owned_manager, .None, .None)
+        match move close_err {
+            .Some(ce) => match move rel_err {
+                .Some(re) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                    msg: "${std.text.show(ce)}; resource release also failed: ${std.text.show(re)}",
+                },
+                .None => fail ce,
+            },
+            .None => match move rel_err {
+                .Some(re) => fail re,
+                .None => return,
+            },
+        }
+    }
     let session_closed: bool = already_quit
     let delete_err: Option<thirtyfour.protocol.WebDriverError> = if !session_closed {
         try {
@@ -477,13 +897,29 @@ pub fn WebDriver.quit(
     }
 }
 
-/// Drop the `WebDriver` without sending `DELETE /session/{id}`, while still
-/// releasing any managed driver lease handle (`ARCH-3`, `D-4`).
+/// Drop the `WebDriver` without sending `DELETE /session/{id}` (or closing the
+/// Direct Chrome session in `Runtime`), while still releasing any managed driver
+/// lease or runtime reference handle (`ARCH-3`, `D-4`).
 pub fn WebDriver.leak(
     move d: WebDriver,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
   fails { thirtyfour.protocol.WebDriverError } {
-    let WebDriver { handle: _, lease, owned_manager, cleanup_profile: _, already_quit: _ } = move d
+    let WebDriver {
+        handle: _,
+        lease,
+        owned_manager,
+        cleanup_profile: _,
+        direct_key: _,
+        direct_runtime,
+        direct_log_sink,
+        already_quit: _,
+    } = move d
+    if move direct_log_sink is .Some(sink) {
+        sink.release()
+    }
+    if move direct_runtime is .Some(rt) {
+        rt.release_ref()
+    }
     let release_err: Option<thirtyfour.protocol.WebDriverError> =
         release_managed_resources(move lease, move owned_manager, .None, .None)
     if move release_err is .Some(re) {

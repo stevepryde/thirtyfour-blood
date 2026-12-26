@@ -4,13 +4,13 @@ Pure Blood `0.0.22` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C F
 
 ## Agent Review Checklist (Paste Into Project Agent Instructions)
 
-- Use `thirtyfour.WebDriver.managed_live(...)` (or `WebDriver.managed_with_manager`) for local browsers; use `WebDriver.new(...)` or `WebDriver.builder(...)` only for remote Selenium/Grid servers.
+- Use `thirtyfour.Managed` + `thirtyfour.run_managed(caps, ...)` (or `run_managed_with(caps, options, ...)`) for local browsers: Chrome/Chromium/Edge launch directly over CDP (`thirtyfour.chrome`, zero `chromedriver`) with Playwright-style `BrowserContext` isolation, while Firefox, Safari, BiDi (`caps.enable_bidi()`), `debuggerAddress`, and `ManagedOptions.default().with_force_webdriver(true)` route automatically to `thirtyfour.manager`. Use `WebDriver.new(...)` or `WebDriver.builder(...)` only for remote Selenium/Grid servers.
 - Use `driver.query(...)` / `elem.query(...)` for normal lookup. Reserve `find()` / `find_all()` for intentional one-shot lookups.
 - End unique queries with `.single()`, use `.first()` only when picking from multiple allowed matches, and add `.desc(...)` to important queries.
 - Prefer `thirtyfour.protocol.By.Testid(...)` first, then stable semantic `By.Css(...)`; avoid generated classes, fragile DOM-position chains, and `By.XPath(...)` when CSS suffices.
 - Never use fixed sleeps for page readiness. Wait with `query(...)`, `click_when_ready()`, or `elem.wait_until()`.
 - Scope queries through container elements or `Component` structs (generated with `thirtyfour component-gen`), and always call `.release()` on `ElementResolverSingle`, `ElementResolverMulti`, `FailureArtifactCollector`, `StatusSink`, and `DriverLogSink`.
-- Wrap tests in `thirtyfour.run_browser_test(setup_fn, test_fn)` so linear `WebDriver` cleanup (`WebDriver.quit(move driver)`) runs on every path and preserves both body and cleanup failures (`BrowserTestError.BodyAndCleanup`).
+- Wrap tests in `thirtyfour.run_managed(...)` / `run_managed_with(...)` / `run_browser_test(...)` so linear `WebDriver` cleanup (`WebDriver.quit(move driver)`) runs on every path and preserves both body and cleanup failures (`BrowserTestError.BodyAndCleanup`).
 - On failure, capture bounded diagnostics before cleanup via `FailureArtifactCollector.new(driver)` + `collector.capture_with_driver(driver)` + `artifacts.format_report()` (which prints PNG byte length only — never raw bytes or base64).
 - Never share one `WebDriver` session across independent concurrent flows; share a `WebDriverManager` to launch separate sessions per task.
 - Keep Chromium-only CDP (`thirtyfour.cdp`) and cross-browser BiDi (`thirtyfour.bidi`) behind small boundaries, opt BiDi in via `caps.enable_bidi()`, and always consume linear WebSocket sessions via `detach()`/`close()`.
@@ -22,15 +22,13 @@ Pure Blood `0.0.22` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C F
 namespace my_app.tests
 
 pub fn saves_profile_settings() -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
-    needs { thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    needs { thirtyfour.DirectRuntime, thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
     let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
     caps.set_headless()
     let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
 
-    thirtyfour.run_browser_test(
-        || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-            try thirtyfour.WebDriver.managed_live(raw_caps)
-        },
+    thirtyfour.run_managed(
+        raw_caps,
         |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
             let collector: thirtyfour.FailureArtifactCollector =
                 thirtyfour.FailureArtifactCollector.new(driver)
@@ -95,6 +93,7 @@ pub fn saves_profile_settings() -> Result<(), thirtyfour.BrowserTestError<thirty
 - `thirtyfour component-gen <input.blood> [--out <output.blood> | --check <existing.blood>]`
 - `thirtyfour version` / `thirtyfour help`
 
-### Protocols
-- **CDP (`thirtyfour.cdp`, Chromium-only):** 12 domains (`browser`, `dom`, `emulation`, `fetch`, `input`, `log`, `network`, `page`, `performance`, `runtime`, `storage` [`ClearDataForOrigin`, `ClearCookies`], `target`) + `send_raw` (for commands outside the curated set such as `Storage.getCookies` / `Storage.setCookies`). HTTP via `driver.cdp()`, WebSocket flat-mode via `driver.cdp_connect()?`, element bridges via `elem.cdp_remote_object_id()?` and `elem.cdp_backend_node_id()?`.
+### Protocols & Direct Chrome
+- **Direct Chrome (`thirtyfour.chrome`, default for Chrome/Chromium/Edge):** Zero `chromedriver` via `thirtyfour.Managed` + `thirtyfour.run_managed(...)` (or explicit `Runtime` + `WebDriverHttp.Auto(rt)` + `WebDriver.managed_auto(...)`). Supports `driver.is_direct_chrome()`, `driver.create_browser_context()`, `driver.new_tab_in_context(ctx)`, `driver.dispose_browser_context(ctx)`, and `driver.set_file_input_files(elem, files)`. Opt back into classic `chromedriver` with `ManagedOptions.default().with_force_webdriver(true)`.
+- **CDP (`thirtyfour.cdp`, Chromium-only):** 12 domains (`browser`, `dom`, `emulation`, `fetch`, `input`, `log`, `network`, `page`, `performance`, `runtime`, `storage` [`ClearDataForOrigin`, `ClearCookies`], `target`) + `send_raw` (for commands outside the curated set such as `Storage.getCookies` / `Storage.setCookies`). Command bridge via `driver.cdp()`, WebSocket flat-mode via `driver.cdp_connect()?`, element bridges via `elem.cdp_remote_object_id()?` and `elem.cdp_backend_node_id()?`.
 - **BiDi (`thirtyfour.bidi`, cross-browser):** 11 modules (`session`, `browser`, `browsingContext` [13 commands including `setBypassCSP`, 14 events], `emulation`, `input`, `log`, `network`, `permissions`, `script`, `storage`, `webExtension`; 63 commands, 24 events) + `send_raw`. Opt in via `caps.enable_bidi()`, connect via `driver.bidi_connect()?`, use refcounted `subscribe`/`unsubscribe` and `next_event`/`next_event_for`, close via `bidi.close()`.

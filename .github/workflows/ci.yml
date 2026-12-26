@@ -42,6 +42,7 @@ jobs:
             thirtyfour.manager \
             thirtyfour.cdp \
             thirtyfour.bidi \
+            thirtyfour.chrome \
             thirtyfour \
             thirtyfour.cli \
             example.basic_wikipedia \
@@ -49,7 +50,8 @@ jobs:
             example.components \
             example.cdp_devtools \
             example.bidi_events \
-            example.remote_and_options
+            example.remote_and_options \
+            example.direct_chrome_contexts
 
       - name: Run unit and mock test suite
         run: BLOOD_NO_VERDICT_CACHE=1 blood test

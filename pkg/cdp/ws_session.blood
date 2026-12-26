@@ -312,9 +312,32 @@ pub fn Session.initial_target_id(s: Session) -> Option<TargetId> {
     s.initial_target_id.clone()
 }
 
+/// Return the default per-command timeout in milliseconds for CDP sends.
+pub fn Session.command_timeout_ms(s: Session) -> u64 {
+    s.command_timeout_ms
+}
+
 /// Update the default per-command timeout in milliseconds for subsequent CDP sends.
 pub fn Session.set_command_timeout_ms(mut s: Session, timeout_ms: u64) {
     s.command_timeout_ms = timeout_ms
+}
+
+/// Attach in flat mode to `target_id`, make it the active target session, and
+/// detach any previously attached target session (no-op if already attached to `target_id`).
+pub fn Session.switch_target(
+    mut s: Session,
+    target_id: TargetId,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    if s.initial_target_id == .Some(target_id.clone()) && s.session_id is .Some(_) {
+        return
+    }
+    let prev_sid: Option<SessionId> = s.session_id.clone()
+    let new_sid: SessionId = s.attach_target(target_id)?
+    s.session_id = .Some(move new_sid)
+    s.initial_target_id = .Some(target_id.clone())
+    if prev_sid is .Some(old) {
+        s.detach_session(old)?
+    }
 }
 
 /// Number of buffered unsolicited CDP events waiting in the FIFO queue.

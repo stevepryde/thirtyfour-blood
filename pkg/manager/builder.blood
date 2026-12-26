@@ -221,6 +221,17 @@ pub fn WebDriverManagerBuilder.log_sink(move b: WebDriverManagerBuilder, move si
     b
 }
 
+/// Release any `StatusSink` or `DriverLogSink` handles held by `b` without building a manager.
+pub fn WebDriverManagerBuilder.release(move b: WebDriverManagerBuilder) {
+    let WebDriverManagerBuilder { config: _, status_sink, log_sink } = move b
+    if move status_sink is .Some(s) {
+        s.release()
+    }
+    if move log_sink is .Some(l) {
+        l.release()
+    }
+}
+
 /// Build the `WebDriverManager`, filling in the default cache directory,
 /// temporary log directory, and host platform snapshot.
 pub fn WebDriverManagerBuilder.build(move b: WebDriverManagerBuilder) -> WebDriverManager needs { std.sys.Env } {

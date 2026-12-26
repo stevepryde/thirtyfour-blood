@@ -590,13 +590,40 @@ pub fn WebDriver.cdp(d: WebDriver) -> CdpClient {
 }
 
 /// Upgrade this Chromium session to a WebSocket flat-mode `thirtyfour.cdp.Session`.
+///
+/// On Direct Chrome sessions (`direct://`), automatically attaches/switches the
+/// new CDP WebSocket session to the currently selected WebDriver window/tab target
+/// (detaching the default initial target if different).
 pub fn WebDriver.cdp_connect(
     d: WebDriver,
     config: thirtyfour.cdp.SessionConfig = thirtyfour.cdp.SessionConfig.default(),
 ) -> thirtyfour.cdp.Session
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { thirtyfour.protocol.WebDriverError } {
-    thirtyfour.cdp.Session.connect(d.handle.capabilities, config)?
+    let active_tid_opt: Option<thirtyfour.cdp.TargetId> = if d.is_direct_chrome() {
+        let handle: str = d.window()?.handle
+        if !handle.is_empty() {
+            .Some(thirtyfour.cdp.TargetId.new(handle))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    let sess: thirtyfour.cdp.Session = thirtyfour.cdp.Session.connect(d.handle.capabilities, config)?
+    if active_tid_opt is .Some(target_id) {
+        let switch_res: Result<(), thirtyfour.cdp.Error> = try {
+            sess.switch_target(target_id)?
+            .Ok(())
+        } catch {
+            err => .Err(err),
+        }
+        if move switch_res is .Err(err) {
+            sess.abort()
+            fail err.to_webdriver_error()
+        }
+    }
+    move sess
 }
 
 /// Open a W3C WebDriver BiDi WebSocket session using this session's `webSocketUrl` capability.
@@ -617,4 +644,197 @@ pub fn WebDriver.firefox_tools(d: WebDriver) -> FirefoxTools {
 /// Create a `ChromeDevTools` extension helper for this session.
 pub fn WebDriver.chrome_devtools(d: WebDriver) -> ChromeDevTools {
     ChromeDevTools.new(d.handle)
+}
+
+/// Return `true` when this `WebDriver` is backed by the in-process Direct Chrome CDP
+/// backend (`direct://...`, zero `chromedriver`).
+pub fn WebDriver.is_direct_chrome(d: WebDriver) -> bool {
+    d.handle.server_url.starts_with("direct://")
+}
+
+/// Create an isolated Playwright-style `BrowserContext` (separate cookies, storage,
+/// and cache) on a Direct Chrome session.
+pub fn WebDriver.create_browser_context(
+    d: WebDriver,
+) -> thirtyfour.cdp.BrowserContextId needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    if !d.is_direct_chrome() {
+        fail thirtyfour.protocol.WebDriverError.UnsupportedOperation {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "create_browser_context is only supported on Direct Chrome sessions",
+            ),
+        }
+    }
+    let req = thirtyfour.protocol.RequestData {
+        method: .Post,
+        uri: "/session/${d.handle.session_id.id}/thirtyfour/browser_context/create",
+        body: .Some(thirtyfour.protocol.obj_empty()),
+    }
+    let val: std.json.Value = d.handle.cmd_raw(req)?.value_json()?
+    if val.is_object() {
+        if val.get_view("browserContextId") is .Some(bv) {
+            if bv.as_str() is .Some(id) {
+                if !std.text.trim(id).is_empty() {
+                    return thirtyfour.cdp.BrowserContextId.new(id)
+                }
+            }
+        }
+    }
+    fail thirtyfour.protocol.WebDriverError.Json {
+        msg: "expected non-empty 'browserContextId' in create_browser_context response",
+    }
+}
+
+/// Dispose an isolated `BrowserContext` created via `create_browser_context`.
+pub fn WebDriver.dispose_browser_context(
+    d: WebDriver,
+    context_id: thirtyfour.cdp.BrowserContextId,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    if !d.is_direct_chrome() {
+        fail thirtyfour.protocol.WebDriverError.UnsupportedOperation {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "dispose_browser_context is only supported on Direct Chrome sessions",
+            ),
+        }
+    }
+    if std.text.trim(context_id.id).is_empty() {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "dispose_browser_context requires a non-empty browserContextId",
+            ),
+        }
+    }
+    let body = std.json.object()
+    body.push("browserContextId", thirtyfour.protocol.val_str(context_id.id))
+    let req = thirtyfour.protocol.RequestData {
+        method: .Post,
+        uri: "/session/${d.handle.session_id.id}/thirtyfour/browser_context/dispose",
+        body: .Some(body.finish()),
+    }
+    let _ = d.handle.cmd_raw(req)?
+}
+
+/// Open a new tab inside an isolated `BrowserContext` and return its `WindowHandle`.
+pub fn WebDriver.new_tab_in_context(
+    d: WebDriver,
+    context_id: thirtyfour.cdp.BrowserContextId,
+) -> thirtyfour.protocol.WindowHandle needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    if !d.is_direct_chrome() {
+        fail thirtyfour.protocol.WebDriverError.UnsupportedOperation {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "new_tab_in_context is only supported on Direct Chrome sessions",
+            ),
+        }
+    }
+    if std.text.trim(context_id.id).is_empty() {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "new_tab_in_context requires a non-empty browserContextId",
+            ),
+        }
+    }
+    let body = std.json.object()
+    body.push("browserContextId", thirtyfour.protocol.val_str(context_id.id))
+    let req = thirtyfour.protocol.RequestData {
+        method: .Post,
+        uri: "/session/${d.handle.session_id.id}/thirtyfour/browser_context/new_tab",
+        body: .Some(body.finish()),
+    }
+    let wh: thirtyfour.protocol.WindowHandle = parse_new_window_handle(
+        d.handle.cmd_raw(req)?.value_json()?,
+    )?
+    if std.text.trim(wh.handle).is_empty() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected non-empty window handle from new_tab_in_context",
+        }
+    }
+    move wh
+}
+
+priv fn has_forbidden_file_path_byte(path: str) -> bool {
+    let n: u64 = path.len()
+    for i in 0u64..n {
+        let b: u8 = path.byte(i)
+        if b == 10u8 || b == 13u8 || b == 0u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Set one or more file paths on an `<input type="file">` element (works on both
+/// Direct Chrome CDP and W3C WebDriver backends).
+///
+/// Validates file paths (non-empty, non-whitespace, no `\n`/`\r`/`\0`), verifies
+/// session ownership, and confirms the target is an `<input type="file">` (with
+/// `multiple` when setting more than one file) before sending any keys.
+pub fn WebDriver.set_file_input_files(
+    d: WebDriver,
+    elem: WebElement,
+    files: Vec<str>,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    if files.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "set_file_input_files requires at least one file path",
+            ),
+        }
+    }
+    for f in files {
+        if std.text.trim(f).is_empty() {
+            fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+                info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                    "set_file_input_files file path must not be empty or whitespace-only",
+                ),
+            }
+        }
+        if has_forbidden_file_path_byte(f) {
+            fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+                info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                    "set_file_input_files file path must not contain newline, carriage return, or NUL bytes",
+                ),
+            }
+        }
+    }
+    if elem.handle.server_url != d.handle.server_url || elem.handle.session_id != d.handle.session_id {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "set_file_input_files element does not belong to this WebDriver session",
+            ),
+        }
+    }
+    if elem.is_shadow_root {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "set_file_input_files requires an <input type=\"file\"> element, not a shadow root",
+            ),
+        }
+    }
+    let synced: WebElement = d.sync_element(elem)
+    let tag: str = std.text.lower(synced.tag_name()?)
+    if tag != "input" {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "set_file_input_files requires an <input type=\"file\"> element, got <$tag>",
+            ),
+        }
+    }
+    let input_type: Option<str> = synced.prop("type")?
+    if input_type != .Some("file") {
+        fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "set_file_input_files requires an <input type=\"file\"> element",
+            ),
+        }
+    }
+    if files.len() > 1u64 {
+        if synced.attr("multiple")?.is_none() {
+            fail thirtyfour.protocol.WebDriverError.InvalidArgument {
+                info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                    "set_file_input_files with multiple files requires the 'multiple' attribute",
+                ),
+            }
+        }
+    }
+    let joined: str = std.text.join(files, "\n")
+    synced.send_keys(thirtyfour.protocol.TypingData.from_str(joined))?
 }

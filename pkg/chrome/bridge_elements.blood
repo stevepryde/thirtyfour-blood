@@ -102,7 +102,6 @@ pub fn DirectSession.register_element_on(
     oid: thirtyfour.cdp.RemoteObjectId,
     is_shadow: bool,
 ) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
-    let cur_fid: str = s.current_frame_id()
     let describe_cmd = thirtyfour.cdp.DomDescribeNode {
         object_id: .Some(oid.clone()),
         depth: .Some(0i32),
@@ -143,6 +142,12 @@ pub fn DirectSession.register_element_on(
         )
     }
 
+    // Drain any buffered navigation events (e.g. Page.frameNavigated that arrived while
+    // finding/describing this element on a freshly navigated page) BEFORE inserting the
+    // new handle so an earlier navigation event cannot retroactively purge it.
+    s.drain_internal_events()
+    let eff_fid: str = s.current_frame_id()
+
     let tag: str = if is_shadow { "s" } else { "e" }
     let dedup_key: str = "${s.active_target_id.id}|${cdp_sid.id}|${bnid}|${tag}"
     if s.node_to_elem.lookup(dedup_key) is .Some(existing_id) {
@@ -157,7 +162,7 @@ pub fn DirectSession.register_element_on(
                 object_id: oid.clone(),
                 target_id: s.active_target_id.clone(),
                 session_id: cdp_sid.clone(),
-                frame_id: cur_fid,
+                frame_id: eff_fid,
                 backend_node_id: bnid,
                 is_shadow,
             },
@@ -178,7 +183,7 @@ pub fn DirectSession.register_element_on(
             object_id: oid.clone(),
             target_id: s.active_target_id.clone(),
             session_id: cdp_sid.clone(),
-            frame_id: cur_fid,
+            frame_id: eff_fid,
             backend_node_id: bnid,
             is_shadow,
         },

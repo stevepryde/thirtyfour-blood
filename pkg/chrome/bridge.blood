@@ -240,6 +240,7 @@ pub linear struct DirectSession {
     pub pointer_states: std.Map<str, PointerSourceState>,
     pub key_states: std.Map<str, KeySourceState>,
     pub pressed_inputs: Vec<PressedInput>,
+    pub active_request_timeout_ms: Option<u64>,
 }
 
 priv fn extract_browser_version_str(product: str) -> str {
@@ -457,6 +458,7 @@ pub fn DirectSession.launch(
         pointer_states: std.Map.new<str, PointerSourceState>(),
         key_states: std.Map.new<str, KeySourceState>(),
         pressed_inputs: Vec.new<PressedInput>(),
+        active_request_timeout_ms: .None,
     }
     sess.drain_internal_events()
     move sess
@@ -878,7 +880,9 @@ pub fn DirectSession.send_or_dialog(
 ) -> Option<std.json.Value>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { BridgeError } {
-    s.send_or_dialog_opt(sid, method, params, .Some(timeout_ms))?
+    let cap_ms: u64 = s.cdp.command_timeout_ms()
+    let eff_ms: u64 = if cap_ms > 0u64 { std.num.min<u64>(timeout_ms, cap_ms) } else { timeout_ms }
+    s.send_or_dialog_opt(sid, method, params, .Some(eff_ms))?
 }
 
 /// Dispatch a W3C WebDriver Classic (or extension) request in-process over CDP.
@@ -909,6 +913,28 @@ pub fn DirectSession.dispatch(
         .Ok(val) => w3c_ok(val),
         .Err(err) => bridge_err_to_wire(err),
     }
+}
+
+/// Dispatch a W3C WebDriver Classic (or extension) request in-process over CDP,
+/// applying `timeout_ms` (or `120_000` when `0`) as the CDP command timeout for
+/// the duration of the dispatch and restoring the previous timeout before returning.
+pub fn DirectSession.dispatch_with_timeout(
+    mut s: DirectSession,
+    method: thirtyfour.protocol.RequestMethod,
+    path: str,
+    body_opt: Option<str>,
+    timeout_ms: u64,
+) -> (u16, str)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let prev_ms: u64 = s.cdp.command_timeout_ms()
+    let prev_req: Option<u64> = s.active_request_timeout_ms
+    let eff_ms: u64 = if timeout_ms == 0u64 { 120_000u64 } else { timeout_ms }
+    s.cdp.set_command_timeout_ms(eff_ms)
+    s.active_request_timeout_ms = .Some(eff_ms)
+    let res: (u16, str) = s.dispatch(method, path, body_opt)
+    s.cdp.set_command_timeout_ms(prev_ms)
+    s.active_request_timeout_ms = prev_req
+    move res
 }
 
 // ---------------------------------------------------------------------------
@@ -1097,6 +1123,7 @@ pub fn DirectSession.close(
         pointer_states: _,
         key_states: _,
         pressed_inputs: _,
+        active_request_timeout_ms: _,
     } = move s
     let total_budget_ms: u64 = proc.shutdown_timeout_ms
     let shutdown_deadline_ns: u64 = std.u64.saturating_add(

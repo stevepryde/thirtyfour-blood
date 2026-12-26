@@ -319,10 +319,35 @@ test "driver cache-dir, list, clean, and doctor in isolated TempDir" {
         assert list_json.get_view("drivers").is_some()
 
         // doctor (text + --json)
+        let expected_chrome_bin: Option<str> = try {
+            .Some(thirtyfour.chrome.resolve_browser_binary(.Chrome, .None)?)
+        } catch {
+            err => {
+                let _ = err
+                .None
+            },
+        }
+        let expected_edge_bin: Option<str> = try {
+            .Some(thirtyfour.chrome.resolve_browser_binary(.Edge, .None)?)
+        } catch {
+            err => {
+                let _ = err
+                .None
+            },
+        }
+        let expected_direct_ready: bool = expected_chrome_bin.is_some() || expected_edge_bin.is_some()
+
         std.sys.Stdio.Capture.clear_stdout()
         assert run_cli(["doctor", "--cache-dir", cache_dir.clone()]) == EXIT_OK
         let doc_txt: str = std.sys.Stdio.Capture.stdout_text()?
         assert doc_txt.contains("thirtyfour doctor")
+        assert doc_txt.contains("direct_chrome:")
+        assert doc_txt.contains("default for: chrome, chromium, edge")
+        if expected_direct_ready {
+            assert doc_txt.contains("direct_chrome: ready")
+        } else {
+            assert doc_txt.contains("direct_chrome: not ready")
+        }
         assert doc_txt.contains("cached drivers (2):")
 
         std.sys.Stdio.Capture.clear_stdout()
@@ -331,6 +356,35 @@ test "driver cache-dir, list, clean, and doctor in isolated TempDir" {
         assert doc_json.get_view("platform").is_some()
         assert doc_json.get_view("browsers").is_some()
         assert doc_json.get_view("cached_drivers").is_some()
+        let dc_view = match doc_json.get_view("direct_chrome") {
+            .Some(v) => v,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert dc_view.get_view("ready") is .Some(rv) && rv.as_bool() == .Some(expected_direct_ready)
+        let def_arr = match dc_view.get_view("default_for") {
+            .Some(v) => v,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert def_arr.is_array() && def_arr.len() == 3u64
+        assert def_arr.at_view(0u64) is .Some(v0) && v0.as_str() == .Some("chrome")
+        assert def_arr.at_view(1u64) is .Some(v1) && v1.as_str() == .Some("chromium")
+        assert def_arr.at_view(2u64) is .Some(v2) && v2.as_str() == .Some("edge")
+        match expected_chrome_bin {
+            .Some(p) => assert dc_view.get_view("chrome_binary") is .Some(cb) && cb.as_str() == .Some(p),
+            .None => assert dc_view.get_view("chrome_binary") is .Some(cb) && cb.is_null(),
+        }
+        match expected_edge_bin {
+            .Some(p) => assert dc_view.get_view("edge_binary") is .Some(eb) && eb.as_str() == .Some(p),
+            .None => assert dc_view.get_view("edge_binary") is .Some(eb) && eb.is_null(),
+        }
+        assert dc_view.get_view("chrome_version").is_some()
+        assert dc_view.get_view("edge_version").is_some()
 
         // driver clean --browser chrome (must keep firefox, lock files, and sentinel!)
         std.sys.Stdio.Capture.clear_stdout()

@@ -3,9 +3,13 @@
 Use this checklist when asking a coding agent to write or review `thirtyfour` automation in Blood `0.0.22`. It is intentionally compact enough to paste into project-level agent instructions:
 
 ```text
-- Use WebDriver.managed_live(...) (or WebDriver.managed_with_manager) for local
-  browsers; use WebDriver.new(...) or WebDriver.builder(...) only when
-  connecting to a remote Selenium or Grid endpoint.
+- Use thirtyfour.Managed + thirtyfour.run_managed(...) (or run_managed_with)
+  for local browsers (Direct Chrome CDP by default for Chrome/Chromium/Edge;
+  automatic WebDriverManager fallback for Firefox, Safari, BiDi, or
+  force_webdriver). Use thirtyfour.with_managed_runtime(...) when managing
+  multiple drivers or when sessions might be leaked. Use WebDriver.new(...)
+  or WebDriver.builder(...) only when connecting to an externally managed
+  remote Selenium or Grid endpoint.
 - Use driver.query(...) / elem.query(...) for normal lookup. Use find() /
   find_all() only for intentional one-shot lookups.
 - End unique queries with .single(), and add .desc(...) to important queries.
@@ -32,7 +36,9 @@ Use this checklist when asking a coding agent to write or review `thirtyfour` au
 
 In Blood `0.0.22`, `WebDriver` is declared `pub linear struct WebDriver`. The compiler rejects any code path that drops a `WebDriver` without explicitly consuming it through one of:
 
-- `thirtyfour.run_browser_test(setup_fn, test_fn)` — recommended default for tests.
+- `thirtyfour.run_managed(caps, test_fn)` / `run_managed_with(caps, options, test_fn)` — recommended default for managed local browser tests (Direct Chrome by default for Chrome/Chromium/Edge).
+- `thirtyfour.with_managed_runtime(op)` — fallible `ARCH-3` cleanup boundary for multi-driver or potentially leaking scopes, unconditionally calling `Runtime.shutdown(move rt)` and preserving both body and cleanup failures (`DirectRuntime.Live`'s `drop_direct_registry` is a panic/drop last-resort fallback only).
+- `thirtyfour.run_browser_test(setup_fn, test_fn)` — guaranteed cleanup for externally managed (`WebDriver.new`) or custom setup functions.
 - `WebDriver.run_and_quit(move driver, op)` — guaranteed cleanup for an already-created driver.
 - `WebDriver.quit(move driver)` — sends `DELETE /session/{id}`, waits for temporary Chromium/Edge profile cleanup, releases the `DriverLease`, and shuts down any owned `WebDriverManager`.
 - `WebDriver.leak(move driver)` — intentionally leaves the remote session open while still releasing local driver lease handles.

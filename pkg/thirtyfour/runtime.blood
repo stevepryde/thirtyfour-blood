@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+priv struct DirectSlot {
+    pub key: str,
+    pub profile_dir: str,
+    pub cell: std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>>,
+}
+
+priv struct DirectRegistry {
+    pub next_id: u64,
+    pub slots: Vec<DirectSlot>,
+}
+
+priv fn slot_find_index(slots: Vec<DirectSlot>, key: str) -> Option<u64> {
+    let n: u64 = slots.len()
+    for i in 0u64..n {
+        if slots[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn slot_remove(mut slots: Vec<DirectSlot>, key: str) -> Option<DirectSlot> {
+    match slot_find_index(slots, key) {
+        .None => .None,
+        .Some(idx) => match (try slots.swap_remove(idx)) {
+            .Ok(slot) => .Some(move slot),
+            .Err(_) => .None,
+        },
+    }
+}
+
+priv fn drop_session_opt(
+    move opt: Option<thirtyfour.chrome.DirectSession>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    if move opt is .Some(sess) {
+        try {
+            thirtyfour.chrome.DirectSession.close(move sess)?
+        } catch {
+            err => {
+                let _ = err
+            },
+        }
+    }
+}
+
+priv fn release_session_cell(
+    move cell: std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    std.sync.Shared.release_mutex_with<Option<thirtyfour.chrome.DirectSession>>(
+        move cell,
+        |move opt: Option<thirtyfour.chrome.DirectSession>| {
+            drop_session_opt(move opt)
+        },
+    )
+}
+
+/// Last-resort panic/drop fallback invoked when the final `Runtime` handle is released
+/// without an explicit `Runtime.shutdown(move rt)` or `with_managed_runtime(...)` boundary.
+///
+/// Cleanup errors cannot be returned from `defer`/drop paths; callers that need fallible
+/// `ARCH-3` cleanup propagation for leaked or multi-driver scopes MUST use
+/// `with_managed_runtime(...)` or `Runtime.shutdown(move rt)`.
+priv fn drop_direct_registry(
+    move reg: DirectRegistry,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let DirectRegistry { next_id: _, slots } = move reg
+    slots.drain_with(|move slot: DirectSlot| {
+        let DirectSlot { key: _, profile_dir: _, cell } = move slot
+        let sess_opt: Option<thirtyfour.chrome.DirectSession> =
+            std.sync.Shared.with_mutex<Option<thirtyfour.chrome.DirectSession>, Option<thirtyfour.chrome.DirectSession>>(
+                cell,
+                |mut st: Option<thirtyfour.chrome.DirectSession>| -> Option<thirtyfour.chrome.DirectSession> {
+                    std.mem.replace(mut st, .None)
+                },
+            )
+        release_session_cell(move cell)
+        drop_session_opt(move sess_opt)
+    })
+}
+
+priv fn lookup_session_cell(
+    rt: Runtime,
+    key: str,
+) -> Option<std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>>> {
+    std.sync.Shared.with_mutex<DirectRegistry, Option<std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>>>>(
+        rt.reg,
+        |mut st: DirectRegistry| -> Option<std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>>> {
+            match slot_find_index(st.slots, key) {
+                .None => .None,
+                .Some(idx) => .Some(
+                    std.sync.Shared.share<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>>(
+                        st.slots[idx].cell,
+                    ),
+                ),
+            }
+        },
+    )
+}
+
+priv enum DeleteSessionOutcome {
+    Closed(thirtyfour.chrome.DirectSession),
+    Mismatch { req_sid: str, actual_sid: str },
+    AlreadyClosed,
+}
+
+/// Structurally linear, `Portable + Shareable` runtime registry owning active in-process
+/// `thirtyfour.chrome.DirectSession`s addressed by `direct://chrome-N` URLs (`ARCH-3`, `ARCH-5`, `D-14`).
+///
+/// Structurally non-`Discard` via `std.sync.Shared`: consume explicitly via
+/// `Runtime.shutdown(move rt)` (the `ARCH-3` fallible cleanup boundary that closes all
+/// remaining sessions and propagates every cleanup error) or `Runtime.release_ref(move rt)`
+/// (drops only this shared handle; if it is the final reference, `drop_direct_registry`
+/// acts as a last-resort panic/drop fallback).
+pub struct Runtime {
+    priv reg: std.sync.Shared<std.sync.Mutex<DirectRegistry>>,
+}
+
+/// Create a fresh empty `Runtime`.
+pub fn Runtime.new() -> Runtime {
+    Runtime {
+        reg: std.sync.Shared.new_mutex<DirectRegistry>(DirectRegistry {
+            next_id: 1u64,
+            slots: Vec.new_linear<DirectSlot>(),
+        }),
+    }
+}
+
+/// Share a handle to the same underlying `DirectRegistry`.
+pub fn Runtime.share(rt: Runtime) -> Runtime {
+    Runtime {
+        reg: std.sync.Shared.share<std.sync.Mutex<DirectRegistry>>(rt.reg),
+    }
+}
+
+/// Release only this `Runtime` handle without shutting down other live sessions.
+/// If this is the final reference, `drop_direct_registry` closes any remaining leaked
+/// sessions as a last-resort panic/drop fallback; prefer `with_managed_runtime` or
+/// `Runtime.shutdown(move rt)` for fallible `ARCH-3` cleanup error propagation.
+pub fn Runtime.release_ref(
+    move rt: Runtime,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let Runtime { reg } = move rt
+    std.sync.Shared.release_mutex_with<DirectRegistry>(move reg, |move st: DirectRegistry| {
+        drop_direct_registry(move st)
+    })
+}
+
+/// Return the number of currently registered in-process Direct Chrome sessions.
+pub fn Runtime.active_session_count(rt: Runtime) -> u64 {
+    std.sync.Shared.with_mutex<DirectRegistry, u64>(
+        rt.reg,
+        |mut st: DirectRegistry| -> u64 { st.slots.len() },
+    )
+}
+
+/// Return the profile directory path for the registered session identified by `key`, if active.
+pub fn Runtime.session_profile_dir(rt: Runtime, key: str) -> Option<str> {
+    std.sync.Shared.with_mutex<DirectRegistry, Option<str>>(
+        rt.reg,
+        |mut st: DirectRegistry| -> Option<str> {
+            match slot_find_index(st.slots, key) {
+                .None => .None,
+                .Some(idx) => .Some(st.slots[idx].profile_dir.clone()),
+            }
+        },
+    )
+}
+
+/// Register a launched `DirectSession` in `rt`, returning `(key, "direct://${key}")`.
+pub fn Runtime.register_session(
+    rt: Runtime,
+    move sess: thirtyfour.chrome.DirectSession,
+) -> (str, str) {
+    let profile_dir: str = sess.proc.profile_dir.clone()
+    let cell = std.sync.Shared.new_mutex<Option<thirtyfour.chrome.DirectSession>>(.Some(move sess))
+    let key: str = std.sync.Shared.with_mutex<DirectRegistry, str>(
+        rt.reg,
+        |mut st: DirectRegistry| -> str {
+            let id: u64 = st.next_id
+            st.next_id += 1u64
+            let k: str = "chrome-$id"
+            st.slots.push_linear(DirectSlot {
+                key: k.clone(),
+                profile_dir: move profile_dir,
+                cell: move cell,
+            })
+            move k
+        },
+    )
+    let url: str = "direct://$key"
+    (move key, move url)
+}
+
+/// Dispatch one W3C WebDriver Classic (or extension) request to the registered
+/// `DirectSession` identified by `key`, serializing concurrent requests per-session
+/// via `DirectSlot.cell` without blocking unrelated sessions or resurrecting closed
+/// sessions on concurrent shutdown.
+///
+/// Lifecycle-aware `DELETE /session/{session_id}` requests (e.g. from reconstructed
+/// `WebDriver.from_handle(...)` drivers) verify `session_id`, remove the slot from
+/// `rt`, genuinely close `DirectSession`, and return HTTP 500 on cleanup failure.
+pub fn Runtime.dispatch_direct(
+    rt: Runtime,
+    key: str,
+    method: thirtyfour.protocol.RequestMethod,
+    path: str,
+    body: Option<str>,
+    timeout_ms: u64 = 120_000u64,
+) -> WireResponse
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let cell: std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>> =
+        match lookup_session_cell(rt, key) {
+            .Some(c) => move c,
+            .None => fail thirtyfour.protocol.WebDriverError.InvalidSessionId {
+                info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                    "direct Chrome session '$key' is not active",
+                ),
+            },
+        }
+
+    // Lifecycle-aware DELETE /session/{id} (exact session root, no extra segments).
+    if method is .Delete {
+        let route: thirtyfour.chrome.NormalizedRoute = thirtyfour.chrome.normalize_w3c_path(path)
+        if route.segments.is_empty() {
+            if route.session_id is .Some(req_sid) {
+                let outcome: DeleteSessionOutcome =
+                    std.sync.Shared.with_mutex<Option<thirtyfour.chrome.DirectSession>, DeleteSessionOutcome>(
+                        cell,
+                        |mut st: Option<thirtyfour.chrome.DirectSession>| -> DeleteSessionOutcome {
+                            let taken: Option<thirtyfour.chrome.DirectSession> =
+                                std.mem.replace(mut st, .None)
+                            match move taken {
+                                .None => .AlreadyClosed,
+                                .Some(sess) => {
+                                    if sess.session_id != req_sid {
+                                        let actual_sid: str = sess.session_id.clone()
+                                        let prev: Option<thirtyfour.chrome.DirectSession> =
+                                            std.mem.replace(mut st, .Some(move sess))
+                                        drop_session_opt(move prev)
+                                        .Mismatch {
+                                            req_sid: req_sid.clone(),
+                                            actual_sid: move actual_sid,
+                                        }
+                                    } else {
+                                        // Leave .None in st so no concurrent dispatch or close can reuse sess.
+                                        .Closed(move sess)
+                                    }
+                                },
+                            }
+                        },
+                    )
+                release_session_cell(move cell)
+                match move outcome {
+                    .AlreadyClosed => fail thirtyfour.protocol.WebDriverError.InvalidSessionId {
+                        info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                            "direct Chrome session '$key' is not active",
+                        ),
+                    },
+                    .Mismatch { req_sid: rs, actual_sid: act } => {
+                        let (st_code, err_body): (u16, str) = thirtyfour.chrome.w3c_err(
+                            404u16,
+                            "invalid session id",
+                            "session '$rs' does not match active session '$act'",
+                        )
+                        return WireResponse {
+                            status: st_code,
+                            body: std.bytes.of_str(err_body),
+                        }
+                    },
+                    .Closed(sess) => {
+                        let removed: Option<DirectSlot> =
+                            std.sync.Shared.with_mutex<DirectRegistry, Option<DirectSlot>>(
+                                rt.reg,
+                                |mut st: DirectRegistry| -> Option<DirectSlot> {
+                                    slot_remove(mut st.slots, key)
+                                },
+                            )
+                        if move removed is .Some(slot) {
+                            let DirectSlot { key: _, profile_dir: _, cell: slot_cell } = move slot
+                            release_session_cell(move slot_cell)
+                        }
+                        let close_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                            thirtyfour.chrome.DirectSession.close(move sess)?
+                            .Ok(())
+                        } catch {
+                            err => .Err(err),
+                        }
+                        match move close_res {
+                            .Ok(()) => {
+                                let (st_code, ok_body): (u16, str) = thirtyfour.chrome.w3c_ok(.Null)
+                                return WireResponse {
+                                    status: st_code,
+                                    body: std.bytes.of_str(ok_body),
+                                }
+                            },
+                            .Err(err) => {
+                                let (st_code, err_body): (u16, str) = thirtyfour.chrome.w3c_err(
+                                    500u16,
+                                    "unknown error",
+                                    std.text.show(err),
+                                )
+                                return WireResponse {
+                                    status: st_code,
+                                    body: std.bytes.of_str(err_body),
+                                }
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    let wire_opt: Option<(u16, str)> =
+        std.sync.Shared.with_mutex<Option<thirtyfour.chrome.DirectSession>, Option<(u16, str)>>(
+            cell,
+            |mut st: Option<thirtyfour.chrome.DirectSession>| -> Option<(u16, str)> {
+                let taken: Option<thirtyfour.chrome.DirectSession> = std.mem.replace(mut st, .None)
+                match move taken {
+                    .None => .None,
+                    .Some(sess) => {
+                        let pair: (u16, str) =
+                            sess.dispatch_with_timeout(method, path, body, timeout_ms)
+                        let prev: Option<thirtyfour.chrome.DirectSession> =
+                            std.mem.replace(mut st, .Some(move sess))
+                        drop_session_opt(move prev)
+                        .Some(move pair)
+                    },
+                }
+            },
+        )
+    release_session_cell(move cell)
+    match move wire_opt {
+        .Some(pair) => {
+            let (status, resp_body): (u16, str) = move pair
+            WireResponse {
+                status,
+                body: std.bytes.of_str(resp_body),
+            }
+        },
+        .None => fail thirtyfour.protocol.WebDriverError.InvalidSessionId {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                "direct Chrome session '$key' is not active",
+            ),
+        },
+    }
+}
+
+/// Atomically remove and close the registered `DirectSession` identified by `key`,
+/// waiting for any in-flight per-session dispatch to complete and propagating any
+/// cleanup error (`ARCH-3`). No-op if `key` was already removed or closed.
+pub fn Runtime.close_session(
+    rt: Runtime,
+    key: str,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let slot_opt: Option<DirectSlot> = std.sync.Shared.with_mutex<DirectRegistry, Option<DirectSlot>>(
+        rt.reg,
+        |mut st: DirectRegistry| -> Option<DirectSlot> {
+            slot_remove(mut st.slots, key)
+        },
+    )
+    if move slot_opt is .Some(slot) {
+        let DirectSlot { key: _, profile_dir: _, cell } = move slot
+        let sess_opt: Option<thirtyfour.chrome.DirectSession> =
+            std.sync.Shared.with_mutex<Option<thirtyfour.chrome.DirectSession>, Option<thirtyfour.chrome.DirectSession>>(
+                cell,
+                |mut st: Option<thirtyfour.chrome.DirectSession>| -> Option<thirtyfour.chrome.DirectSession> {
+                    std.mem.replace(mut st, .None)
+                },
+            )
+        release_session_cell(move cell)
+        if move sess_opt is .Some(sess) {
+            thirtyfour.chrome.DirectSession.close(move sess)?
+        }
+    }
+}
+
+/// Drain newly emitted stderr lines from the registered `DirectSession`'s browser process,
+/// serialized per-session without removing the slot from the registry.
+pub fn Runtime.drain_session_logs(
+    rt: Runtime,
+    key: str,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    if lookup_session_cell(rt, key) is .Some(cell) {
+        std.sync.Shared.with_mutex<Option<thirtyfour.chrome.DirectSession>, ()>(
+            cell,
+            |mut st: Option<thirtyfour.chrome.DirectSession>| {
+                let taken: Option<thirtyfour.chrome.DirectSession> = std.mem.replace(mut st, .None)
+                if move taken is .Some(sess) {
+                    sess.proc.drain_logs()
+                    let prev: Option<thirtyfour.chrome.DirectSession> =
+                        std.mem.replace(mut st, .Some(move sess))
+                    drop_session_opt(move prev)
+                }
+            },
+        )
+        release_session_cell(move cell)
+    }
+}
+
+/// Drain and close ALL remaining `DirectSession`s in `rt` (waiting for any in-flight
+/// dispatches per-session), release this handle, and propagate any combined cleanup
+/// errors (`ARCH-3`).
+pub fn Runtime.shutdown(
+    move rt: Runtime,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let Runtime { reg } = move rt
+    let remaining: Vec<DirectSlot> = std.sync.Shared.with_mutex<DirectRegistry, Vec<DirectSlot>>(
+        reg,
+        |mut st: DirectRegistry| -> Vec<DirectSlot> {
+            let drained: Vec<DirectSlot> = Vec.new_linear<DirectSlot>()
+            while !st.slots.is_empty() {
+                let last_idx: u64 = st.slots.len() - 1u64
+                if (try st.slots.swap_remove(last_idx)) is .Ok(slot) {
+                    drained.push_linear(move slot)
+                }
+            }
+            move drained
+        },
+    )
+    let errs: Vec<str> = Vec.new<str>()
+    remaining.drain_with(|move slot: DirectSlot| {
+        let DirectSlot { key, profile_dir: _, cell } = move slot
+        let sess_opt: Option<thirtyfour.chrome.DirectSession> =
+            std.sync.Shared.with_mutex<Option<thirtyfour.chrome.DirectSession>, Option<thirtyfour.chrome.DirectSession>>(
+                cell,
+                |mut st: Option<thirtyfour.chrome.DirectSession>| -> Option<thirtyfour.chrome.DirectSession> {
+                    std.mem.replace(mut st, .None)
+                },
+            )
+        release_session_cell(move cell)
+        if move sess_opt is .Some(sess) {
+            try {
+                thirtyfour.chrome.DirectSession.close(move sess)?
+            } catch {
+                err => errs.push("direct session '$key': ${std.text.show(err)}"),
+            }
+        }
+    })
+    std.sync.Shared.release_mutex_with<DirectRegistry>(move reg, |move st: DirectRegistry| {
+        drop_direct_registry(move st)
+    })
+    if !errs.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "direct Chrome runtime shutdown failed: ${std.text.join(errs, "; ")}",
+        }
+    }
+}
+
+/// Parse a `direct://<key>/<path>[?<query>]` request URL into `(key, path_with_query)`.
+pub fn parse_direct_url(
+    url: str,
+) -> (str, str) fails { thirtyfour.protocol.WebDriverError } {
+    let parsed: std.url.View = try {
+        std.url.parse_view(url)?
+    } catch {
+        std.Malformed { .. } => fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid direct:// url",
+        },
+    }
+    if !parsed.userinfo.is_empty() || has_authority_at(url) {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "direct:// url must not contain userinfo",
+        }
+    }
+    if parsed.port.is_some() {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "direct:// url must not specify a port",
+        }
+    }
+    if parsed.host.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "missing session key in direct:// url",
+        }
+    }
+    let key: str = parsed.host.to_owned()
+    let raw_path: str = parsed.path.to_owned()
+    let base_path: str = if raw_path.is_empty() { "/" } else { move raw_path }
+    let path: str = match parsed.query {
+        .Some(q) => "${base_path}?${q}",
+        .None => move base_path,
+    }
+    (move key, move path)
+}
+
+/// Hybrid `WebDriverHttp` transport layer (`ARCH-5`, `D-14`):
+/// - Routes `direct://<key>/<path>` in-process to `rt.dispatch_direct(...)` (zero HTTP, zero `chromedriver`).
+/// - Routes `http://` and `https://` over Blood's native `http.ClientFetch`.
+pub layer WebDriverHttp.Auto(rt: Runtime): WebDriverHttp
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
+        if std.text.lower(req.url).starts_with("direct://") {
+            let (key, path): (str, str) = parse_direct_url(req.url)?
+            rt.dispatch_direct(key, req.method, path, req.body, req.timeout_ms)?
+        } else {
+            send_http_wire(req)?
+        }
+    }
+}
+
+/// Ambient service exposing a shared `Runtime` handle for `run_managed` / `run_managed_with`
+/// and `WebDriverHttp.Managed` (`ARCH-5`).
+pub service DirectRuntime {
+    fn runtime() -> Runtime;
+}
+
+priv fn release_runtime_quiet(
+    move rt: Runtime,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    rt.release_ref()
+}
+
+/// Default `DirectRuntime` layer owning a fresh `Runtime` for the scope of a `provide` block
+/// and releasing it automatically on exit.
+///
+/// Note: `run_managed` / `run_managed_with` already close their `WebDriver` via fallible
+/// `WebDriver.quit(move driver)`. When a scope may leak sessions or manage multiple drivers,
+/// prefer `with_managed_runtime(...)` (or explicit `Runtime.new()` + `Runtime.shutdown(move rt)`)
+/// as the fallible `ARCH-3` cleanup boundary; `DirectRuntime.Live`'s `defer` drop is a
+/// panic/drop last-resort fallback only.
+pub layer DirectRuntime.Live: DirectRuntime
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let rt: Runtime = Runtime.new()
+    defer release_runtime_quiet(move rt)
+
+    fn runtime() -> Runtime {
+        rt.share()
+    }
+}
+
+/// `DirectRuntime` layer backed by an existing caller-owned `Runtime`.
+pub layer DirectRuntime.With(rt: Runtime): DirectRuntime {
+    fn runtime() -> Runtime {
+        rt.share()
+    }
+}
+
+/// Hybrid `WebDriverHttp` layer backed by the ambient `DirectRuntime` service:
+/// routes `direct://` sessions in-process over CDP and `http(s)://` over `http.ClientFetch`.
+pub layer WebDriverHttp.Managed: WebDriverHttp
+    needs { DirectRuntime, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
+        if std.text.lower(req.url).starts_with("direct://") {
+            let (key, path): (str, str) = parse_direct_url(req.url)?
+            let rt: Runtime = DirectRuntime.runtime()
+            let res: Result<WireResponse, thirtyfour.protocol.WebDriverError> = try {
+                rt.dispatch_direct(key, req.method, path, req.body, req.timeout_ms)?
+            }
+            rt.release_ref()
+            res?
+        } else {
+            send_http_wire(req)?
+        }
+    }
+}
+
+/// All-in-one managed browser service bundle providing `DirectRuntime.Live` and
+/// `WebDriverHttp.Managed` for `thirtyfour.run_managed` / `thirtyfour.run_managed_with`.
+///
+/// For scopes that may leak sessions or manage multiple drivers with fallible `ARCH-3`
+/// shutdown error propagation, use `with_managed_runtime(...)` instead.
+pub bundle Managed = { DirectRuntime.Live, WebDriverHttp.Managed }

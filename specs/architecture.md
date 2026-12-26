@@ -27,15 +27,16 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 | `thirtyfour.bidi` | `pkg/bidi` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http` | Typed W3C WebDriver BiDi commands & events (11 modules), `BidiError`, `BidiIds`, WebSocket request/event multiplexer |
 | `thirtyfour.manager` | `pkg/manager` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `zip`, `tar` | Browser detection, driver download/extraction/cache, process lifecycle, `/status` readiness, Chromium startup retry, graceful shutdown, log ring |
 | `thirtyfour.chrome` | `pkg/chrome` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | Direct Chrome/Chromium/Edge launcher (zero `chromedriver`), temp profile lifecycle, in-process W3C-to-CDP command dispatcher, multi-context `BrowserContext` support |
-| `thirtyfour` | `pkg/thirtyfour` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | `WebDriverHttp` service (`Live`, `Auto`), `Runtime`, `SessionHandle`, `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `testing` runner & failure artifacts |
+| `thirtyfour` | `pkg/thirtyfour` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | `WebDriverHttp` service (`Live`, `Auto`, `Managed`), `DirectRuntime`, `Managed` bundle, `Runtime`, `ManagedOptions`, `SessionHandle`, `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `run_browser_test`/`run_managed`/`run_managed_with` & failure artifacts |
 | `thirtyfour.cli` | `pkg/cli` | `[.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]` | — | CLI tooling: `driver`, `doctor`, `probe`, `component-gen` (Blood equivalent of `thirtyfour-macros`) |
 
 ## Ownership & Lifecycle (`ARCH-3`)
 
-- `WebDriver` owns session state (`SessionHandle`) and optional managed `DriverLease` / cached `BiDi` or `CdpSession` connections.
-- `WebDriver.quit(move driver)` sends `DELETE /session/{id}`, releases the managed driver lease cleanly (waiting for temporary profile cleanup on Chromium/Edge before shutdown), and propagates errors.
-- `WebDriver.leak(move driver)` drops the handle without sending `DELETE /session/{id}` (matching Rust `thirtyfour::WebDriver::leak`).
-- `run_browser_test` owns session creation, test body execution, and guaranteed `WebDriver.quit`, preserving both body and cleanup failures (`BrowserTestError.BodyAndCleanup`).
+- `WebDriver` owns session state (`SessionHandle`), optional managed `DriverLease` / owned `WebDriverManager`, and optional Direct Chrome `Runtime` handle & `DriverLogSink`.
+- `Runtime` is a `linear struct` owning active in-process `thirtyfour.chrome.DirectSession`s; `Runtime.shutdown(move rt)` closes every remaining session and propagates all combined cleanup errors.
+- `WebDriver.quit(move driver)` sends `DELETE /session/{id}` (or closes the in-process `DirectSession` on Direct Chrome), releases any managed driver lease or runtime handle cleanly (waiting for temporary profile cleanup on Chromium/Edge before shutdown), and propagates errors.
+- `WebDriver.leak(move driver)` drops the handle without sending `DELETE /session/{id}` or closing the Direct Chrome session in `Runtime` (matching Rust `thirtyfour::WebDriver::leak`).
+- `run_browser_test`, `run_managed`, and `run_managed_with` own session creation, test body execution, and guaranteed `WebDriver.quit`, preserving both body and cleanup failures (`BrowserTestError.BodyAndCleanup`).
 
 ## Wire-Shape Fidelity (`ARCH-4`)
 
@@ -55,10 +56,11 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 
 ## Transport Service Abstraction (`ARCH-5`)
 
-`thirtyfour` defines a `service WebDriverHttp` with a single effectful operation `send(req: WireRequest) -> WireResponse fails { WebDriverError }`.
-- `layer WebDriverHttp.Live` uses Blood's `http.ClientFetch` configured with `allow_http: true, allow_private_ips: true` for WebDriver loopback/LAN endpoints.
-- `layer WebDriverHttp.Auto(runtime)` routes `direct://...` URLs in-process directly to `thirtyfour.chrome.DirectChromeSession` over a single persistent CDP WebSocket (zero `chromedriver`, zero local HTTP round-trips) and routes `http(s)://...` URLs through `http.ClientFetch`.
-- Managed local Chrome/Chromium/Edge sessions default to Direct Chrome CDP when no BiDi (`webSocketUrl`) or `force_webdriver` opt-in is requested; Firefox, Safari, BiDi, remote URLs, and `force_webdriver: true` automatically use W3C WebDriver (`chromedriver`/`geckodriver`/remote server).
+`thirtyfour` defines a `service WebDriverHttp` with a single effectful operation `send(req: WireRequest) -> WireResponse fails { WebDriverError }`, plus `service DirectRuntime` exposing the shared `Runtime` handle.
+- `layer WebDriverHttp.Live` uses Blood's `http.ClientFetch` configured with `allow_http: true, allow_private_ips: true` for WebDriver loopback/LAN endpoints (and explicitly rejects `direct://` URLs with guidance to use `WebDriverHttp.Auto(rt)` or `thirtyfour.Managed` + `thirtyfour.run_managed`).
+- `layer WebDriverHttp.Auto(rt)` routes `direct://...` URLs in-process directly to `thirtyfour.chrome.DirectSession` over a single persistent CDP WebSocket (zero `chromedriver`, zero local HTTP round-trips) and routes `http(s)://...` URLs through `http.ClientFetch`.
+- `bundle Managed = { DirectRuntime.Live, WebDriverHttp.Managed }` provides an automatic scoped `Runtime` and hybrid `WebDriverHttp` transport for `thirtyfour.run_managed(...)` and `thirtyfour.run_managed_with(...)`.
+- Managed local Chrome/Chromium/Edge sessions default to Direct Chrome CDP when no BiDi (`webSocketUrl`), `debuggerAddress`, or `ManagedOptions.force_webdriver: true` opt-in is requested; Firefox, Safari, BiDi, `debuggerAddress`, remote URLs, and `force_webdriver: true` automatically use W3C WebDriver (`chromedriver`/`geckodriver`/`msedgedriver`/remote server).
 - `layer WebDriverHttp.Mock` (in tests) records outgoing requests and replays scripted responses deterministically without opening sockets.
 - `thirtyfour.manager` download HTTP calls use HTTPS-enforced `http.ClientFetchConfig` (private IPs blocked unless explicitly configured for test endpoints).
 
@@ -82,4 +84,4 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 
 - Every package includes fast deterministic unit tests (`blood test <pkg>`).
 - `thirtyfour` includes deterministic mock-HTTP tests covering Classic WebDriver, `WebElement`, `ActionChain`, `Alert`, `SwitchTo`, `ElementQuery` (including `.or()`, `.not_exists()`, `.wait_until_gone()`, `.nowait()`), `ElementWaiter`, `SelectElement`, `ElementResolver`, `run_browser_test` (all error/cleanup matrix cases), and `FailureArtifactCollector`.
-- End-to-end integration tests exercise real local Chrome (`chromedriver`) and Firefox (`geckodriver`) via `WebDriver.managed`, verifying Classic WebDriver, Queries, Actions, Components, Failure Artifacts, CDP (HTTP + WebSocket events), and BiDi!
+- End-to-end integration tests exercise real local Chrome via default Direct Chrome CDP (`thirtyfour.run_managed`), isolated `BrowserContext`s, opt-in W3C WebDriver (`ManagedOptions.default().with_force_webdriver(true)`), and `thirtyfour.chrome` / `thirtyfour.manager`, verifying Classic WebDriver, Queries, Actions, Components, Failure Artifacts, CDP (HTTP + WebSocket events), and BiDi!

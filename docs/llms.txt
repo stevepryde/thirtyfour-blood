@@ -6,9 +6,10 @@
 
 - `thirtyfour.protocol` (`pkg/protocol`, `caps: []`): Pure W3C wire types, `By` selectors, capabilities (Chrome, Chromium, Firefox, Edge, Safari, Opera, IE), actions, keys, cookies, print params, `StringMatch`, `WebDriverError`, `WebDriverConfig`.
 - `thirtyfour.manager` (`pkg/manager`): Browser version detection, Chrome for Testing / geckodriver / msedgedriver download/extraction/cache, process lifecycle, startup retry, graceful shutdown, `StatusSink`, `DriverLogSink`.
+- `thirtyfour.chrome` (`pkg/chrome`): Default direct Chrome/Chromium/Edge CDP backend (zero `chromedriver`), temporary `--user-data-dir` lifecycle, in-process W3C-to-CDP dispatcher, Playwright-style `BrowserContext` isolation.
 - `thirtyfour.cdp` (`pkg/cdp`): 12 curated CDP domains + raw escape hatch, HTTP `goog/cdp/execute` helpers, linear WebSocket flat-mode `Session`.
 - `thirtyfour.bidi` (`pkg/bidi`): 11 W3C BiDi modules (63 commands, 24 events) + raw escape hatch, linear WebSocket `Session` with refcounted subscriptions and FIFO event buffering.
-- `thirtyfour` (`pkg/thirtyfour`): Pluggable `WebDriverHttp` service (`Live` + mockable), linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolverSingle`/`ElementResolverMulti`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_browser_test`, `FailureArtifactCollector`.
+- `thirtyfour` (`pkg/thirtyfour`): Pluggable `WebDriverHttp` service (`Live`, `Auto`, `Managed`, plus mockable), `DirectRuntime`, `Managed` bundle, `Runtime`, `ManagedOptions`, linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolverSingle`/`ElementResolverMulti`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_managed`/`run_managed_with`/`run_browser_test`, `FailureArtifactCollector`.
 - `thirtyfour.cli` (`pkg/cli`): `thirtyfour` binary (`component-gen`, `doctor`, `driver cache-dir|list|install|clean`, `probe`, `version`, `help`).
 
 ## Documentation
@@ -17,7 +18,7 @@
 - [Getting Started](./getting-started.md): Blood `0.0.22` toolchain, `workspace.blood` grants, `package.blood` deps, and first managed test.
 - [AI/LLM Quickstart](./ai-quickstart.md): Compact source of truth for AI coding agents writing `thirtyfour` Blood automation.
 - [Reliable AI-Generated Tests](./reliable-tests.md): Pasteable agent checklist, linear `WebDriver` ownership, and `BrowserTestError` 2×2 precedence table.
-- [Task-Oriented Recipes](./recipes.md): 11 copyable Blood recipes (login, search, modal, iframe, shadow DOM, file upload, screenshot-on-failure, table/list, browser/driver logs, CDP cache/network, BiDi events).
+- [Task-Oriented Recipes](./recipes.md): 12 copyable Blood recipes (login, search, modal, iframe, shadow DOM, file upload, screenshot-on-failure, table/list, browser/driver logs, CDP cache/network, BiDi events, isolated `BrowserContext`s).
 - [Element Queries & Waiting](./queries-and-waiting.md): `ElementQuery`, `ElementWaiter`, `ElementPollerConfig`, `StringMatch`, query absence vs. element staleness.
 - [Components & `component-gen`](./components.md): `Component`, `SelectElement`, `ElementResolverSingle`/`Multi`, and `thirtyfour component-gen` CLI reference.
 - [WebDriver Manager & CLI](./manager.md): `WebDriverManager`, mirrors, offline mode, startup retry, graceful shutdown, and `thirtyfour driver`/`doctor`/`probe` CLI.

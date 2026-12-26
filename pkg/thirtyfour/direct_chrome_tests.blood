@@ -1,0 +1,1173 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+priv const DIRECT_E2E_INDEX_HTML: str = r#"<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Thirtyfour Direct Integration</title></head>
+<body>
+  <h1 id="hero" data-testid="hero-heading" style="color: rgb(255, 0, 0);">Direct Integration</h1>
+  <div id="panel">
+    <span class="item">Alpha</span>
+    <span class="item">Beta</span>
+    <span class="item">Gamma</span>
+  </div>
+  <input id="name-input" type="text" value="seed" data-role="user-name">
+  <input id="agree-cb" type="checkbox">
+  <select id="color-select">
+    <option value="red">Red</option>
+    <option value="green">Green</option>
+    <option value="blue">Blue</option>
+  </select>
+  <input id="file-input" type="file">
+  <button id="count-btn" onclick="window.__cnt = (window.__cnt || 0) + 1; document.getElementById('cnt-out').textContent = String(window.__cnt);">Increment</button>
+  <span id="cnt-out">0</span>
+  <button id="alert-btn" onclick="alert('direct-sync-alert')">Trigger Alert</button>
+  <div id="action-log"></div>
+  <div id="shadow-host"></div>
+  <iframe id="child-frame" src="/frame" width="240" height="80"></iframe>
+  <script>
+    const host = document.getElementById('shadow-host');
+    const sr = host.attachShadow({ mode: 'open' });
+    sr.innerHTML = '<button id="shadow-btn" data-testid="shadow-action">Inside Shadow</button>';
+    document.getElementById('name-input').addEventListener('keydown', function(e) {
+      document.getElementById('action-log').textContent = 'key:' + e.key;
+    });
+  </script>
+</body>
+</html>"#
+
+priv const DIRECT_E2E_FRAME_HTML: str = r#"<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Child Frame</title></head>
+<body>
+  <p id="frame-msg">Hello From Iframe</p>
+</body>
+</html>"#
+
+priv const DIRECT_E2E_CTX_HTML: str = r#"<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Context Isolation</title></head>
+<body>
+  <p id="ctx-body">Isolation Ready</p>
+</body>
+</html>"#
+
+priv layer DirectE2eTestApp(): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/status", 1u32)?
+        b.add(http.Method.Get, "/index", 2u32)?
+        b.add(http.Method.Get, "/frame", 3u32)?
+        b.add(http.Method.Get, "/ctx", 4u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let rid: u32 = req.route_id()
+        if rid == 1u32 {
+            http.Response.text(200u16, r#"{"value":{"ready":true,"message":"http-auto-ok"}}"#)
+                .with_content_type("application/json")
+        } else if rid == 2u32 {
+            http.Response.text(200u16, DIRECT_E2E_INDEX_HTML.clone())
+                .with_content_type("text/html; charset=utf-8")
+        } else if rid == 3u32 {
+            http.Response.text(200u16, DIRECT_E2E_FRAME_HTML.clone())
+                .with_content_type("text/html; charset=utf-8")
+        } else {
+            http.Response.text(200u16, DIRECT_E2E_CTX_HTML.clone())
+                .with_content_type("text/html; charset=utf-8")
+        }
+    }
+}
+
+priv fn headless_chrome_caps() -> thirtyfour.protocol.Capabilities {
+    let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+    caps.set_headless()
+    caps.set_no_sandbox()
+    caps.set_disable_dev_shm_usage()
+    caps.into_capabilities()
+}
+
+priv fn shutdown_runtime_preserving_err(
+    move rt: Runtime,
+    err: thirtyfour.protocol.WebDriverError,
+) -> thirtyfour.protocol.WebDriverError
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let sd_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+        Runtime.shutdown(move rt)?
+        ()
+    }
+    match move sd_res {
+        .Ok(()) => err.clone(),
+        .Err(sd_err) => thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "${std.text.show(err)}; runtime shutdown also failed: ${std.text.show(sd_err)}",
+        },
+    }
+}
+
+priv fn check_auto_http_and_unknown_direct(
+    port: u16,
+) -> Result<bool, thirtyfour.protocol.WebDriverError>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let rt: Runtime = Runtime.new()
+    let client_res: Result<bool, thirtyfour.protocol.WebDriverError> =
+        provide { WebDriverHttp.Auto(rt) } {
+            try {
+                // 1. Real HTTP GET /status via WebDriverHttp.Auto
+                let status_req: thirtyfour.protocol.RequestData =
+                    thirtyfour.protocol.Command.Status.format_request(
+                        thirtyfour.protocol.SessionId.null(),
+                    )?
+                let cmd_resp: CmdResponse = run_webdriver_cmd(
+                    status_req,
+                    "http://127.0.0.1:${port}",
+                    thirtyfour.protocol.WebDriverConfig.default(),
+                )?
+                let st: thirtyfour.protocol.WebDriverStatus =
+                    thirtyfour.protocol.WebDriverStatus.from_json(cmd_resp.value_json()?)?
+                assert st.ready
+                assert st.message == "http-auto-ok"
+
+                // 2. Unknown direct:// session key returns InvalidSessionId
+                let title_req = WireRequest {
+                    method: .Get,
+                    url: "direct://chrome-999/session/s1/title",
+                    headers: Vec.new<(str, str)>(),
+                }
+                let direct_res: Result<WireResponse, thirtyfour.protocol.WebDriverError> = try {
+                    WebDriverHttp.send(title_req)?
+                }
+                match direct_res {
+                    .Err(.InvalidSessionId { .. }) => (),
+                    _ => assert false,
+                }
+                true
+            }
+        }
+    let sd_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+        Runtime.shutdown(move rt)?
+        ()
+    }
+    match move client_res {
+        .Err(e) => match move sd_res {
+            .Ok(()) => .Err(move e),
+            .Err(se) => .Err(thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "${std.text.show(e)}; shutdown also failed: ${std.text.show(se)}",
+            }),
+        },
+        .Ok(v) => match move sd_res {
+            .Ok(()) => .Ok(v),
+            .Err(e) => .Err(move e),
+        },
+    }
+}
+
+priv fn run_e2e_1_body(
+    mut driver: WebDriver,
+    base_url: str,
+    upload_path: str,
+) -> Result<bool, thirtyfour.protocol.WebDriverError>
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        assert driver.is_direct_chrome()
+
+        driver.goto("${base_url}/index")?
+        assert driver.title()? == "Thirtyfour Direct Integration"
+        assert driver.current_url()? == "${base_url}/index"
+        assert driver.source()?.contains("Direct Integration")
+
+        // Query .first() + .or() element ID dedup via .single()
+        let first_item: WebElement = driver
+            .query(thirtyfour.protocol.By.Css("#panel .item"))
+            .first()?
+        assert first_item.text()? == "Alpha"
+
+        let hero: WebElement = driver
+            .query(thirtyfour.protocol.By.Id("hero"))
+            .or(thirtyfour.protocol.By.XPath("//h1[@data-testid='hero-heading']"))
+            .with_text(thirtyfour.protocol.StringMatch.contains("Direct Integration"))
+            .and_displayed()
+            .desc("deduped hero heading")
+            .single()?
+        assert hero.text()? == "Direct Integration"
+        assert hero.attr("data-testid")? == .Some("hero-heading")
+        assert hero.css_value("color")?.contains("255")
+        let hero_rect: thirtyfour.protocol.ElementRect = hero.rect()?
+        assert hero_rect.width > 0.0f64 && hero_rect.height > 0.0f64
+        assert hero.is_displayed()?
+        assert hero.is_enabled()?
+        hero.wait_until().displayed()?
+
+        let hero_png: Vec<u8> = hero.screenshot_as_png()?
+        assert hero_png.len() > 8u64
+        assert hero_png[0u64] == 137u8 && hero_png[1u64] == 80u8
+
+        // Query filters: clickable + enabled + click
+        let count_btn: WebElement = driver
+            .query(thirtyfour.protocol.By.Id("count-btn"))
+            .and_clickable()
+            .and_enabled()
+            .single()?
+        count_btn.click()?
+        assert driver.query(thirtyfour.protocol.By.Id("cnt-out")).single()?.text()? == "1"
+
+        // Input: clear, send_keys, prop
+        let name_in: WebElement = driver
+            .query(thirtyfour.protocol.By.Id("name-input"))
+            .single()?
+        assert name_in.prop("value")? == .Some("seed")
+        name_in.clear()?
+        name_in.send_keys(thirtyfour.protocol.TypingData.from_str("BloodLang"))?
+        assert name_in.prop("value")? == .Some("BloodLang")
+
+        // Checkbox: is_selected
+        let cb: WebElement = driver.query(thirtyfour.protocol.By.Id("agree-cb")).single()?
+        assert !cb.is_selected()?
+        cb.click()?
+        assert cb.is_selected()?
+
+        // Shadow DOM: get_shadow_root + shadow query
+        let shadow_host: WebElement = driver.query(thirtyfour.protocol.By.Id("shadow-host")).single()?
+        let sr: WebElement = shadow_host.get_shadow_root()?
+        let shadow_btn: WebElement = sr
+            .query(thirtyfour.protocol.By.Testid("shadow-action"))
+            .single()?
+        assert shadow_btn.text()? == "Inside Shadow"
+
+        // File input: set_file_input_files safety validations
+        let file_in: WebElement = driver.query(thirtyfour.protocol.By.Id("file-input")).single()?
+        assert (try driver.set_file_input_files(file_in, Vec.new<str>())) is .Err(.InvalidArgument { .. })
+        assert (try driver.set_file_input_files(file_in, ["   "])) is .Err(.InvalidArgument { .. })
+        assert (try driver.set_file_input_files(file_in, ["${upload_path}\n/etc/passwd"])) is .Err(.InvalidArgument { .. })
+        assert (try driver.set_file_input_files(file_in, ["${upload_path}\r/etc/passwd"])) is .Err(.InvalidArgument { .. })
+        // Reject non-file <input type="text"> AND padded <input type=" file "> (which HTML parses as text!)
+        assert (try driver.set_file_input_files(name_in, [upload_path.clone()])) is .Err(.InvalidArgument { .. })
+        assert name_in.prop("value")? == .Some("BloodLang")
+        let padded_in: WebElement = driver.execute(
+            "const el = document.createElement('input'); el.setAttribute('type', ' file '); document.body.appendChild(el); return el;",
+            Vec.new<std.json.Value>(),
+        )?.element()?
+        assert (try driver.set_file_input_files(padded_in, [upload_path.clone()])) is .Err(.InvalidArgument { .. })
+        assert padded_in.prop("value")? == .Some("")
+        // Reject multiple files on a single-file <input type="file">
+        assert (try driver.set_file_input_files(file_in, [upload_path.clone(), upload_path.clone()])) is .Err(.InvalidArgument { .. })
+        // Reject foreign-session WebElement
+        let foreign_handle: SessionHandle = SessionHandle.new(
+            driver.server_url(),
+            thirtyfour.protocol.SessionId.new("foreign-session-id"),
+            driver.capabilities(),
+            driver.config(),
+        )
+        let foreign_elem: WebElement = WebElement.new(file_in.element_id(), foreign_handle)
+        assert (try driver.set_file_input_files(foreign_elem, [upload_path.clone()])) is .Err(.InvalidArgument { .. })
+
+        // Valid single file upload succeeds
+        driver.set_file_input_files(file_in, [upload_path.clone()])?
+        let uploaded_val: Option<str> = file_in.prop("value")?
+        assert uploaded_val is .Some(v) && v.contains("sample.txt")
+
+        // Empty BrowserContextId rejected with InvalidArgument
+        assert (try driver.dispose_browser_context(thirtyfour.cdp.BrowserContextId.new("")))
+            is .Err(.InvalidArgument { .. })
+        assert (try driver.new_tab_in_context(thirtyfour.cdp.BrowserContextId.new("   ")))
+            is .Err(.InvalidArgument { .. })
+
+        // SelectElement
+        let sel_el: WebElement = driver.query(thirtyfour.protocol.By.Id("color-select")).single()?
+        let sel: SelectElement = SelectElement.new(sel_el)?
+        sel.select_by_visible_text("Green")?
+        assert sel.first_selected_option()?.text()? == "Green"
+
+        // ActionChain
+        driver.action_chain()
+            .click_element(name_in)
+            .send_keys(thirtyfour.protocol.TypingData.from_str("Z"))
+            .perform()?
+        assert driver.query(thirtyfour.protocol.By.Id("action-log")).single()?.text()? == "key:Z"
+
+        // ElementResolverSingle & ElementResolverMulti
+        let panel_el: WebElement = driver.query(thirtyfour.protocol.By.Id("panel")).single()?
+        let single_res: ElementResolverSingle =
+            ElementResolverSingle.new_first(panel_el, thirtyfour.protocol.By.Css(".item"))
+        defer single_res.release()
+        assert single_res.text()? == "Alpha"
+
+        let multi_res: ElementResolverMulti =
+            ElementResolverMulti.new_not_empty(panel_el, thirtyfour.protocol.By.Css(".item"))
+        defer multi_res.release()
+        assert multi_res.resolve_present()?.len() == 3u64
+
+        // execute & execute_async returning element (ScriptRet.element)
+        let sync_ret: ScriptRet = driver.execute(
+            "return document.getElementById('hero');",
+            Vec.new<std.json.Value>(),
+        )?
+        assert sync_ret.element()?.text()? == "Direct Integration"
+
+        let async_ret: ScriptRet = driver.execute_async(
+            "const done = arguments[arguments.length - 1]; setTimeout(() => done(document.getElementById('hero')), 10);",
+            Vec.new<std.json.Value>(),
+        )?
+        assert async_ret.element()?.text()? == "Direct Integration"
+
+        // in_new_tab
+        let tab_title: str = driver.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
+            try {
+                driver.goto("${base_url}/ctx")?
+                driver.title()?
+            }
+        })?
+        assert tab_title == "Context Isolation"
+        assert driver.title()? == "Thirtyfour Direct Integration"
+
+        // Frames: enter_frame, enter_parent_frame, enter_default_frame
+        driver.enter_frame(0u16)?
+        assert driver.query(thirtyfour.protocol.By.Id("frame-msg")).single()?.text()? == "Hello From Iframe"
+        driver.enter_parent_frame()?
+        assert driver.query(thirtyfour.protocol.By.Id("hero")).single()?.text()? == "Direct Integration"
+        driver.enter_frame(0u16)?
+        driver.enter_default_frame()?
+        assert driver.query(thirtyfour.protocol.By.Id("hero")).single()?.text()? == "Direct Integration"
+
+        // Cookies
+        driver.add_cookie(thirtyfour.protocol.Cookie.new("tf_cookie", "val42"))?
+        assert driver.get_named_cookie("tf_cookie")?.value == "val42"
+        assert driver.get_all_cookies()?.len() >= 1u64
+        driver.delete_cookie("tf_cookie")?
+        assert (try driver.get_named_cookie("tf_cookie")) is .Err(.NoSuchCookie { .. })
+
+        // Synchronous alert
+        let alert_btn: WebElement = driver.query(thirtyfour.protocol.By.Id("alert-btn")).single()?
+        alert_btn.click()?
+        assert driver.get_alert_text()? == "direct-sync-alert"
+        driver.accept_alert()?
+
+        // print_page -> %PDF
+        let pdf: Vec<u8> = driver.print_page(thirtyfour.protocol.PrintParameters.default())?
+        assert pdf.len() > 4u64
+        assert pdf[0u64] == 37u8 && pdf[1u64] == 80u8 && pdf[2u64] == 68u8 && pdf[3u64] == 70u8
+
+        // HTTP CDP bridge: driver.cdp().browser_get_version()
+        let ver: thirtyfour.cdp.VersionInfo = driver.cdp().browser_get_version()?
+        assert !ver.product.is_empty()
+
+        // Live WebSocket CDP session via driver.cdp_connect() receiving Runtime.consoleAPICalled
+        let ws_cdp: thirtyfour.cdp.Session = driver.cdp_connect()?
+        let cdp_ev_res: Result<bool, thirtyfour.cdp.Error> = try {
+            ws_cdp.runtime_enable()?
+            let _ = ws_cdp.runtime_evaluate(thirtyfour.cdp.RuntimeEvaluate {
+                expression: "console.log('direct-ws-cdp-ping')",
+            })?
+            match ws_cdp.next_event_for(thirtyfour.cdp.RuntimeConsoleApiCalled.method(), 5_000u64)? {
+                .Some(raw_ev) => {
+                    let ev: thirtyfour.cdp.RuntimeConsoleApiCalled =
+                        thirtyfour.cdp.RuntimeConsoleApiCalled.from_json(raw_ev.params)?
+                    let matched: bool = false
+                    for arg in ev.args {
+                        if arg.value is .Some(v) {
+                            if v.as_str() == .Some("direct-ws-cdp-ping") {
+                                matched = true
+                            }
+                        }
+                    }
+                    matched
+                },
+                .None => fail thirtyfour.cdp.Error.new(
+                    thirtyfour.cdp.RuntimeConsoleApiCalled.method(),
+                    -32000i32,
+                    "timed out waiting for Runtime.consoleAPICalled",
+                    .None,
+                ),
+            }
+        }
+        let detach_res: Result<(), thirtyfour.cdp.Error> = try {
+            ws_cdp.detach()?
+            ()
+        }
+        match (move cdp_ev_res, move detach_res) {
+            (.Ok(matched), .Ok(())) => assert matched,
+            (.Ok(_), .Err(de)) => fail de.to_webdriver_error(),
+            (.Err(be), .Ok(())) => fail be.to_webdriver_error(),
+            (.Err(be), .Err(de)) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "${std.text.show(be)}; detach: ${std.text.show(de)}",
+            },
+        }
+
+        // Trigger a real browser network 404 Log.entryAdded + console.error and verify
+        // FailureArtifactCollector captures URL, title, screenshot, source, and non-empty logs.
+        let _ = driver.execute_async(
+            "const done = arguments[arguments.length - 1]; console.error('direct-log-sentinel'); fetch('/missing-direct-log-sentinel').finally(() => setTimeout(() => done(true), 50));",
+            Vec.new<std.json.Value>(),
+        )?
+
+        let collector: FailureArtifactCollector = FailureArtifactCollector.new(driver)
+        defer collector.release()
+        let artifacts: FailureArtifacts = collector.capture_with_driver(driver)
+        assert artifacts.url is .Captured(u) && u.contains("/index")
+        assert artifacts.title is .Captured(t) && t == "Thirtyfour Direct Integration"
+        assert artifacts.screenshot is .Captured(png) && png.len() > 8u64
+        assert artifacts.source is .Captured(src) && src.text.contains("Direct Integration")
+        assert artifacts.browser_logs is .Captured(bl) && !bl.is_empty()
+        assert artifacts.driver_process_logs is .Captured(dl) && !dl.is_empty()
+        let report: str = artifacts.format_report()
+        assert report.contains("Thirtyfour Direct Integration")
+        assert report.contains("PNG bytes")
+
+        // Verify WireRequest.timeout_ms propagates through Direct dispatch — even with script: null —
+        // and restores prior timeout afterwards.
+        let orig_cfg: thirtyfour.protocol.WebDriverConfig = driver.config()
+        let orig_to: thirtyfour.protocol.TimeoutConfiguration = driver.get_timeouts()?
+        driver.update_timeouts(thirtyfour.protocol.TimeoutConfiguration.new(.None, .None, .None))?
+        driver.set_config(orig_cfg.clone().with_request_timeout_ms(200u64))
+        let t0: u64 = std.sys.Clock.now()
+        let slow_res: Result<ScriptRet, thirtyfour.protocol.WebDriverError> = try {
+            driver.execute_async("/* never calls done */", Vec.new<std.json.Value>())?
+        }
+        let elapsed_ms: u64 = (std.sys.Clock.now() - t0) / 1_000_000u64
+        driver.set_config(orig_cfg)
+        driver.update_timeouts(orig_to)?
+        assert slow_res is .Err(_)
+        assert elapsed_ms < 5_000u64
+
+        true
+    }
+}
+
+priv fn run_e2e_1_client(
+    base_url: str,
+    upload_path: str,
+) -> Result<bool, thirtyfour.protocol.WebDriverError>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let run_res: Result<bool, BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+        provide { Managed } {
+            run_managed(
+                headless_chrome_caps(),
+                |mut driver: WebDriver| -> Result<bool, thirtyfour.protocol.WebDriverError> {
+                    run_e2e_1_body(mut driver, base_url, upload_path)
+                },
+            )
+        }
+    match move run_res {
+        .Ok(v) => .Ok(v),
+        .Err(err) => .Err(thirtyfour.protocol.WebDriverError.FatalError {
+            msg: std.text.show(err),
+        }),
+    }
+}
+
+priv fn run_e2e_2_body(
+    mut driver: WebDriver,
+    ctx_url: str,
+) -> Result<bool, thirtyfour.protocol.WebDriverError>
+    needs { WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        assert driver.is_direct_chrome()
+        let default_tab: thirtyfour.protocol.WindowHandle = driver.window()?
+        driver.goto(ctx_url)?
+        driver.add_cookie(thirtyfour.protocol.Cookie.new("ctx_default", "0"))?
+
+        let ctx_a: thirtyfour.cdp.BrowserContextId = driver.create_browser_context()?
+        let ctx_b: thirtyfour.cdp.BrowserContextId = driver.create_browser_context()?
+
+        let tab_a: thirtyfour.protocol.WindowHandle = driver.new_tab_in_context(ctx_a)?
+        let tab_b: thirtyfour.protocol.WindowHandle = driver.new_tab_in_context(ctx_b)?
+
+        driver.switch_to_window(tab_a)?
+        driver.goto(ctx_url)?
+        driver.add_cookie(thirtyfour.protocol.Cookie.new("ctx_a", "1"))?
+        assert driver.get_named_cookie("ctx_a")?.value == "1"
+        assert (try driver.get_named_cookie("ctx_default")) is .Err(.NoSuchCookie { .. })
+        assert (try driver.get_named_cookie("ctx_b")) is .Err(.NoSuchCookie { .. })
+
+        driver.switch_to_window(tab_b)?
+        driver.goto(ctx_url)?
+        driver.add_cookie(thirtyfour.protocol.Cookie.new("ctx_b", "2"))?
+        assert driver.get_named_cookie("ctx_b")?.value == "2"
+        assert (try driver.get_named_cookie("ctx_a")) is .Err(.NoSuchCookie { .. })
+        assert (try driver.get_named_cookie("ctx_default")) is .Err(.NoSuchCookie { .. })
+
+        // Verify driver.cdp_connect() binds to the currently selected tab (context B)!
+        let ws_b: thirtyfour.cdp.Session = driver.cdp_connect()?
+        let cdp_b_res: Result<str, thirtyfour.cdp.Error> = try {
+            assert ws_b.initial_target_id() == .Some(thirtyfour.cdp.TargetId.new(tab_b.handle))
+            let eval_res: thirtyfour.cdp.EvaluationResult = ws_b.runtime_evaluate(
+                thirtyfour.cdp.RuntimeEvaluate {
+                    expression: "document.cookie",
+                    return_by_value: .Some(true),
+                },
+            )?
+            match eval_res.result.value {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+        }
+        let detach_b_res: Result<(), thirtyfour.cdp.Error> = try {
+            ws_b.detach()?
+            ()
+        }
+        let cdp_cookie_str: str = match (move cdp_b_res, move detach_b_res) {
+            (.Ok(s), .Ok(())) => move s,
+            (.Ok(_), .Err(de)) => fail de.to_webdriver_error(),
+            (.Err(be), .Ok(())) => fail be.to_webdriver_error(),
+            (.Err(be), .Err(de)) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "${std.text.show(be)}; detach: ${std.text.show(de)}",
+            },
+        }
+        assert cdp_cookie_str.contains("ctx_b=2")
+        assert !cdp_cookie_str.contains("ctx_a")
+        assert !cdp_cookie_str.contains("ctx_default")
+
+        driver.switch_to_window(default_tab)?
+        assert driver.get_named_cookie("ctx_default")?.value == "0"
+        assert (try driver.get_named_cookie("ctx_a")) is .Err(.NoSuchCookie { .. })
+        assert (try driver.get_named_cookie("ctx_b")) is .Err(.NoSuchCookie { .. })
+
+        driver.dispose_browser_context(ctx_a)?
+        driver.dispose_browser_context(ctx_b)?
+
+        // Verify disposed context tabs are removed from driver.windows() while default remains.
+        let wins_after: Vec<thirtyfour.protocol.WindowHandle> = driver.windows()?
+        assert wins_after.contains(default_tab)
+        assert !wins_after.contains(tab_a)
+        assert !wins_after.contains(tab_b)
+        true
+    }
+}
+
+priv fn run_e2e_2_client(
+    ctx_url: str,
+) -> Result<bool, thirtyfour.protocol.WebDriverError>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let run_res: Result<bool, BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+        provide { Managed } {
+            run_managed(
+                headless_chrome_caps(),
+                |mut driver: WebDriver| -> Result<bool, thirtyfour.protocol.WebDriverError> {
+                    run_e2e_2_body(mut driver, ctx_url)
+                },
+            )
+        }
+    match move run_res {
+        .Ok(v) => .Ok(v),
+        .Err(err) => .Err(thirtyfour.protocol.WebDriverError.FatalError {
+            msg: std.text.show(err),
+        }),
+    }
+}
+
+priv fn run_e2e_3_body(
+    mut driver: WebDriver,
+    index_url: str,
+) -> Result<bool, thirtyfour.protocol.WebDriverError>
+    needs { WebDriverHttp } {
+    try {
+        assert !driver.is_direct_chrome()
+        assert (try driver.create_browser_context()) is .Err(.UnsupportedOperation { .. })
+        assert (try driver.dispose_browser_context(thirtyfour.cdp.BrowserContextId.new("ctx-1")))
+            is .Err(.UnsupportedOperation { .. })
+        assert (try driver.new_tab_in_context(thirtyfour.cdp.BrowserContextId.new("ctx-1")))
+            is .Err(.UnsupportedOperation { .. })
+        driver.goto(index_url)?
+        assert driver.title()? == "Thirtyfour Direct Integration"
+        true
+    }
+}
+
+priv fn run_e2e_3_client(
+    index_url: str,
+) -> Result<bool, thirtyfour.protocol.WebDriverError>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let options: ManagedOptions = ManagedOptions.default().with_force_webdriver(true)
+    let run_res: Result<bool, BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+        provide { Managed } {
+            run_managed_with(
+                headless_chrome_caps(),
+                move options,
+                |mut driver: WebDriver| -> Result<bool, thirtyfour.protocol.WebDriverError> {
+                    run_e2e_3_body(mut driver, index_url)
+                },
+            )
+        }
+    match move run_res {
+        .Ok(v) => .Ok(v),
+        .Err(err) => .Err(thirtyfour.protocol.WebDriverError.FatalError {
+            msg: std.text.show(err),
+        }),
+    }
+}
+
+test "join_server_url, extract_basic_auth_header, and parse_direct_url handle direct:// URLs and reject invalid forms" {
+    assert join_server_url("direct://chrome-1", "status")? == "direct://chrome-1/status"
+    assert join_server_url("direct://chrome-1/", "/session/abc/title")?
+        == "direct://chrome-1/session/abc/title"
+    assert join_server_url("direct://chrome-1", "")? == "direct://chrome-1/"
+    assert join_server_url("DIRECT://chrome-42", "/url")? == "direct://chrome-42/url"
+    assert join_server_url("direct://chrome-1", "/status?foo=1&bar=2")?
+        == "direct://chrome-1/status?foo=1&bar=2"
+
+    let (pk, pp): (str, str) = parse_direct_url("direct://chrome-7/session/s1/title?x=1&y=2")?
+    assert pk == "chrome-7"
+    assert pp == "/session/s1/title?x=1&y=2"
+
+    assert extract_basic_auth_header("direct://chrome-1")? is .None
+    assert extract_basic_auth_header("direct://user:pass@chrome-1")? is .None
+
+    // Reject userinfo, port, base path, query, fragment, and empty host on direct:// base URLs.
+    assert (try join_server_url("direct://alice:secret@chrome-1", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct://@chrome-1", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct://chrome-1:9222", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct://chrome-1/wd/hub", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct://chrome-1?foo=1", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct://chrome-1#frag", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct://chrome-1?", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct://chrome-1#", "status")) is .Err(.ParseError { .. })
+    assert (try join_server_url("direct:///status", "status")) is .Err(.ParseError { .. })
+}
+
+test "Direct-only BrowserContext APIs reject non-Direct Chrome with UnsupportedOperation without sending HTTP" {
+    let m: MockHttp = MockHttp.new()
+    defer m.release()
+    provide { std.sys.Host, MockWebDriverHttp(m.state) } {
+        let driver: WebDriver = mock_driver("s1")
+        assert !driver.is_direct_chrome()
+        assert (try driver.create_browser_context()) is .Err(.UnsupportedOperation { .. })
+        assert (try driver.dispose_browser_context(thirtyfour.cdp.BrowserContextId.new("ctx-1")))
+            is .Err(.UnsupportedOperation { .. })
+        assert (try driver.new_tab_in_context(thirtyfour.cdp.BrowserContextId.new("ctx-1")))
+            is .Err(.UnsupportedOperation { .. })
+        WebDriver.leak(move driver)?
+    }
+    assert m.request_count() == 0u64
+}
+
+test "WebDriver.managed_auto rejects chrome_binary and user_data_dir on Firefox fallback" {
+    provide { std.sys.Host } {
+        let rt: Runtime = Runtime.new()
+        let ff_caps: thirtyfour.protocol.Capabilities =
+            thirtyfour.protocol.DesiredCapabilities.firefox().into_capabilities()
+
+        let bin_opts: ManagedOptions = ManagedOptions.default().with_chrome_binary("/usr/bin/chrome")
+        let bin_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> = try {
+            WebDriver.managed_auto(rt, ff_caps, move bin_opts)?
+        }
+        match move bin_res {
+            .Err(.SessionCreateError { msg }) => {
+                assert msg.contains("chrome_binary option is only supported for Chrome/Chromium/Edge")
+            },
+            .Ok(d) => {
+                let _ = try WebDriver.leak(move d)
+                assert false
+            },
+            .Err(_) => assert false,
+        }
+
+        let dir_opts: ManagedOptions = ManagedOptions.default().with_user_data_dir("/tmp/profile")
+        let dir_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> = try {
+            WebDriver.managed_auto(rt, ff_caps, move dir_opts)?
+        }
+        match move dir_res {
+            .Err(.SessionCreateError { msg }) => {
+                assert msg.contains("user_data_dir option is only supported for Chrome/Chromium/Edge")
+            },
+            .Ok(d) => {
+                let _ = try WebDriver.leak(move d)
+                assert false
+            },
+            .Err(_) => assert false,
+        }
+
+        Runtime.shutdown(move rt)?
+    }
+}
+
+test "WebDriverHttp.Live rejects direct:// URLs clearly" {
+    provide { std.sys.Host } {
+        provide { WebDriverHttp.Live } {
+            let req = WireRequest {
+                method: .Get,
+                url: "direct://chrome-1/status",
+                headers: Vec.new<(str, str)>(),
+            }
+            let res: Result<WireResponse, thirtyfour.protocol.WebDriverError> = try {
+                WebDriverHttp.send(req)?
+            }
+            match res {
+                .Err(.RequestFailed { msg }) => {
+                    assert msg.contains("WebDriverHttp.Auto")
+                    assert msg.contains("run_managed")
+                },
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "WebDriverHttp.Auto routes http:// to real HTTP server and unknown direct:// to InvalidSessionId" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (srv, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(
+            http.ServerConfig { drain_ms: 200u64 },
+        )?
+        defer handle.release()
+        let port: u16 = srv.port()
+        let h_client: http.ServerHandle = handle.share()
+        defer h_client.release()
+
+        let ok: bool = scope {
+            let t_client = fork {
+                let h_local: http.ServerHandle = h_client.share()
+                defer h_local.release()
+                defer h_local.shutdown()
+                check_auto_http_and_unknown_direct(port)
+            }
+            let srv_err: Option<str> = provide {
+                DirectE2eTestApp(),
+                http.Exchange.FromApp,
+                http.Ticker.None,
+                http.SseHub.None,
+                http.WorkerLane.None,
+                http.PipeLane.None,
+            } {
+                try {
+                    srv.run()?
+                    .None
+                } catch {
+                    std.sys.IoError { kind, path } => .Some(std.text.show(std.sys.IoError { kind, path })),
+                    rc => .Some(std.text.show(rc)),
+                }
+            }
+            let join_res: Result<bool, thirtyfour.protocol.WebDriverError> =
+                std.tasks.Task.join<Result<bool, thirtyfour.protocol.WebDriverError>, std.tasks.NoError>(move t_client)?
+            assert srv_err is .None
+            join_res?
+        }
+        assert ok
+    }
+}
+
+test "Runtime.shutdown and with_managed_runtime close leaked Direct Chrome sessions and delete temp profiles" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // 1. Explicit Runtime.shutdown deletes owned temp profile directory on disk.
+        let rt: Runtime = Runtime.new()
+        assert rt.active_session_count() == 0u64
+
+        let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> =
+            provide { WebDriverHttp.Auto(rt) } {
+                try {
+                    WebDriver.managed_chrome_direct(rt, headless_chrome_caps())?
+                }
+            }
+        let driver: WebDriver = match move launch_res {
+            .Ok(d) => move d,
+            .Err(err) => fail shutdown_runtime_preserving_err(move rt, err),
+        }
+        assert driver.is_direct_chrome()
+        assert rt.active_session_count() == 1u64
+        let profile_dir: str = driver.direct_profile_dir() ?? ""
+        assert !profile_dir.is_empty()
+        let prof_exists_before: bool = try {
+            std.sys.Fs.exists(profile_dir)?
+        } catch {
+            err => {
+                let _ = try WebDriver.leak(move driver)
+                let _ = try Runtime.shutdown(move rt)
+                fail err
+            },
+        }
+        assert prof_exists_before
+
+        // Leak the WebDriver handle: session stays registered in Runtime.
+        let leak_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            WebDriver.leak(move driver)?
+            ()
+        }
+        assert rt.active_session_count() == 1u64
+
+        // Runtime.shutdown closes all remaining leaked sessions cleanly and deletes temp profile.
+        let rt_obs: Runtime = rt.share()
+        let sd_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            Runtime.shutdown(move rt)?
+            ()
+        }
+        let after_count: u64 = rt_obs.active_session_count()
+        rt_obs.release_ref()
+        leak_res?
+        sd_res?
+        assert after_count == 0u64
+        assert !std.sys.Fs.exists(profile_dir)?
+
+        // 2. with_managed_runtime unconditionally shuts down leaked sessions and cleans up profile dir.
+        let wm_res: Result<str, BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+            with_managed_runtime(|rt_scoped: Runtime| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                provide { DirectRuntime.With(rt_scoped), WebDriverHttp.Managed } {
+                    try {
+                        let rt_amb: Runtime = DirectRuntime.runtime()
+                        let d_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> = try {
+                            WebDriver.managed_auto(rt_amb, headless_chrome_caps())?
+                        }
+                        rt_amb.release_ref()
+                        let d: WebDriver = d_res?
+                        let pdir: str = match d.direct_profile_dir() {
+                            .Some(p) => move p,
+                            .None => {
+                                WebDriver.quit(move d)?
+                                fail thirtyfour.protocol.WebDriverError.FatalError {
+                                    msg: "missing direct_profile_dir",
+                                }
+                            },
+                        }
+                        let exists_now: bool = try {
+                            std.sys.Fs.exists(pdir)?
+                        } catch {
+                            err => {
+                                let _ = try WebDriver.quit(move d)
+                                fail thirtyfour.protocol.WebDriverError.IoError { msg: std.text.show(err) }
+                            },
+                        }
+                        assert exists_now
+                        WebDriver.leak(move d)?
+                        move pdir
+                    }
+                }
+            })
+        let leaked_profile_dir: str = match move wm_res {
+            .Ok(p) => move p,
+            .Err(err) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: std.text.show(err),
+            },
+        }
+        assert !std.sys.Fs.exists(leaked_profile_dir)?
+    }
+}
+
+test "WebDriver.from_handle + WebDriver.quit genuinely closes Direct Chrome and rejects mismatched session IDs" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let rt: Runtime = Runtime.new()
+        let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> =
+            provide { WebDriverHttp.Auto(rt) } {
+                try {
+                    WebDriver.managed_chrome_direct(rt, headless_chrome_caps())?
+                }
+            }
+        let driver: WebDriver = match move launch_res {
+            .Ok(d) => move d,
+            .Err(err) => fail shutdown_runtime_preserving_err(move rt, err),
+        }
+        let orig_handle: SessionHandle = driver.handle()
+        let profile_dir: str = driver.direct_profile_dir() ?? ""
+        assert !profile_dir.is_empty()
+        assert rt.active_session_count() == 1u64
+
+        // Leak original driver; reconstructed driver owns only SessionHandle (direct_runtime == .None).
+        let leak_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            WebDriver.leak(move driver)?
+            ()
+        }
+        let exists_before_res: Result<bool, std.sys.IoError> = try {
+            std.sys.Fs.exists(profile_dir)?
+        }
+        let reconstructed: WebDriver = WebDriver.from_handle(orig_handle)
+
+        let body_res: Result<(), thirtyfour.protocol.WebDriverError> =
+            provide { WebDriverHttp.Auto(rt) } {
+                // Wrong session id on DELETE /session/wrong-sid must return InvalidSessionId without closing Chrome!
+                let wrong_handle: SessionHandle = SessionHandle.new(
+                    orig_handle.server_url(),
+                    thirtyfour.protocol.SessionId.new("wrong-sid"),
+                    orig_handle.capabilities(),
+                    orig_handle.config(),
+                )
+                let wrong_del_ok: bool = (try wrong_handle.cmd(.DeleteSession)) is .Err(.InvalidSessionId { .. })
+                let still_one: bool = rt.active_session_count() == 1u64
+
+                // Quitting reconstructed driver sends DELETE /session/{id} -> genuinely closes Chrome!
+                let quit_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                    WebDriver.quit(move reconstructed)?
+                    ()
+                }
+                try {
+                    leak_res?
+                    match move exists_before_res {
+                        .Ok(ex) => assert ex,
+                        .Err(ioe) => fail thirtyfour.protocol.WebDriverError.IoError {
+                            msg: std.text.show(ioe),
+                        },
+                    }
+                    assert wrong_del_ok
+                    assert still_one
+                    quit_res?
+                    assert rt.active_session_count() == 0u64
+                    assert (try orig_handle.title()) is .Err(.InvalidSessionId { .. })
+                    ()
+                }
+            }
+        let sd_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            Runtime.shutdown(move rt)?
+            ()
+        }
+        match (move body_res, move sd_res) {
+            (.Ok(()), .Ok(())) => (),
+            (.Err(be), .Ok(())) => fail be,
+            (.Ok(()), .Err(se)) => fail se,
+            (.Err(be), .Err(se)) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "${std.text.show(be)}; shutdown also failed: ${std.text.show(se)}",
+            },
+        }
+        assert !std.sys.Fs.exists(profile_dir)?
+    }
+}
+
+priv fn dispatch_loop_worker(
+    rt: Runtime,
+    key: str,
+    path: str,
+    iters: u64,
+    ready_flag: std.sync.WaitFlag,
+    notify: bool,
+) -> Result<u64, thirtyfour.protocol.WebDriverError>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let ok_count: u64 = 0u64
+    let notified: bool = false
+    let res: Result<u64, thirtyfour.protocol.WebDriverError> = try {
+        for _ in 0u64..iters {
+            let r: Result<WireResponse, thirtyfour.protocol.WebDriverError> = try {
+                rt.dispatch_direct(key, .Get, path, .None, 5_000u64)?
+            }
+            match move r {
+                .Ok(resp) => {
+                    if resp.status != 200u16 {
+                        fail thirtyfour.protocol.WebDriverError.FatalError {
+                            msg: "unexpected status ${resp.status} during concurrent dispatch",
+                        }
+                    }
+                    ok_count += 1u64
+                    if notify && !notified {
+                        ready_flag.notify_all()
+                        notified = true
+                    }
+                },
+                .Err(.InvalidSessionId { .. }) => break,
+                .Err(other) => fail other,
+            }
+        }
+        ok_count
+    }
+    if notify && !notified {
+        ready_flag.notify_all()
+    }
+    move res
+}
+
+test "Concurrent dispatch_direct + close_session serializes cleanly with zero resurrection" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let rt: Runtime = Runtime.new()
+        let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> =
+            provide { WebDriverHttp.Auto(rt) } {
+                try {
+                    WebDriver.managed_chrome_direct(rt, headless_chrome_caps())?
+                }
+            }
+        let driver: WebDriver = match move launch_res {
+            .Ok(d) => move d,
+            .Err(err) => fail shutdown_runtime_preserving_err(move rt, err),
+        }
+        let server_url: str = driver.server_url()
+        let sid: str = driver.session_id().id
+        let profile_dir: str = driver.direct_profile_dir() ?? ""
+        let leak_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            WebDriver.leak(move driver)?
+            ()
+        }
+        let key_res: Result<str, thirtyfour.protocol.WebDriverError> = try {
+            let (k, _): (str, str) = parse_direct_url("${server_url}/")?
+            move k
+        }
+        let key: str = match move key_res {
+            .Ok(k) => move k,
+            .Err(err) => fail shutdown_runtime_preserving_err(move rt, err),
+        }
+        let title_path: str = "/session/${sid}/title"
+        let started_flag: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+        let (r1, r2, rc): (
+            Result<u64, thirtyfour.protocol.WebDriverError>,
+            Result<u64, thirtyfour.protocol.WebDriverError>,
+            Result<(), thirtyfour.protocol.WebDriverError>,
+        ) = provide { DirectRuntime.With(rt) } {
+            scope {
+                let t1 = fork {
+                    let rt_local: Runtime = DirectRuntime.runtime()
+                    let res: Result<u64, thirtyfour.protocol.WebDriverError> =
+                        dispatch_loop_worker(rt_local, key, title_path, 25u64, started_flag, true)
+                    rt_local.release_ref()
+                    move res
+                }
+                let t2 = fork {
+                    let rt_local: Runtime = DirectRuntime.runtime()
+                    let res: Result<u64, thirtyfour.protocol.WebDriverError> =
+                        dispatch_loop_worker(rt_local, key, title_path, 25u64, started_flag, false)
+                    rt_local.release_ref()
+                    move res
+                }
+                let t_close = fork {
+                    let rt_local: Runtime = DirectRuntime.runtime()
+                    let _ = started_flag.wait_timeout(5_000_000_000u64)
+                    let res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                        rt_local.close_session(key)?
+                        ()
+                    }
+                    rt_local.release_ref()
+                    move res
+                }
+                let j1: Result<u64, thirtyfour.protocol.WebDriverError> =
+                    std.tasks.Task.join_ok<Result<u64, thirtyfour.protocol.WebDriverError>>(move t1)
+                let j2: Result<u64, thirtyfour.protocol.WebDriverError> =
+                    std.tasks.Task.join_ok<Result<u64, thirtyfour.protocol.WebDriverError>>(move t2)
+                let jc: Result<(), thirtyfour.protocol.WebDriverError> =
+                    std.tasks.Task.join_ok<Result<(), thirtyfour.protocol.WebDriverError>>(move t_close)
+                (move j1, move j2, move jc)
+            }
+        }
+        std.sync.WaitFlag.close(move started_flag)
+
+        let after_count: u64 = rt.active_session_count()
+        let post_dispatch: Result<WireResponse, thirtyfour.protocol.WebDriverError> = try {
+            rt.dispatch_direct(key, .Get, title_path, .None, 5_000u64)?
+        }
+        let sd_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            Runtime.shutdown(move rt)?
+            ()
+        }
+
+        leak_res?
+        let _ = r1?
+        let _ = r2?
+        rc?
+        sd_res?
+        assert after_count == 0u64
+        assert post_dispatch is .Err(.InvalidSessionId { .. })
+        assert !std.sys.Fs.exists(profile_dir)?
+    }
+}
+
+priv fn run_server_task(
+    ready_ch: std.sync.Channel<(u16, http.ServerHandle)>,
+) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let bound_res: Result<(http.BoundServer, http.ServerHandle), std.sys.IoError> = try {
+        .Ok(http.BoundServer.bind(http.ServerConfig { drain_ms: 500u64 })?)
+    } catch {
+        err => .Err(err),
+    }
+    match move bound_res {
+        .Err(err) => {
+            std.sync.Channel.close<(u16, http.ServerHandle)>(ready_ch)
+            .Some(std.text.show(err))
+        },
+        .Ok(pair) => {
+            let (srv, handle): (http.BoundServer, http.ServerHandle) = move pair
+            let port: u16 = srv.port()
+            let send_res = std.sync.Channel.send<(u16, http.ServerHandle)>(
+                ready_ch,
+                move (port, move handle),
+            )
+            match move send_res {
+                .Err(send_err) => {
+                    match move send_err {
+                        .Full { item } | .Closed { item } => {
+                            let (_, h_back) = move item
+                            h_back.release()
+                        },
+                    }
+                    srv.close()
+                    .Some("failed sending server handle")
+                },
+                .Ok(()) => {
+                    provide {
+                        DirectE2eTestApp(),
+                        http.Exchange.FromApp,
+                        http.Ticker.None,
+                        http.SseHub.None,
+                        http.WorkerLane.None,
+                        http.PipeLane.None,
+                    } {
+                        try {
+                            srv.run()?
+                            .None
+                        } catch {
+                            std.sys.IoError { kind, path } => .Some(std.text.show(std.sys.IoError { kind, path })),
+                            rc => .Some(std.text.show(rc)),
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+priv fn run_e2e_phase(
+    phase: u32,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks }
+  fails { std.sys.IoError, thirtyfour.protocol.WebDriverError } {
+    let tmp = std.r#test.TempDir.with_prefix("tf-direct-e2e")?
+    defer tmp.close_quiet()
+    let upload_path: str = std.path.join(tmp.path(), "sample.txt")
+    std.sys.Fs.write_atomic(upload_path, std.bytes.of_str("hello upload").view_of())?
+
+    let ready_ch = std.sync.Channel.new<(u16, http.ServerHandle)>(1u64)
+    defer std.sync.Channel.close_drain<(u16, http.ServerHandle)>(
+        move ready_ch,
+        |move item: (u16, http.ServerHandle)| {
+            let (_, h) = move item
+            h.release()
+        },
+    )
+
+    let (client_res, srv_err): (Result<bool, thirtyfour.protocol.WebDriverError>, Option<str>) = scope {
+        let t_srv = fork { run_server_task(ready_ch) }
+        let res: Result<bool, thirtyfour.protocol.WebDriverError> =
+            match (try std.sync.Channel.recv<(u16, http.ServerHandle)>(ready_ch)) {
+                .Err(_) => .Err(thirtyfour.protocol.WebDriverError.IoError {
+                    msg: "local test server failed before binding",
+                }),
+                .Ok(pair) => {
+                    let (port, handle): (u16, http.ServerHandle) = move pair
+                    let base_url: str = "http://127.0.0.1:${port}"
+                    let r: Result<bool, thirtyfour.protocol.WebDriverError> = if phase == 1u32 {
+                        run_e2e_1_client(base_url, upload_path)
+                    } else if phase == 2u32 {
+                        run_e2e_2_client("${base_url}/ctx")
+                    } else {
+                        run_e2e_3_client("${base_url}/index")
+                    }
+                    handle.shutdown()
+                    handle.release()
+                    move r
+                },
+            }
+        let s_err: Option<str> = match std.tasks.Task.join<Option<str>, std.tasks.NoError>(move t_srv) {
+            .Ok(e) => move e,
+            .Err(_) => .Some("server task join failed"),
+        }
+        (move res, move s_err)
+    }
+    assert srv_err is .None
+    assert client_res?
+}
+
+test "live Chrome E2E 1: full thirtyfour.run_managed Direct Chrome workflow" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        run_e2e_phase(1u32)?
+    }
+}
+
+test "live Chrome E2E 2: isolated BrowserContexts via thirtyfour.run_managed" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        run_e2e_phase(2u32)?
+    }
+}
+
+test "live Chrome E2E 3: opt-in force_webdriver via thirtyfour.run_managed_with" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        run_e2e_phase(3u32)?
+    }
+}

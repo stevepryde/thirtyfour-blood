@@ -56,26 +56,53 @@ bidi.subscribe(thirtyfour.bidi.BeforeRequestSent.method())?
 let body_res: Result<(), thirtyfour.bidi.Error> = try {
     // Trigger navigation asynchronously so the BiDi WebSocket stays free to receive
     // and continue the blocked `network.beforeRequestSent` event.
-    let _ = driver.execute(
-        "setTimeout(function(u){ window.location.href = u; }, 20, arguments[0]);",
-        [thirtyfour.protocol.val_str("https://example.com")],
-    )?
-    match bidi.next_event_for(thirtyfour.bidi.BeforeRequestSent.method(), 5_000u64)? {
-        .Some(raw) => {
-            let ev: thirtyfour.bidi.BeforeRequestSent =
-                thirtyfour.bidi.BeforeRequestSent.from_json(raw.params)?
-            if ev.is_blocked {
-                bidi.network_continue_request(thirtyfour.bidi.NetworkContinueRequest {
-                    request: ev.request.id,
-                })?
-            }
-        },
-        .None => fail thirtyfour.bidi.Error.new(
-            thirtyfour.bidi.BeforeRequestSent.method(),
-            "timeout",
-            "timed out waiting for network.beforeRequestSent event",
+    let target_url: str = "https://example.com"
+    try {
+        let _ = driver.execute(
+            "setTimeout(function(u){ window.location.href = u; }, 20, arguments[0]);",
+            [thirtyfour.protocol.val_str(target_url)],
+        )?
+    } catch {
+        err => fail thirtyfour.bidi.Error.new(
+            "browsingContext.navigate",
+            "unknown error",
+            std.text.show(err),
             .None,
         ),
+    }
+    let deadline_ns: u64 = std.u64.saturating_add(std.sys.Clock.now(), 5_000_000_000u64)
+    let matched: bool = false
+    loop {
+        let now_ns: u64 = std.sys.Clock.now()
+        if now_ns >= deadline_ns {
+            break
+        }
+        let rem_ms: u64 = (deadline_ns - now_ns) / 1_000_000u64
+        let wait_ms: u64 = if rem_ms == 0u64 { 1u64 } else { rem_ms }
+        match bidi.next_event_for(thirtyfour.bidi.BeforeRequestSent.method(), wait_ms)? {
+            .Some(raw) => {
+                let ev: thirtyfour.bidi.BeforeRequestSent =
+                    thirtyfour.bidi.BeforeRequestSent.from_json(raw.params)?
+                if ev.is_blocked {
+                    bidi.network_continue_request(thirtyfour.bidi.NetworkContinueRequest {
+                        request: ev.request.id,
+                    })?
+                }
+                if ev.request.url == target_url || ev.request.url == "${target_url}/" {
+                    matched = true
+                    break
+                }
+            },
+            .None => break,
+        }
+    }
+    if !matched {
+        fail thirtyfour.bidi.Error.new(
+            thirtyfour.bidi.BeforeRequestSent.method(),
+            "timeout",
+            "timed out waiting for network.beforeRequestSent for $target_url",
+            .None,
+        )
     }
     ()
 }

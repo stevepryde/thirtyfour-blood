@@ -1,19 +1,57 @@
-# WebDriver Manager & CLI
+# WebDriver Manager, Direct Chrome, & CLI
+
+## Automatic Backend Selection (`thirtyfour.run_managed`)
+
+When you run managed local browsers via `thirtyfour.Managed` + `thirtyfour.run_managed(...)` (or `run_managed_with(...)` / `WebDriver.managed_auto(...)`), Thirtyfour picks the fastest compatible backend automatically:
+
+- **Direct Chrome CDP (`thirtyfour.chrome`, default for Chrome, Chromium, and Edge):** Launches the installed browser directly with a fresh temporary `--user-data-dir` and translates W3C commands in-process over a persistent CDP WebSocket (`direct://chrome-N`). Requires **zero `chromedriver` / `msedgedriver` downloads**, starts faster, and unlocks Playwright-style `BrowserContext` isolation (`driver.create_browser_context()`, `driver.new_tab_in_context(ctx)`, `driver.dispose_browser_context(ctx)`).
+- **Managed W3C WebDriver (`thirtyfour.manager`, automatic fallback):** Automatically used for **Firefox**, **Safari**, sessions requesting **W3C BiDi (`caps.enable_bidi()` / `webSocketUrl`)**, sessions specifying **`debuggerAddress`**, remote server URLs (`WebDriver.new`), or when you explicitly opt in via `ManagedOptions.default().with_force_webdriver(true)`.
+
+```blood
+provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+    let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+    caps.set_headless()
+    let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+
+    // Default: Direct Chrome CDP (zero chromedriver)
+    let direct_res = thirtyfour.run_managed(
+        raw_caps,
+        |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+            try {
+                assert driver.is_direct_chrome()
+                driver.goto("https://example.com")?
+                ()
+            }
+        },
+    )
+    direct_res?
+
+    // Explicit opt-in to classic chromedriver via WebDriverManager
+    let opts = thirtyfour.ManagedOptions.default().with_force_webdriver(true)
+    let wd_res = thirtyfour.run_managed_with(
+        raw_caps,
+        move opts,
+        |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+            try {
+                assert !driver.is_direct_chrome()
+                driver.goto("https://example.com")?
+                ()
+            }
+        },
+    )
+    wd_res?
+}
+```
+
+### Fallible Runtime Shutdown Boundary (`with_managed_runtime` / `Runtime.shutdown`)
+
+`run_managed` and `run_managed_with` always close their `WebDriver` via fallible `WebDriver.quit(move driver)`. When a scope manages multiple `WebDriver` instances or might leak a session via `WebDriver.leak`, wrap the scope in `thirtyfour.with_managed_runtime(|| -> Result<T, E> { ... })` (or create a `Runtime.new()` and consume it with `Runtime.shutdown(move rt)?`). `with_managed_runtime` unconditionally runs `Runtime.shutdown` on exit and preserves both body and cleanup failures (`BrowserTestError.Body`, `Cleanup`, or `BodyAndCleanup`), whereas `DirectRuntime.Live`'s `drop_direct_registry` is a panic/drop last-resort fallback only.
+
+## `thirtyfour.manager` (W3C WebDriver Lifecycle)
 
 `thirtyfour.manager` automatically detects your installed local browser, resolves a matching WebDriver release, downloads and extracts the archive in pure Blood (`http`, `zip`, `tar`, `std.compress.gzip`), publishes it atomically into a local cache, spawns the driver subprocess, verifies `/status` readiness, and performs graceful shutdown.
 
-## Plug-And-Play Managed Sessions
-
-For most tests, call `thirtyfour.WebDriver.managed_live(caps)`:
-
-```blood
-let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
-caps.set_headless()
-let driver: thirtyfour.WebDriver =
-    thirtyfour.WebDriver.managed_live(caps.into_capabilities())?
-// ...
-thirtyfour.WebDriver.quit(move driver)?
-```
+For direct WebDriver-only sessions without `Runtime`, you can still call `thirtyfour.WebDriver.managed_live(caps)` under `provide { thirtyfour.WebDriverHttp.Live }`.
 
 ## Customizing `WebDriverManager`
 
@@ -69,7 +107,7 @@ blood build thirtyfour.cli.main -o out/thirtyfour
 ### Commands
 
 ```sh
-# Diagnose host platform, installed browsers, and cached drivers
+# Diagnose host platform, Direct Chrome readiness, installed browsers, and cached drivers
 ./out/thirtyfour doctor [--cache-dir DIR] [--json]
 
 # Inspect or manage the local driver cache

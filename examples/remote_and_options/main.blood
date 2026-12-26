@@ -77,28 +77,33 @@ pub fn run_remote_shadow_dom_session(
     )
 }
 
-/// Demonstrate attaching `DriverLogSink` and `StatusSink` to `WebDriverManager`.
-pub fn run_managed_with_sinks() -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
-    needs { thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+/// Demonstrate opting into classic W3C WebDriver (`chromedriver`) via
+/// `ManagedOptions.default().with_force_webdriver(true)` with `DriverLogSink`
+/// and `StatusSink` attached to `WebDriverManager`.
+pub fn run_managed_webdriver_opt_in() -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
+    needs { thirtyfour.DirectRuntime, thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
     let status_sink: thirtyfour.manager.StatusSink = thirtyfour.manager.StatusSink.new(256u64)
     defer status_sink.release()
     let log_sink: thirtyfour.manager.DriverLogSink = thirtyfour.manager.DriverLogSink.new(512u64)
     defer log_sink.release()
 
+    let builder: thirtyfour.manager.WebDriverManagerBuilder = thirtyfour.manager.WebDriverManager.builder()
+        .status_sink(status_sink.share())
+        .log_sink(log_sink.share())
+    let options: thirtyfour.ManagedOptions = thirtyfour.ManagedOptions.default()
+        .with_force_webdriver(true)
+        .with_manager_builder(move builder)
+
     let raw_caps: thirtyfour.protocol.Capabilities = build_chrome_caps(.None)
     let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
-        thirtyfour.run_browser_test(
-            || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-                let builder = thirtyfour.manager.WebDriverManager.builder()
-                    .status_sink(status_sink.share())
-                    .log_sink(log_sink.share())
-                try thirtyfour.WebDriver.managed_live_with_builder(move builder, raw_caps)
-            },
+        thirtyfour.run_managed_with(
+            raw_caps,
+            move options,
             |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
                 try {
                     driver.goto("https://example.com")?
                     driver.drain_driver_logs()
-                    log_out("Title: ${driver.title()?}")
+                    log_out("Title (force_webdriver=${!driver.is_direct_chrome()}): ${driver.title()?}")
                     ()
                 }
             },
@@ -111,24 +116,22 @@ pub fn run_managed_with_sinks() -> Result<(), thirtyfour.BrowserTestError<thirty
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        provide { thirtyfour.WebDriverHttp.Live } {
-            let ff_caps: thirtyfour.protocol.Capabilities = build_firefox_caps("thirtyfour-blood/0.38.3")
-            let _ = ff_caps.to_json()
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+        let ff_caps: thirtyfour.protocol.Capabilities = build_firefox_caps("thirtyfour-blood/0.38.3")
+        let _ = ff_caps.to_json()
 
-            let remote_url: Option<str> = std.sys.Env.var_non_empty("SELENIUM_URL")
-            let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
-                match remote_url {
-                    .Some(url) => run_remote_shadow_dom_session(url),
-                    .None => run_managed_with_sinks(),
-                }
-            match move res {
-                .Ok(()) => 0u8,
-                .Err(err) => {
-                    std.sys.Stdio.eprintln("remote_and_options failed: ${std.text.show(err)}")
-                    1u8
-                },
+        let remote_url: Option<str> = std.sys.Env.var_non_empty("SELENIUM_URL")
+        let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+            match remote_url {
+                .Some(url) => run_remote_shadow_dom_session(url),
+                .None => run_managed_webdriver_opt_in(),
             }
+        match move res {
+            .Ok(()) => 0u8,
+            .Err(err) => {
+                std.sys.Stdio.eprintln("remote_and_options failed: ${std.text.show(err)}")
+                1u8
+            },
         }
     }
 }

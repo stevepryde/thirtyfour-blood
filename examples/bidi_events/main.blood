@@ -62,7 +62,8 @@ priv fn run_bidi_demo(
             bidi.subscribe(thirtyfour.bidi.BeforeRequestSent.method())?
             // Trigger navigation asynchronously via WebDriver Classic executeScript so the
             // BiDi command loop stays free to receive and continue the blocked request.
-            let nav_args: Vec<std.json.Value> = [thirtyfour.protocol.val_str("https://example.com")]
+            let target_url: str = "https://example.com"
+            let nav_args: Vec<std.json.Value> = [thirtyfour.protocol.val_str(target_url)]
             try {
                 let _ = driver.execute(
                     "setTimeout(function(u){ window.location.href = u; }, 20, arguments[0]);",
@@ -76,27 +77,46 @@ priv fn run_bidi_demo(
                     .None,
                 ),
             }
-            match bidi.next_event_for(thirtyfour.bidi.BeforeRequestSent.method(), 5_000u64)? {
-                .Some(raw_req) => {
-                    let req_ev: thirtyfour.bidi.BeforeRequestSent =
-                        thirtyfour.bidi.BeforeRequestSent.from_json(raw_req.params)?
-                    log_out(
-                        "BiDi intercepted ${req_ev.request.method} ${req_ev.request.url} (blocked=${req_ev.is_blocked})",
-                    )
-                    if req_ev.is_blocked {
-                        bidi.network_continue_request(thirtyfour.bidi.NetworkContinueRequest {
-                            request: req_ev.request.id,
-                        })?
-                    }
-                },
-                .None => {
-                    fail thirtyfour.bidi.Error.new(
-                        thirtyfour.bidi.BeforeRequestSent.method(),
-                        "timeout",
-                        "timed out waiting for network.beforeRequestSent event",
-                        .None,
-                    )
-                },
+            let deadline_ns: u64 = std.u64.saturating_add(
+                std.sys.Clock.now(),
+                5_000_000_000u64,
+            )
+            let matched_target: bool = false
+            loop {
+                let now_ns: u64 = std.sys.Clock.now()
+                if now_ns >= deadline_ns {
+                    break
+                }
+                let rem_ms: u64 = (deadline_ns - now_ns) / 1_000_000u64
+                let wait_ms: u64 = if rem_ms == 0u64 { 1u64 } else { rem_ms }
+                match bidi.next_event_for(thirtyfour.bidi.BeforeRequestSent.method(), wait_ms)? {
+                    .Some(raw_req) => {
+                        let req_ev: thirtyfour.bidi.BeforeRequestSent =
+                            thirtyfour.bidi.BeforeRequestSent.from_json(raw_req.params)?
+                        log_out(
+                            "BiDi intercepted ${req_ev.request.method} ${req_ev.request.url} (blocked=${req_ev.is_blocked})",
+                        )
+                        if req_ev.is_blocked {
+                            bidi.network_continue_request(thirtyfour.bidi.NetworkContinueRequest {
+                                request: req_ev.request.id,
+                            })?
+                        }
+                        if req_ev.request.url == target_url
+                            || req_ev.request.url == "${target_url}/" {
+                            matched_target = true
+                            break
+                        }
+                    },
+                    .None => break,
+                }
+            }
+            if !matched_target {
+                fail thirtyfour.bidi.Error.new(
+                    thirtyfour.bidi.BeforeRequestSent.method(),
+                    "timeout",
+                    "timed out waiting for network.beforeRequestSent for $target_url",
+                    .None,
+                )
             }
             ()
         }
@@ -141,30 +161,28 @@ priv fn run_bidi_demo(
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        provide { thirtyfour.WebDriverHttp.Live } {
-            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
-            caps.set_headless()
-            caps.enable_bidi()
-            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+        let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+        caps.set_headless()
+        // `enable_bidi()` sets `webSocketUrl: true`, so `run_managed` automatically
+        // routes through managed `chromedriver` for full W3C WebDriver BiDi support.
+        caps.enable_bidi()
+        let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
 
-            let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
-                thirtyfour.run_browser_test(
-                    || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-                        try thirtyfour.WebDriver.managed_live(raw_caps)
-                    },
-                    |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
-                        run_bidi_demo(mut driver)
-                    },
-                )
-
-            match move res {
-                .Ok(()) => 0u8,
-                .Err(err) => {
-                    std.sys.Stdio.eprintln("bidi_events example failed: ${std.text.show(err)}")
-                    1u8
+        let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+            thirtyfour.run_managed(
+                raw_caps,
+                |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+                    run_bidi_demo(mut driver)
                 },
-            }
+            )
+
+        match move res {
+            .Ok(()) => 0u8,
+            .Err(err) => {
+                std.sys.Stdio.eprintln("bidi_events example failed: ${std.text.show(err)}")
+                1u8
+            },
         }
     }
 }

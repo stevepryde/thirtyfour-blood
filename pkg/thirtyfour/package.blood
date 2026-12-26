@@ -7,6 +7,7 @@ Package {
         Dep { name: "thirtyfour.cdp", source: .Path { path: "../cdp" }, caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler] }
         Dep { name: "thirtyfour.bidi", source: .Path { path: "../bidi" }, caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler] }
         Dep { name: "thirtyfour.manager", source: .Path { path: "../manager" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "thirtyfour.chrome", source: .Path { path: "../chrome" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

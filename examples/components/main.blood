@@ -88,29 +88,25 @@ priv fn run_components_demo(
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        provide { thirtyfour.WebDriverHttp.Live } {
-            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
-            caps.set_headless()
-            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+        let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+        caps.set_headless()
+        let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
 
-            let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
-                thirtyfour.run_browser_test(
-                    || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-                        try thirtyfour.WebDriver.managed_live(raw_caps)
-                    },
-                    |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
-                        run_components_demo(mut driver)
-                    },
-                )
-
-            match move res {
-                .Ok(()) => 0u8,
-                .Err(err) => {
-                    std.sys.Stdio.eprintln("components example failed: ${std.text.show(err)}")
-                    1u8
+        let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
+            thirtyfour.run_managed(
+                raw_caps,
+                |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
+                    run_components_demo(mut driver)
                 },
-            }
+            )
+
+        match move res {
+            .Ok(()) => 0u8,
+            .Err(err) => {
+                std.sys.Stdio.eprintln("components example failed: ${std.text.show(err)}")
+                1u8
+            },
         }
     }
 }

@@ -12,48 +12,47 @@ Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`
 namespace demo
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        provide { thirtyfour.WebDriverHttp.Live } {
-            let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
-            caps.set_headless()
-            let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+        let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
+        caps.set_headless()
+        let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
 
-            let res = thirtyfour.run_browser_test(
-                || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-                    try thirtyfour.WebDriver.managed_live(raw_caps)
-                },
-                |mut driver: thirtyfour.WebDriver| -> Result<str, thirtyfour.protocol.WebDriverError> {
-                    try {
-                        driver.goto("https://wikipedia.org")?
-                        let form = driver
-                            .query(thirtyfour.protocol.By.Id("search-form"))
-                            .desc("Wikipedia search form")
-                            .single()?
-                        form.query(thirtyfour.protocol.By.Css("input[id='searchInput']"))
-                            .desc("search input")
-                            .single()?
-                            .send_keys(thirtyfour.protocol.TypingData.from_str("Selenium"))?
-                        form.query(thirtyfour.protocol.By.Css("button[type='submit']"))
-                            .desc("search submit button")
-                            .single()?
-                            .click_when_ready()?
-                        driver
-                            .query(thirtyfour.protocol.By.ClassName("firstHeading"))
-                            .with_text(thirtyfour.protocol.StringMatch.contains("Selenium"))
-                            .and_displayed()
-                            .desc("article heading")
-                            .single()?
-                            .text()?
-                    }
-                },
-            )
-            match move res {
-                .Ok(_) => 0u8,
-                .Err(err) => {
-                    std.sys.Stdio.eprintln("failed: ${std.text.show(err)}")
-                    1u8
-                },
-            }
+        // Launches Chrome directly via CDP by default (zero chromedriver!).
+        // Firefox, Safari, BiDi (`enable_bidi()`), `debuggerAddress`, and
+        // `ManagedOptions.default().with_force_webdriver(true)` route to W3C WebDriver automatically.
+        let res = thirtyfour.run_managed(
+            raw_caps,
+            |mut driver: thirtyfour.WebDriver| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                try {
+                    driver.goto("https://wikipedia.org")?
+                    let form = driver
+                        .query(thirtyfour.protocol.By.Id("search-form"))
+                        .desc("Wikipedia search form")
+                        .single()?
+                    form.query(thirtyfour.protocol.By.Css("input[id='searchInput']"))
+                        .desc("search input")
+                        .single()?
+                        .send_keys(thirtyfour.protocol.TypingData.from_str("Selenium"))?
+                    form.query(thirtyfour.protocol.By.Css("button[type='submit']"))
+                        .desc("search submit button")
+                        .single()?
+                        .click_when_ready()?
+                    driver
+                        .query(thirtyfour.protocol.By.ClassName("firstHeading"))
+                        .with_text(thirtyfour.protocol.StringMatch.contains("Selenium"))
+                        .and_displayed()
+                        .desc("article heading")
+                        .single()?
+                        .text()?
+                }
+            },
+        )
+        match move res {
+            .Ok(_) => 0u8,
+            .Err(err) => {
+                std.sys.Stdio.eprintln("failed: ${std.text.show(err)}")
+                1u8
+            },
         }
     }
 }
@@ -67,7 +66,8 @@ pub fn main() -> u8 {
 | `thirtyfour.cdp` | `pkg/cdp` | Net/FS/Clock | Typed Chrome DevTools Protocol (12 curated domains) + HTTP & WebSocket flat-mode `Session` |
 | `thirtyfour.bidi` | `pkg/bidi` | Net/FS/Clock | Typed W3C WebDriver BiDi (11 modules, 63 commands, 24 events) + WebSocket event multiplexer |
 | `thirtyfour.manager` | `pkg/manager` | Net/FS/Process/Env | Auto-download, cache, spawn, `/status` readiness, startup-retry, and graceful shutdown for `chromedriver` / `geckodriver` / `msedgedriver` |
-| `thirtyfour` | `pkg/thirtyfour` | Full client | Pluggable `WebDriverHttp`, linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_browser_test`, `FailureArtifactCollector` |
+| `thirtyfour.chrome` | `pkg/chrome` | Net/FS/Process/Env | Default direct Chrome/Chromium/Edge CDP backend (zero `chromedriver`), temp profile lifecycle, in-process W3C-to-CDP dispatcher, Playwright-style `BrowserContext` isolation |
+| `thirtyfour` | `pkg/thirtyfour` | Full client | Pluggable `WebDriverHttp` (`Live`, `Auto`, `Managed`), `Runtime`, `ManagedOptions`, linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_managed`, `run_managed_with`, `run_browser_test`, `FailureArtifactCollector` |
 | `thirtyfour.cli` | `pkg/cli` | CLI | `thirtyfour` binary: `component-gen`, `doctor`, `driver`, `probe`, `version`, `help` |
 
 ## CLI Usage
@@ -89,14 +89,15 @@ blood build thirtyfour.cli.main -o out/thirtyfour
 
 ## Runnable Examples
 
-All 6 example packages under [`examples/`](examples/) are workspace members checked and linted with zero findings:
+All 7 example packages under [`examples/`](examples/) are workspace members checked and linted with zero findings:
 
-- [`examples/basic_wikipedia`](examples/basic_wikipedia/main.blood) — `WebDriver.managed_live`, `run_browser_test`, scoped queries, `click_when_ready`.
+- [`examples/basic_wikipedia`](examples/basic_wikipedia/main.blood) — `thirtyfour.run_managed` (Direct Chrome by default, zero `chromedriver`), scoped queries, `click_when_ready`.
 - [`examples/queries_and_waits`](examples/queries_and_waits/main.blood) — `.or()`, `.nowait()`, `.wait()`, `.not_exists()`, `.wait_until_gone()`, `ElementWaiter`, `SelectElement`, custom poller.
 - [`examples/components`](examples/components/main.blood) — `Component` structs with `ElementResolverSingle`/`Multi` and `/// @component` / `/// @by(...)` annotations.
 - [`examples/cdp_devtools`](examples/cdp_devtools/main.blood) — HTTP `CdpClient`, `Network.emulateNetworkConditions`, `WebElement` CDP ID bridges, and WebSocket `thirtyfour.cdp.Session` events.
-- [`examples/bidi_events`](examples/bidi_events/main.blood) — `enable_bidi()`, `browsingContext`, `log.entryAdded`, and `network.beforeRequestSent` interception.
-- [`examples/remote_and_options`](examples/remote_and_options/main.blood) — External Selenium `WebDriver.new`, Chrome/Firefox options & preferences, `DriverLogSink`/`StatusSink`, `FailureArtifactCollector`, and shadow DOM.
+- [`examples/direct_chrome_contexts`](examples/direct_chrome_contexts/main.blood) — Playwright-style isolated `BrowserContext`s (`create_browser_context`, `new_tab_in_context`, `dispose_browser_context`) and live WebSocket CDP console events on default Direct Chrome.
+- [`examples/bidi_events`](examples/bidi_events/main.blood) — `enable_bidi()` (auto-routes to `chromedriver`), `browsingContext`, `log.entryAdded`, and `network.beforeRequestSent` interception.
+- [`examples/remote_and_options`](examples/remote_and_options/main.blood) — Opt-in `ManagedOptions.default().with_force_webdriver(true)` with `DriverLogSink`/`StatusSink`, external Selenium `WebDriver.new`, Chrome/Firefox options & preferences, `FailureArtifactCollector`, and shadow DOM.
 
 ## Documentation
 
@@ -104,7 +105,7 @@ All 6 example packages under [`examples/`](examples/) are workspace members chec
 - [Getting Started](docs/getting-started.md)
 - [AI/LLM Quickstart](docs/ai-quickstart.md)
 - [Reliable AI-Generated Tests](docs/reliable-tests.md)
-- [Task-Oriented Recipes (11 Recipes)](docs/recipes.md)
+- [Task-Oriented Recipes (12 Recipes)](docs/recipes.md)
 - [Element Queries & Waiting](docs/queries-and-waiting.md)
 - [Components & `component-gen`](docs/components.md)
 - [WebDriver Manager & CLI](docs/manager.md)
@@ -116,7 +117,7 @@ All 6 example packages under [`examples/`](examples/) are workspace members chec
 
 ```sh
 blood check
-blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour thirtyfour.cli
+blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour.chrome thirtyfour thirtyfour.cli
 blood test
 blood build thirtyfour.cli.main -o out/thirtyfour
 ```

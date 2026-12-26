@@ -8,7 +8,7 @@
 - [Getting Started](./getting-started.md) — Blood `0.0.22` setup, `package.blood` dependencies and `grants`, and your first managed browser test.
 - [AI/LLM Quickstart](./ai-quickstart.md) — Compact source of truth for AI coding agents writing `thirtyfour` Blood automation.
 - [Reliable AI-Generated Tests](./reliable-tests.md) — Copyable agent review checklist, linear `WebDriver` ownership, and `BrowserTestError` 2×2 error precedence.
-- [Task-Oriented Recipes](./recipes.md) — All 11 copyable Blood recipes: login, search, modal/dialog, iframes, shadow DOM, file upload, screenshot-on-failure, table/list assertions, browser/driver logs, CDP cache/network, and BiDi event subscription.
+- [Task-Oriented Recipes](./recipes.md) — All 12 copyable Blood recipes: login, search, modal/dialog, iframes, shadow DOM, file upload, screenshot-on-failure, table/list assertions, browser/driver logs, CDP cache/network, BiDi event subscription, and isolated `BrowserContext`s.
 
 ### Core Features
 - [Element Queries & Waiting](./queries-and-waiting.md) — `ElementQuery`, `ElementWaiter`, `ElementPollerConfig`, `StringMatch`, and query absence vs. element staleness.
@@ -26,10 +26,11 @@
 
 ## Runnable Examples
 
-All 6 example packages live under [`examples/`](../examples/) and are checked and linted in CI:
-- `examples/basic_wikipedia` — `WebDriver.managed_live`, `run_browser_test`, scoped queries, `click_when_ready`.
+All 7 example packages live under [`examples/`](../examples/) and are checked and linted in CI:
+- `examples/basic_wikipedia` — `thirtyfour.run_managed` (Direct Chrome by default, zero `chromedriver`), scoped queries, `click_when_ready`.
 - `examples/queries_and_waits` — `.or()`, `.nowait()`, `.wait()`, `.not_exists()`, `.wait_until_gone()`, `ElementWaiter`, `SelectElement`, custom poller.
 - `examples/components` — Page-object `Component` structs with `ElementResolverSingle` / `ElementResolverMulti` and `/// @component` annotations.
 - `examples/cdp_devtools` — HTTP `CdpClient`, `Network.emulateNetworkConditions`, `WebElement` CDP ID bridges, and WebSocket `thirtyfour.cdp.Session` events.
-- `examples/bidi_events` — `enable_bidi()`, `browsingContext`, `log.entryAdded`, and `network.beforeRequestSent` interception.
-- `examples/remote_and_options` — External Selenium `WebDriver.new`, Chrome/Firefox capabilities & preferences, `DriverLogSink` / `StatusSink`, `FailureArtifactCollector`, and shadow DOM.
+- `examples/direct_chrome_contexts` — Playwright-style isolated `BrowserContext`s and live WebSocket CDP events on default Direct Chrome.
+- `examples/bidi_events` — `enable_bidi()` (auto-routes to `chromedriver`), `browsingContext`, `log.entryAdded`, and `network.beforeRequestSent` interception.
+- `examples/remote_and_options` — Opt-in `ManagedOptions.default().with_force_webdriver(true)` with `DriverLogSink`/`StatusSink`, external Selenium `WebDriver.new`, Chrome/Firefox capabilities & preferences, `FailureArtifactCollector`, and shadow DOM.

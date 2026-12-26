@@ -1,6 +1,6 @@
 # Task-Oriented Recipes
 
-All 11 recipes below follow the `thirtyfour` Blood reliability contract: `WebDriver.managed_live`, `run_browser_test`, `query(...)` with `By.Testid(...)` and `.desc(...)`, explicit cardinality (`.single()` / `.first()`), readiness waits (`click_when_ready()` / `wait_until()`), and guaranteed cleanup.
+All 12 recipes below follow the `thirtyfour` Blood reliability contract: `thirtyfour.Managed` + `thirtyfour.run_managed` (Direct Chrome CDP by default for Chrome/Edge with zero `chromedriver`, automatic W3C WebDriver fallback for Firefox/Safari/BiDi/`force_webdriver: true`), `query(...)` with `By.Testid(...)` and `.desc(...)`, explicit cardinality (`.single()` / `.first()`), readiness waits (`click_when_ready()` / `wait_until()`), and guaranteed cleanup.
 
 ---
 
@@ -174,14 +174,14 @@ let _ = root
 
 ## 6. Upload A File
 
-Send the absolute file path directly to `<input type="file">` (never automate OS file pickers):
+Use `driver.set_file_input_files(input, [...])` (works identically on both Direct Chrome CDP and W3C WebDriver, never automating OS file pickers):
 
 ```blood
 let input: thirtyfour.WebElement = driver
     .query(thirtyfour.protocol.By.Testid("avatar-file"))
     .desc("avatar file input")
     .single()?
-input.send_keys(thirtyfour.protocol.TypingData.from_str("/absolute/path/to/avatar.png"))?
+driver.set_file_input_files(input, ["/absolute/path/to/avatar.png"])?
 
 driver
     .query(thirtyfour.protocol.By.Testid("upload-avatar"))
@@ -254,7 +254,7 @@ let _ = order_row
 
 ## 9. Read Browser And Managed Driver Logs
 
-Enable Chromium's `goog:loggingPrefs` before starting the session, and attach a `DriverLogSink` to `WebDriverManager.builder()` for managed driver subprocess output:
+On Direct Chrome, `driver.browser_log()?` drains CDP `Log.entryAdded` entries and `driver.drain_driver_logs()` drains browser stderr automatically. To opt into classic `chromedriver` with a custom `DriverLogSink` on `WebDriverManager.builder()`:
 
 ```blood
 let log_sink: thirtyfour.manager.DriverLogSink = thirtyfour.manager.DriverLogSink.new(512u64)
@@ -265,13 +265,16 @@ caps.set_headless()
 caps.set_browser_log_level(.All)
 let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
 
+let builder = thirtyfour.manager.WebDriverManager.builder()
+    .log_sink(log_sink.share())
+let options = thirtyfour.ManagedOptions.default()
+    .with_force_webdriver(true)
+    .with_manager_builder(move builder)
+
 let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
-    thirtyfour.run_browser_test(
-        || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-            let builder = thirtyfour.manager.WebDriverManager.builder()
-                .log_sink(log_sink.share())
-            try thirtyfour.WebDriver.managed_live_with_builder(move builder, raw_caps)
-        },
+    thirtyfour.run_managed_with(
+        raw_caps,
+        move options,
         |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
             try {
                 driver.goto("data:text/html,<script>console.error('checkout%20failed')</script>")?
@@ -322,13 +325,11 @@ caps.enable_bidi()
 let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
 
 let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>> =
-    thirtyfour.run_browser_test(
-        || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-            try thirtyfour.WebDriver.managed_live(raw_caps)
-        },
+    thirtyfour.run_managed(
+        raw_caps,
         |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
-            // `run_browser_test` guarantees `WebDriver.quit(move driver)` runs even if
-            // `bidi_connect()` fails, and preserves both body and cleanup errors.
+            // `enable_bidi()` auto-routes `run_managed` to managed `chromedriver` and
+            // guarantees `WebDriver.quit(move driver)` runs even if `bidi_connect()` fails.
             let bidi: thirtyfour.bidi.Session = try {
                 driver.bidi_connect()?
             } catch {
@@ -366,4 +367,31 @@ let res: Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverErr
         },
     )
 res?
+```
+
+---
+
+## 12. Isolate Multi-Tenant Sessions With Direct Chrome `BrowserContext`s
+
+On default Direct Chrome sessions (`thirtyfour.run_managed`), create separate Playwright-style `BrowserContext`s for isolated cookies and storage inside a single browser instance:
+
+```blood
+let default_tab: thirtyfour.protocol.WindowHandle = driver.window()?
+let ctx_a: thirtyfour.cdp.BrowserContextId = driver.create_browser_context()?
+let ctx_b: thirtyfour.cdp.BrowserContextId = driver.create_browser_context()?
+
+let tab_a: thirtyfour.protocol.WindowHandle = driver.new_tab_in_context(ctx_a)?
+let tab_b: thirtyfour.protocol.WindowHandle = driver.new_tab_in_context(ctx_b)?
+
+driver.switch_to_window(tab_a)?
+driver.goto("https://example.test")?
+driver.add_cookie(thirtyfour.protocol.Cookie.new("session_user", "alice"))?
+
+driver.switch_to_window(tab_b)?
+driver.goto("https://example.test")?
+driver.add_cookie(thirtyfour.protocol.Cookie.new("session_user", "bob"))?
+
+driver.switch_to_window(default_tab)?
+driver.dispose_browser_context(ctx_a)?
+driver.dispose_browser_context(ctx_b)?
 ```

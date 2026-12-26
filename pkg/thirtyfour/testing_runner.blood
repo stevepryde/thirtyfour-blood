@@ -82,3 +82,119 @@ pub fn run_browser_test<T, E>(
         },
     }
 }
+
+priv fn managed_finish_cleanup<T, E>(
+    move rt: Runtime,
+    move driver: WebDriver,
+    move body_res: Result<T, E>,
+) -> Result<T, BrowserTestError<E>>
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let quit_err: Option<thirtyfour.protocol.WebDriverError> = try {
+        WebDriver.quit(move driver)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    rt.release_ref()
+    match move body_res {
+        .Ok(val) => match move quit_err {
+            .None => .Ok(move val),
+            .Some(ce) => .Err(.Cleanup(move ce)),
+        },
+        .Err(body) => match move quit_err {
+            .None => .Err(.Body(move body)),
+            .Some(ce) => .Err(.BodyAndCleanup { body: move body, cleanup: move ce }),
+        },
+    }
+}
+
+/// Launch a managed browser session with explicit `ManagedOptions` (defaulting to
+/// Direct Chrome CDP for Chrome/Chromium/Edge and managed W3C WebDriver for Firefox,
+/// Safari, BiDi, `debuggerAddress`, or `force_webdriver: true`), run `test_fn`,
+/// and guarantee `WebDriver.quit` cleanup (`ARCH-3`).
+///
+/// Provide `thirtyfour.Managed` (or `DirectRuntime.With(rt), WebDriverHttp.Auto(rt)`)
+/// in the enclosing `provide` block.
+@inline
+pub fn run_managed_with<T, E>(
+    capabilities: thirtyfour.protocol.Capabilities,
+    move options: ManagedOptions,
+    test_fn: (mut WebDriver) -> Result<T, E>,
+) -> Result<T, BrowserTestError<E>>
+    needs { DirectRuntime, WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let rt: Runtime = DirectRuntime.runtime()
+    let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> = try {
+        WebDriver.managed_auto(rt, capabilities, move options)?
+    }
+    let driver: WebDriver = match move launch_res {
+        .Ok(d) => move d,
+        .Err(setup_err) => {
+            rt.release_ref()
+            return .Err(.Setup(move setup_err))
+        },
+    }
+    let body_res: Result<T, E> = test_fn(mut driver)
+    managed_finish_cleanup(move rt, move driver, move body_res)
+}
+
+/// Launch a managed browser session with default `ManagedOptions` (Direct Chrome CDP
+/// for Chrome/Chromium/Edge, managed W3C WebDriver for Firefox/Safari/BiDi), run
+/// `test_fn`, and guarantee full cleanup (`ARCH-3`, `AI-RUN-001`).
+///
+/// Provide `thirtyfour.Managed` (or `DirectRuntime.With(rt), WebDriverHttp.Auto(rt)`)
+/// in the enclosing `provide` block.
+@inline
+pub fn run_managed<T, E>(
+    capabilities: thirtyfour.protocol.Capabilities,
+    test_fn: (mut WebDriver) -> Result<T, E>,
+) -> Result<T, BrowserTestError<E>>
+    needs { DirectRuntime, WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let rt: Runtime = DirectRuntime.runtime()
+    let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> = try {
+        WebDriver.managed_auto(rt, capabilities, ManagedOptions.default())?
+    }
+    let driver: WebDriver = match move launch_res {
+        .Ok(d) => move d,
+        .Err(setup_err) => {
+            rt.release_ref()
+            return .Err(.Setup(move setup_err))
+        },
+    }
+    let body_res: Result<T, E> = test_fn(mut driver)
+    managed_finish_cleanup(move rt, move driver, move body_res)
+}
+
+/// Execute `op(rt)` inside a scoped `Runtime` providing `{ DirectRuntime.With(rt), WebDriverHttp.Managed }`,
+/// then unconditionally shut down all remaining sessions via `Runtime.shutdown(move rt)` (`ARCH-3`).
+///
+/// The scoped `rt` handle is also passed to `op` so callers without an outer `DirectRuntime` /
+/// `WebDriverHttp` service can wire `provide { DirectRuntime.With(rt), WebDriverHttp.Managed }`
+/// (or `WebDriverHttp.Auto(rt)`) locally without an outer `DirectRuntime.Live`.
+///
+/// Any failure from `op` and any failure from `Runtime.shutdown` are preserved together via
+/// `BrowserTestError.Body`, `BrowserTestError.Cleanup`, or `BrowserTestError.BodyAndCleanup`.
+/// Prefer this boundary (or explicit `Runtime.new()` + `Runtime.shutdown(move rt)`) whenever
+/// sessions may be leaked or managed across multiple drivers; `DirectRuntime.Live`'s
+/// `drop_direct_registry` is a panic/drop last-resort fallback only.
+@inline
+pub fn with_managed_runtime<T, E>(
+    op: (Runtime) -> Result<T, E>,
+) -> Result<T, BrowserTestError<E>>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let rt: Runtime = Runtime.new()
+    let body_res: Result<T, E> = op(rt)
+    let cleanup_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+        Runtime.shutdown(move rt)?
+        ()
+    }
+    match move body_res {
+        .Ok(val) => match move cleanup_res {
+            .Ok(()) => .Ok(move val),
+            .Err(cleanup) => .Err(.Cleanup(move cleanup)),
+        },
+        .Err(body) => match move cleanup_res {
+            .Ok(()) => .Err(.Body(move body)),
+            .Err(cleanup) => .Err(.BodyAndCleanup { body: move body, cleanup: move cleanup }),
+        },
+    }
+}

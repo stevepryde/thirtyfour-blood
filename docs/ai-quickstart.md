@@ -4,7 +4,7 @@ Use this page as the compact source of truth when writing or reviewing `thirtyfo
 
 ## Minimal Setup
 
-Declare `thirtyfour` and `thirtyfour.protocol` in `package.blood`, provide `std.sys.Host`, `std.tasks.PoolTasks`, and `thirtyfour.WebDriverHttp.Live`, and launch local browsers via `thirtyfour.WebDriver.managed_live(...)`. Use `WebDriver.new(server_url, caps)` or `WebDriver.builder(server_url, caps)` only when an external Selenium or Grid service owns the driver lifecycle.
+Declare `thirtyfour` and `thirtyfour.protocol` in `package.blood`, provide `std.sys.Host`, `std.tasks.PoolTasks`, and `thirtyfour.Managed`, and launch local browsers via `thirtyfour.run_managed(caps, ...)` (which launches Chrome/Chromium/Edge directly via CDP with zero `chromedriver`, and automatically routes Firefox, Safari, BiDi, `debuggerAddress`, or `ManagedOptions.default().with_force_webdriver(true)` through `thirtyfour.manager`). Use `WebDriver.new(server_url, caps)` or `WebDriver.builder(server_url, caps)` only when an external Selenium or Grid service owns the driver lifecycle.
 
 ## Starter Test
 
@@ -12,15 +12,13 @@ Declare `thirtyfour` and `thirtyfour.protocol` in `package.blood`, provide `std.
 namespace my_app.tests
 
 pub fn saves_profile_settings() -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
-    needs { thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    needs { thirtyfour.DirectRuntime, thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
     let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
     caps.set_headless()
     let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()
 
-    thirtyfour.run_browser_test(
-        || -> Result<thirtyfour.WebDriver, thirtyfour.protocol.WebDriverError> {
-            try thirtyfour.WebDriver.managed_live(raw_caps)
-        },
+    thirtyfour.run_managed(
+        raw_caps,
         |mut driver: thirtyfour.WebDriver| -> Result<(), thirtyfour.protocol.WebDriverError> {
             let collector: thirtyfour.FailureArtifactCollector =
                 thirtyfour.FailureArtifactCollector.new(driver)
@@ -72,7 +70,7 @@ pub fn saves_profile_settings() -> Result<(), thirtyfour.BrowserTestError<thirty
 2. **Use `query(...)` for normal lookup**, `.single()` when uniqueness is a page contract (or `.first()` when picking from many), and `.desc(...)` on important user-facing elements. Reserve `find()` / `find_all()` for intentional one-shot lookups.
 3. **Never use fixed sleeps for page readiness.** Poll for observable state with `query(...)`, `click_when_ready()`, or `elem.wait_until()`.
 4. **Scope queries through containers or `Component` structs**, and assert a user-visible outcome rather than only checking that a click returned.
-5. **Respect linear ownership via `run_browser_test(...)`.** `WebDriver` is a `linear struct`: always consume it through `run_browser_test(...)` or explicit `WebDriver.quit(move driver)`. Never share one session across independent concurrent flows.
+5. **Respect linear ownership via `run_managed(...)` / `run_browser_test(...)`.** `WebDriver` is a `linear struct`: always consume it through `run_managed(...)`, `run_managed_with(...)`, `run_browser_test(...)`, or explicit `WebDriver.quit(move driver)`. Never share one session across independent concurrent flows (use `driver.create_browser_context()` + `driver.new_tab_in_context(ctx)` for fast cookie/storage isolation on Direct Chrome, or separate sessions per task).
 6. **Capture bounded failure diagnostics before cleanup.** Attach `FailureArtifactCollector.new(driver)` (with `defer collector.release()`), call `collector.capture_with_driver(driver)` on failure, and print `artifacts.format_report()` (which reports PNG byte count only — never raw bytes or base64).
 
 Apply the copyable [Reliable AI-Generated Tests](./reliable-tests.md) checklist as a review gate before accepting generated tests.

@@ -59,6 +59,19 @@ priv fn nav_timeout_label(timeout_opt: Option<u64>) -> str {
     }
 }
 
+priv fn effective_nav_timeout_opt(
+    page_load_opt: Option<u64>,
+    req_timeout_opt: Option<u64>,
+) -> Option<u64> {
+    match page_load_opt {
+        .Some(pl) => match req_timeout_opt {
+            .Some(rq) => .Some(std.num.min<u64>(pl, rq)),
+            .None => .Some(pl),
+        },
+        .None => req_timeout_opt,
+    }
+}
+
 priv fn compute_nav_deadline_opt(
     timeout_opt: Option<u64>,
 ) -> Option<u64> needs { std.sys.Clock } {
@@ -217,9 +230,11 @@ pub fn handle_navigate(
         },
         .None => fail bridge_err(400u16, "invalid argument", "missing 'url'"),
     }
-    let timeout_label: str = nav_timeout_label(s.timeouts.page_load)
-    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(s.timeouts.page_load)
-    if s.timeouts.page_load == .Some(0u64) {
+    let eff_nav_timeout: Option<u64> =
+        effective_nav_timeout_opt(s.timeouts.page_load, s.active_request_timeout_ms)
+    let timeout_label: str = nav_timeout_label(eff_nav_timeout)
+    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(eff_nav_timeout)
+    if eff_nav_timeout == .Some(0u64) {
         s.drain_internal_events()
         if s.active_dialog is .Some(_) {
             return .Null
@@ -271,9 +286,11 @@ pub fn handle_history_step(
 ) -> std.json.Value
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { BridgeError } {
-    let timeout_label: str = nav_timeout_label(s.timeouts.page_load)
-    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(s.timeouts.page_load)
-    if s.timeouts.page_load == .Some(0u64) {
+    let eff_nav_timeout: Option<u64> =
+        effective_nav_timeout_opt(s.timeouts.page_load, s.active_request_timeout_ms)
+    let timeout_label: str = nav_timeout_label(eff_nav_timeout)
+    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(eff_nav_timeout)
+    if eff_nav_timeout == .Some(0u64) {
         s.drain_internal_events()
         if s.active_dialog is .Some(_) {
             return .Null
@@ -334,9 +351,11 @@ pub fn handle_refresh(
 ) -> std.json.Value
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { BridgeError } {
-    let timeout_label: str = nav_timeout_label(s.timeouts.page_load)
-    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(s.timeouts.page_load)
-    if s.timeouts.page_load == .Some(0u64) {
+    let eff_nav_timeout: Option<u64> =
+        effective_nav_timeout_opt(s.timeouts.page_load, s.active_request_timeout_ms)
+    let timeout_label: str = nav_timeout_label(eff_nav_timeout)
+    let nav_deadline_opt: Option<u64> = compute_nav_deadline_opt(eff_nav_timeout)
+    if eff_nav_timeout == .Some(0u64) {
         s.drain_internal_events()
         if s.active_dialog is .Some(_) {
             return .Null
@@ -1040,15 +1059,23 @@ pub fn handle_execute_script(
         .Some(ms) => thirtyfour.protocol.val_u64(ms),
         .None => .Null,
     }
-    // Enforce timeouts.script at the CDP transport level for execute/sync (so blocking
-    // loops cannot bypass the JS timer) and wait without finite expiration when script is null.
+    // Enforce timeouts.script capped by any explicit WireRequest timeout (`active_request_timeout_ms`)
+    // at the CDP transport level. When script is null, an explicit WireRequest timeout still bounds
+    // execution so shutdown cannot hang indefinitely; only direct dispatches without a request timeout
+    // wait without finite expiration.
     let cdp_timeout_opt: Option<u64> = match s.timeouts.script {
-        .Some(ms) => if is_async {
-            .Some(std.u64.saturating_add(ms, 250u64))
-        } else {
-            .Some(ms)
+        .Some(ms) => {
+            let script_budget: u64 = if is_async {
+                std.u64.saturating_add(ms, 250u64)
+            } else {
+                ms
+            }
+            match s.active_request_timeout_ms {
+                .Some(req_ms) => .Some(std.num.min<u64>(script_budget, req_ms)),
+                .None => .Some(script_budget),
+            }
         },
-        .None => .None,
+        .None => s.active_request_timeout_ms,
     }
 
     let call_args: Vec<std.json.Value> = Vec.new<std.json.Value>()

@@ -1,9 +1,10 @@
-# Chrome DevTools Protocol (CDP)
+# Chrome DevTools Protocol (CDP) & Direct Chrome
 
-`thirtyfour.cdp` provides typed Chrome DevTools Protocol access for Chromium-based browsers (Chrome, Chromium, Edge, Opera) over two complementary transports:
+`thirtyfour.cdp` and `thirtyfour.chrome` provide first-class Chrome DevTools Protocol access for Chromium-based browsers (Chrome, Chromium, Edge, Opera):
 
-1. **HTTP bridge (`driver.cdp()` / `CdpClient`)** — sends commands over chromedriver's `POST /session/{id}/goog/cdp/execute` endpoint with zero extra sockets.
-2. **WebSocket flat-mode session (`driver.cdp_connect()` / `thirtyfour.cdp.Session`)** — attaches to the page target in flat mode (`Target.attachToTarget { flatten: true }`) for low-latency commands and live event subscriptions.
+1. **Direct Chrome backend (default for managed Chrome/Chromium/Edge via `thirtyfour.run_managed`):** Launches the browser directly over a persistent CDP WebSocket with **zero `chromedriver`**, unlocking fast startup and Playwright-style isolated `BrowserContext`s (`driver.create_browser_context()`, `driver.new_tab_in_context(ctx)`, `driver.dispose_browser_context(ctx)`).
+2. **Command bridge (`driver.cdp()` / `CdpClient`)** — sends typed or raw CDP commands over `POST /session/{id}/goog/cdp/execute` (dispatched in-process on Direct Chrome or over HTTP on `chromedriver`) with zero extra sockets.
+3. **WebSocket flat-mode session (`driver.cdp_connect()` / `thirtyfour.cdp.Session`)** — attaches to the page target in flat mode (`Target.attachToTarget { flatten: true }`) for low-latency commands and live event subscriptions (works seamlessly on both Direct Chrome and `chromedriver`).
 
 > **Portability note:** CDP is Chromium-only. Keep CDP calls behind a small helper boundary when a test suite also runs on Firefox (use [WebDriver BiDi](./bidi.md) for cross-browser events and interception).
 
@@ -97,4 +98,18 @@ match (move res, move detach_res) {
 }
 ```
 
-See [`examples/cdp_devtools/main.blood`](../examples/cdp_devtools/main.blood) for a complete runnable program.
+## Isolated `BrowserContext`s (Direct Chrome)
+
+On default Direct Chrome sessions (`driver.is_direct_chrome() == true`), you can create Playwright-style isolated browser contexts with separate cookies, storage, and caches inside a single Chrome process:
+
+```blood
+let ctx: thirtyfour.cdp.BrowserContextId = driver.create_browser_context()?
+let tab: thirtyfour.protocol.WindowHandle = driver.new_tab_in_context(ctx)?
+driver.switch_to_window(tab)?
+driver.goto("https://example.com")?
+driver.add_cookie(thirtyfour.protocol.Cookie.new("tenant", "alpha"))?
+// ...
+driver.dispose_browser_context(ctx)?
+```
+
+See [`examples/cdp_devtools/main.blood`](../examples/cdp_devtools/main.blood) and [`examples/direct_chrome_contexts/main.blood`](../examples/direct_chrome_contexts/main.blood) for complete runnable programs.

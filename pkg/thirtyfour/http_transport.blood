@@ -44,6 +44,48 @@ priv fn make_webdriver_timeout(timeout_ms: u64) -> http.ClientTimeout {
     }
 }
 
+priv fn send_http_wire(
+    req: WireRequest,
+) -> WireResponse
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let fetch_cfg = http.ClientFetchConfig {
+        allow_http: true,
+        allow_private_ips: true,
+    }
+    let client_req: http.ClientRequest = http.ClientRequest.new(
+        to_http_method(req.method),
+        req.url,
+    )
+        .with_timeout(make_webdriver_timeout(req.timeout_ms))
+        .with_max_response_bytes(MAX_WEBDRIVER_RESPONSE_BYTES)
+    if req.body is .Some(body_str) {
+        client_req = client_req.with_bytes_body(std.bytes.of_str(body_str))
+    }
+    for pair in req.headers {
+        client_req = try {
+            client_req.with_header(pair.0, pair.1)?
+        } catch {
+            err => fail thirtyfour.protocol.WebDriverError.RequestFailed {
+                msg: "invalid request header '${pair.0}': ${std.text.show(err)}",
+            },
+        }
+    }
+    let resp: http.ClientResponse = provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        try {
+            http.Client.execute(client_req)?
+        } catch {
+            err => fail thirtyfour.protocol.WebDriverError.RequestFailed {
+                msg: err.describe(),
+            },
+        }
+    }
+    WireResponse {
+        status: resp.status,
+        body: resp.body,
+    }
+}
+
 /// Live `WebDriverHttp` layer backed by Blood's native `http.ClientFetch`.
 ///
 /// Explicitly opts into `allow_http: true` and `allow_private_ips: true` (`ARCH-5`, `D-10`)
@@ -51,41 +93,12 @@ priv fn make_webdriver_timeout(timeout_ms: u64) -> http.ClientTimeout {
 pub layer WebDriverHttp.Live: WebDriverHttp
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
-        let fetch_cfg = http.ClientFetchConfig {
-            allow_http: true,
-            allow_private_ips: true,
-        }
-        let client_req: http.ClientRequest = http.ClientRequest.new(
-            to_http_method(req.method),
-            req.url,
-        )
-            .with_timeout(make_webdriver_timeout(req.timeout_ms))
-            .with_max_response_bytes(MAX_WEBDRIVER_RESPONSE_BYTES)
-        if req.body is .Some(body_str) {
-            client_req = client_req.with_bytes_body(std.bytes.of_str(body_str))
-        }
-        for pair in req.headers {
-            client_req = try {
-                client_req.with_header(pair.0, pair.1)?
-            } catch {
-                err => fail thirtyfour.protocol.WebDriverError.RequestFailed {
-                    msg: "invalid request header '${pair.0}': ${std.text.show(err)}",
-                },
+        if std.text.lower(req.url).starts_with("direct://") {
+            fail thirtyfour.protocol.WebDriverError.RequestFailed {
+                msg: "direct:// URLs require WebDriverHttp.Auto(rt) or thirtyfour.run_managed(...)",
             }
         }
-        let resp: http.ClientResponse = provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
-            try {
-                http.Client.execute(client_req)?
-            } catch {
-                err => fail thirtyfour.protocol.WebDriverError.RequestFailed {
-                    msg: err.describe(),
-                },
-            }
-        }
-        WireResponse {
-            status: resp.status,
-            body: resp.body,
-        }
+        send_http_wire(req)?
     }
 }
 
@@ -125,6 +138,9 @@ pub fn extract_basic_auth_header(
             msg: "invalid server url",
         },
     }
+    if std.text.lower(parsed.scheme) == "direct" {
+        return .None
+    }
     let userinfo: str = parsed.userinfo.to_owned()
     if userinfo.is_empty() && !has_authority_at(server_url) {
         return .None
@@ -160,9 +176,48 @@ pub fn join_server_url(
         },
     }
     let scheme: str = std.text.lower(parsed.scheme)
+    if scheme == "direct" {
+        if !parsed.userinfo.is_empty() || has_authority_at(server_url) {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "direct:// server url must not contain userinfo",
+            }
+        }
+        if parsed.port.is_some() {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "direct:// server url must not specify a port",
+            }
+        }
+        if parsed.host.is_empty() {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "missing host in direct:// server url",
+            }
+        }
+        if parsed.query.is_some()
+            || parsed.fragment.is_some()
+            || server_url.contains("?")
+            || server_url.contains("#") {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "direct:// server url must not contain query or fragment",
+            }
+        }
+        let raw_path: str = parsed.path.to_owned()
+        if !raw_path.is_empty() && raw_path != "/" {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "direct:// server url must not contain a base path",
+            }
+        }
+        let rel_uri: str = uri.clone()
+        while rel_uri.starts_with("/") {
+            rel_uri = rel_uri[1u64..rel_uri.len()].clone()
+        }
+        if rel_uri.is_empty() {
+            return "direct://${parsed.host}/"
+        }
+        return "direct://${parsed.host}/${rel_uri}"
+    }
     if scheme != "http" && scheme != "https" {
         fail thirtyfour.protocol.WebDriverError.ParseError {
-            msg: "unsupported server url scheme (expected http or https)",
+            msg: "unsupported server url scheme (expected http, https, or direct)",
         }
     }
     if parsed.host.is_empty() {

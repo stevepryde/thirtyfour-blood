@@ -5,6 +5,7 @@ Package {
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "thirtyfour", source: .Path { path: "../thirtyfour" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "thirtyfour.chrome", source: .Path { path: "../chrome" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
         Dep { name: "thirtyfour.protocol", source: .Path { path: "../protocol" } }
         Dep { name: "thirtyfour.manager", source: .Path { path: "../manager" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
     ]
