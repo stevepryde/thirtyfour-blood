@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+priv struct MockWsServerState {
+    pub get_targets_seen_root: bool,
+    pub attach_seen_root_flatten: bool,
+    pub eval_seen_session: bool,
+    pub network_enable_calls: u64,
+    pub detach_seen_root: bool,
+    pub server_err: str,
+}
+
+priv fn cdp_test_accept_before(listener: std.os.Fd, dl: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poll: std.sys.Poller = std.sys.Poll.open()?
+    let reg_res: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+        .Ok(())
+    } catch {
+        err => .Err(err),
+    }
+    if reg_res is .Err(err) {
+        let _ = try std.sys.Poll.close(mut poll)
+        fail err
+    }
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    let events: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        if now >= dl {
+            fail std.sys.io(std.sys.IoKind.TimedOut, "accept timed out")
+        }
+        let rem_ns: u64 = dl - now
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(rem_ns))?
+        let accepted: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept_nonblocking(listener)?)
+        } catch {
+            err => {
+                if err.kind is std.sys.IoKind.WouldBlock {
+                    .None
+                } else {
+                    fail err
+                }
+            },
+        }
+        match move accepted {
+            .Some(fd) => return move fd,
+            .None => (),
+        }
+    }
+}
+
+priv fn ws_server_handshake(mut sock: http.Socket, dl: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let client_key: str = ""
+    loop {
+        let .Some(line) = sock.read_line_str(4096u64, dl)? else {
+            return "eof before upgrade head"
+        }
+        if line.len() == 0u64 { break }
+        if line.starts_with("Sec-WebSocket-Key: ") {
+            client_key = line[19u64..line.len()].clone()
+        }
+    }
+    if client_key.len() == 0u64 {
+        return "missing Sec-WebSocket-Key"
+    }
+    let accept: str = http.websocket_accept_key(client_key)
+    let resp: std.bytes.Bytes = std.bytes.Bytes.new()
+    resp.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+    resp.push_str(accept)
+    resp.push_str("\r\n\r\n")
+    sock.write_all(resp.view_of(), dl)?
+    ""
+}
+
+priv fn ws_server_send_text(mut sock: http.Socket, text: str, dl: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error } {
+    let raw_bytes: Vec<u8> = std.bytes.of_str(text)
+    let frame: std.bytes.Bytes = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, raw_bytes.view_of(), .None)
+    sock.write_all(frame.view_of(), dl)?
+}
+
+priv fn cdp_mock_ws_server_inner(
+    listener: std.os.Fd,
+    dl: u64,
+    mode: u32,
+    state: std.sync.Shared<std.sync.Mutex<MockWsServerState>>,
+) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.json.Bad } {
+    let fd: std.os.Fd = cdp_test_accept_before(listener, dl)?
+    let sock: http.Socket = http.Socket.from_fd(move fd)?
+    defer sock.close_before(dl)
+
+    let hs_err: str = ws_server_handshake(mut sock, dl)?
+    if hs_err != "" { return hs_err }
+
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = sock.read(mut chunk, 4096u64, dl)?
+        if n == 0u64 { break }
+        rx.push_bytes(chunk.view_of())
+        loop {
+            let dec: http.WsDecoded = http.ws_decode_frame(rx.view_of(), 1_048_576u64)
+            match move dec {
+                http.WsDecoded.Incomplete => break,
+                http.WsDecoded.Malformed | http.WsDecoded.TooLarge { .. } => return "bad client frame",
+                http.WsDecoded.Frame { frame, consumed } => {
+                    rx.consume(consumed)
+                    if !frame.masked { return "unmasked client frame" }
+                    if frame.opcode == http.WS_OPCODE_CLOSE {
+                        let out: std.bytes.Bytes = http.ws_encode_frame(
+                            true,
+                            http.WS_OPCODE_CLOSE,
+                            frame.payload.view_of(),
+                            .None,
+                        )
+                        let _: Option<()> = try sock.write_all(out.view_of(), dl)
+                        return ""
+                    }
+                    if frame.opcode != http.WS_OPCODE_TEXT {
+                        continue
+                    }
+                    let txt: str = std.text.from_utf8_slice(frame.payload.view_of())?
+                    let msg: std.json.Value = std.json.Value.parse(txt)?
+                    let id: u64 = match msg.get_view("id") {
+                        .Some(iv) => iv.as_u64() ?? 0u64,
+                        .None => 0u64,
+                    }
+                    let method: str = match msg.get_view("method") {
+                        .Some(mv) => mv.as_str() ?? "",
+                        .None => "",
+                    }
+                    let has_sid: bool = msg.get_view("sessionId") is .Some(_)
+                    let sid_str: str = match msg.get_view("sessionId") {
+                        .Some(sv) => sv.as_str() ?? "",
+                        .None => "",
+                    }
+
+                    if method == "Target.getTargets" {
+                        if has_sid { return "Target.getTargets must omit sessionId" }
+                        std.sync.Shared.with_mutex<MockWsServerState, ()>(state, |mut st: MockWsServerState| {
+                            st.get_targets_seen_root = true
+                        })
+                        if mode == 1u32 {
+                            // Mode 1: no page target (bootstrap failure test)
+                            let reply: str = "{\"id\":${id},\"result\":{\"targetInfos\":[{\"targetId\":\"W-1\",\"type\":\"worker\",\"title\":\"W\",\"url\":\"\",\"attached\":false}]}}"
+                            ws_server_send_text(mut sock, reply, dl)?
+                        } else {
+                            let reply: str = "{\"id\":${id},\"result\":{\"targetInfos\":[{\"targetId\":\"W-1\",\"type\":\"worker\",\"title\":\"W\",\"url\":\"\",\"attached\":false},{\"targetId\":\"P-1\",\"type\":\"page\",\"title\":\"Test\",\"url\":\"https://example.com\",\"attached\":false}]}}"
+                            ws_server_send_text(mut sock, reply, dl)?
+                        }
+                    } else if method == "Target.attachToTarget" {
+                        if has_sid { return "Target.attachToTarget must omit sessionId" }
+                        let target_id: str = match msg.get_view("params") {
+                            .Some(pv) => match pv.get_view("targetId") {
+                                .Some(tv) => tv.as_str() ?? "",
+                                .None => "",
+                            },
+                            .None => "",
+                        }
+                        let flatten: bool = match msg.get_view("params") {
+                            .Some(pv) => match pv.get_view("flatten") {
+                                .Some(fv) => fv.as_bool() ?? false,
+                                .None => false,
+                            },
+                            .None => false,
+                        }
+                        if target_id != "P-1" || !flatten {
+                            return "Target.attachToTarget expected targetId=P-1 flatten=true"
+                        }
+                        std.sync.Shared.with_mutex<MockWsServerState, ()>(state, |mut st: MockWsServerState| {
+                            st.attach_seen_root_flatten = true
+                        })
+                        let reply: str = "{\"id\":${id},\"result\":{\"sessionId\":\"SID-PAGE-1\"}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                    } else if method == "Network.enable" {
+                        if sid_str != "SID-PAGE-1" { return "Network.enable missing sessionId" }
+                        std.sync.Shared.with_mutex<MockWsServerState, ()>(state, |mut st: MockWsServerState| {
+                            st.network_enable_calls += 1u64
+                        })
+                        let reply: str = "{\"id\":${id},\"sessionId\":\"SID-PAGE-1\",\"result\":{}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                    } else if method == "Runtime.evaluate" {
+                        if sid_str != "SID-PAGE-1" { return "Runtime.evaluate missing sessionId" }
+                        std.sync.Shared.with_mutex<MockWsServerState, ()>(state, |mut st: MockWsServerState| {
+                            st.eval_seen_session = true
+                        })
+                        if mode == 2u32 {
+                            // Mode 2: emit 4 events before response to test bounded max_buffered_events=2
+                            ws_server_send_text(mut sock, r#"{"method":"Page.loadEventFired","sessionId":"SID-PAGE-1","params":{"timestamp":1.0}}"#, dl)?
+                            ws_server_send_text(mut sock, r#"{"method":"Page.loadEventFired","sessionId":"SID-PAGE-1","params":{"timestamp":2.0}}"#, dl)?
+                            ws_server_send_text(mut sock, r#"{"method":"Page.loadEventFired","sessionId":"SID-PAGE-1","params":{"timestamp":3.0}}"#, dl)?
+                            ws_server_send_text(mut sock, r#"{"method":"Page.loadEventFired","sessionId":"SID-PAGE-1","params":{"timestamp":4.0}}"#, dl)?
+                        } else {
+                            // Emit interleaved unsolicited events BEFORE command response:
+                            // 1) consoleAPICalled on our session
+                            // 2) requestWillBeSent on a FOREIGN session (must not match our session!)
+                            // 3) requestWillBeSent on OUR session
+                            // 4) stale response for wrong sessionId (must be ignored!)
+                            ws_server_send_text(
+                                mut sock,
+                                r#"{"method":"Runtime.consoleAPICalled","sessionId":"SID-PAGE-1","params":{"type":"log","args":[{"type":"string","value":"hi"}],"executionContextId":1,"timestamp":100.0}}"#,
+                                dl,
+                            )?
+                            ws_server_send_text(
+                                mut sock,
+                                r#"{"method":"Network.requestWillBeSent","sessionId":"SID-OTHER","params":{"requestId":"r-other","loaderId":"l-other","documentURL":"https://other.test","request":{},"timestamp":1.0,"wallTime":2.0,"initiator":{}}}"#,
+                                dl,
+                            )?
+                            ws_server_send_text(
+                                mut sock,
+                                r#"{"method":"Network.requestWillBeSent","sessionId":"SID-PAGE-1","params":{"requestId":"r-1","loaderId":"l-1","documentURL":"https://example.com/home","request":{"url":"https://example.com/api"},"timestamp":2.0,"wallTime":3.0,"initiator":{"type":"script"}}}"#,
+                                dl,
+                            )?
+                            let wrong_sid_reply: str = "{\"id\":${id},\"sessionId\":\"SID-OTHER\",\"result\":{\"result\":{\"type\":\"number\",\"value\":999}}}"
+                            ws_server_send_text(mut sock, wrong_sid_reply, dl)?
+                        }
+                        let reply: str = "{\"id\":${id},\"sessionId\":\"SID-PAGE-1\",\"result\":{\"result\":{\"type\":\"number\",\"value\":42}}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                    } else if method == "Page.enable" {
+                        let reply: str = "{\"id\":${id},\"sessionId\":\"SID-PAGE-1\",\"result\":{}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                        // Push live events AFTER the command response so next_event_for reads them from WS
+                        ws_server_send_text(
+                            mut sock,
+                            r#"{"method":"Log.entryAdded","sessionId":"SID-PAGE-1","params":{"entry":{"source":"network","level":"info","text":"live-other","timestamp":5.0}}}"#,
+                            dl,
+                        )?
+                        ws_server_send_text(
+                            mut sock,
+                            r#"{"method":"Page.loadEventFired","sessionId":"SID-PAGE-1","params":{"timestamp":77.25}}"#,
+                            dl,
+                        )?
+                    } else if method == "Page.crashTarget" {
+                        let reply: str = "{\"id\":${id},\"sessionId\":\"SID-PAGE-1\",\"error\":{\"code\":-32000,\"message\":\"Target closed.\"}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                    } else if method == "Target.detachFromTarget" {
+                        if has_sid { return "Target.detachFromTarget must omit top-level sessionId" }
+                        let p_sid: str = match msg.get_view("params") {
+                            .Some(pv) => match pv.get_view("sessionId") {
+                                .Some(sv) => sv.as_str() ?? "",
+                                .None => "",
+                            },
+                            .None => "",
+                        }
+                        if p_sid != "SID-PAGE-1" {
+                            return "Target.detachFromTarget expected params.sessionId=SID-PAGE-1"
+                        }
+                        std.sync.Shared.with_mutex<MockWsServerState, ()>(state, |mut st: MockWsServerState| {
+                            st.detach_seen_root = true
+                        })
+                        let reply: str = "{\"id\":${id},\"result\":{}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                    } else {
+                        let reply: str = "{\"id\":${id},\"sessionId\":\"SID-PAGE-1\",\"result\":{}}"
+                        ws_server_send_text(mut sock, reply, dl)?
+                    }
+                },
+            }
+        }
+    }
+    ""
+}
+
+priv fn cdp_mock_ws_server(
+    listener: std.os.Fd,
+    dl: u64,
+    mode: u32,
+    state: std.sync.Shared<std.sync.Mutex<MockWsServerState>>,
+) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try { cdp_mock_ws_server_inner(listener, dl, mode, state)? } catch {
+        std.sys.IoError { kind, path } => "server io: ${std.text.show(std.sys.IoError { kind, path })}",
+        std.io.TooLong { .. } => "server line too long",
+        std.Malformed { .. } => "server malformed utf8",
+        std.json.Bad { .. } => "server invalid json",
+        tls.Error.Cert { .. }
+            | tls.Error.Alert { .. }
+            | tls.Error.Protocol { .. }
+            | tls.Error.Truncated { .. }
+            | tls.Error.Io { .. } => "server tls error",
+    }
+}
+
+test "Session.connect_ws end-to-end loopback: flat attach, interleaved FIFO events, idempotent enable, error, and detach" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16),
+            std.sys.ListenOptions { backlog: 4i32 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let dl: u64 = http.read_deadline(std.sys.Clock.now(), 5_000u64)
+        let ws_url: str = "ws://127.0.0.1:${port}/devtools/browser/test"
+
+        let state = std.sync.Shared.new_mutex<MockWsServerState>(MockWsServerState {
+            get_targets_seen_root: false,
+            attach_seen_root_flatten: false,
+            eval_seen_session: false,
+            network_enable_calls: 0u64,
+            detach_seen_root: false,
+            server_err: "",
+        })
+        defer std.sync.Shared.release_mutex<MockWsServerState>(move state)
+
+        let (cli_err, srv_err): (str, str) = scope {
+            let srv: std.tasks.Task<str, std.tasks.NoError> = fork {
+                let srv_state = std.sync.Shared.share<std.sync.Mutex<MockWsServerState>>(state)
+                defer std.sync.Shared.release_mutex<MockWsServerState>(move srv_state)
+                cdp_mock_ws_server(listener, dl, 0u32, srv_state)
+            }
+            let ce: str = try {
+                let cfg = SessionConfig {
+                    connect_timeout_ms: 5_000u64,
+                    command_timeout_ms: 5_000u64,
+                    max_frame_bytes: 1_048_576u64,
+                    max_message_bytes: 2_097_152u64,
+                    max_buffered_events: 64u64,
+                }
+                let sess: Session = Session.connect_ws(ws_url, cfg)?
+                let body_res: Result<(), Error> = try {
+                    assert sess.session_id() == .Some(SessionId.new("SID-PAGE-1"))
+
+                    // Idempotent enable_domain: Network.enable must be sent only ONCE on the wire
+                    sess.network_enable()?
+                    sess.enable_domain("Network.enable")?
+
+                    // Runtime.evaluate triggers 3 interleaved unsolicited events + 1 stale foreign response
+                    let val: std.json.Value = sess.runtime_evaluate_value("21 * 2")?
+                    assert val.as_i64() == .Some(42i64)
+                    assert sess.buffered_event_count() == 3u64
+
+                    // next_event_for("Network.requestWillBeSent") must skip consoleAPICalled and foreign SID-OTHER
+                    let net_raw_opt: Option<RawEvent> = sess.next_event_for("Network.requestWillBeSent", 1_000u64)?
+                    assert net_raw_opt is .Some(_)
+                    if net_raw_opt is .Some(net_raw) {
+                        assert net_raw.session_id == .Some(SessionId.new("SID-PAGE-1"))
+                        let parsed = NetworkRequestWillBeSent.from_json(net_raw.params)?
+                        assert parsed.request_id == RequestId.new("r-1")
+                        assert parsed.document_url == "https://example.com/home"
+                    }
+
+                    // Remaining 2 buffered events stay in exact FIFO order (consoleAPICalled first, then foreign event)
+                    assert sess.buffered_event_count() == 2u64
+                    let first_rem: Option<RawEvent> = sess.next_event(1_000u64)?
+                    assert first_rem is .Some(_)
+                    if first_rem is .Some(ev1) {
+                        assert ev1.method == "Runtime.consoleAPICalled"
+                        let con = RuntimeConsoleApiCalled.from_json(ev1.params)?
+                        assert con.kind == .Log
+                    }
+                    let second_rem: Option<RawEvent> = sess.next_event(1_000u64)?
+                    assert second_rem is .Some(_)
+                    if second_rem is .Some(ev2) {
+                        assert ev2.session_id == .Some(SessionId.new("SID-OTHER"))
+                    }
+                    assert sess.buffered_event_count() == 0u64
+
+                    // Live-WS next_event_for: Page.enable emits Log.entryAdded then Page.loadEventFired AFTER response
+                    sess.page_enable()?
+                    let live_load: Option<RawEvent> = sess.next_event_for("Page.loadEventFired", 1_000u64)?
+                    assert live_load is .Some(_)
+                    if live_load is .Some(ev_load) {
+                        assert PageLoadEventFired.from_json(ev_load.params)?.timestamp == 77.25f64
+                    }
+                    // The unrelated live Log.entryAdded event must have been preserved in the FIFO queue
+                    assert sess.buffered_event_count() == 1u64
+                    let live_log: Option<RawEvent> = sess.next_event(1_000u64)?
+                    assert live_log is .Some(_)
+                    if live_log is .Some(ev_log) {
+                        assert LogEntryAdded.from_json(ev_log.params)?.entry.text == "live-other"
+                    }
+                    assert sess.buffered_event_count() == 0u64
+
+                    // Network.disable invalidates cached Network.enable so re-enabling hits the wire
+                    sess.network_disable()?
+                    sess.enable_domain("Network.enable")?
+
+                    // CDP JSON-RPC error response
+                    let err_res: Result<std.json.Value, Error> = try {
+                        .Ok(sess.send_raw("Page.crashTarget", .Null)?)
+                    } catch {
+                        e => .Err(e),
+                    }
+                    assert err_res is .Err(_)
+                    if err_res is .Err(e) {
+                        assert e.command == "Page.crashTarget"
+                        assert e.code == -32000i32
+                        assert e.is_server_error()
+                        assert e.is_target_closed()
+                    }
+                    .Ok(())
+                } catch {
+                    err => .Err(err),
+                }
+                match move body_res {
+                    .Ok(()) => sess.detach()?,
+                    .Err(err) => {
+                        sess.abort()
+                        fail err
+                    },
+                }
+                ""
+            } catch {
+                err => std.text.show(err),
+            }
+            let se: str = match std.tasks.Task.join<str, std.tasks.NoError>(move srv) {
+                .Ok(msg) => msg,
+                .Err { .. } => "server task failed",
+            }
+            (ce, se)
+        }
+        assert cli_err == ""
+        assert srv_err == ""
+
+        let ok_flags: bool = std.sync.Shared.with_mutex<MockWsServerState, bool>(
+            state,
+            |mut st: MockWsServerState| -> bool {
+                st.get_targets_seen_root
+                    && st.attach_seen_root_flatten
+                    && st.eval_seen_session
+                    && st.network_enable_calls == 2u64
+                    && st.detach_seen_root
+            },
+        )
+        assert ok_flags
+    }
+}
+
+test "Session.connect_ws aborts cleanly when no page target exists and bounds FIFO event queue" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // Part A: bootstrap failure when only worker targets exist
+        let l1: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16),
+            std.sys.ListenOptions { backlog: 4i32 },
+        )?
+        defer std.sys.Net.close_quiet(move l1)
+        let p1: u16 = std.sys.Net.local_port(l1)?
+        let dl1: u64 = http.read_deadline(std.sys.Clock.now(), 5_000u64)
+
+        let st1 = std.sync.Shared.new_mutex<MockWsServerState>(MockWsServerState {
+            get_targets_seen_root: false,
+            attach_seen_root_flatten: false,
+            eval_seen_session: false,
+            network_enable_calls: 0u64,
+            detach_seen_root: false,
+            server_err: "",
+        })
+        defer std.sync.Shared.release_mutex<MockWsServerState>(move st1)
+
+        let boot_failed: bool = scope {
+            let srv1: std.tasks.Task<str, std.tasks.NoError> = fork {
+                let s1 = std.sync.Shared.share<std.sync.Mutex<MockWsServerState>>(st1)
+                defer std.sync.Shared.release_mutex<MockWsServerState>(move s1)
+                cdp_mock_ws_server(l1, dl1, 1u32, s1)
+            }
+            let res: Result<bool, Error> = try {
+                let s: Session = Session.connect_ws(
+                    "ws://127.0.0.1:${p1}/devtools/browser/test",
+                    SessionConfig { connect_timeout_ms: 5_000u64, command_timeout_ms: 5_000u64 },
+                )?
+                s.abort()
+                .Ok(false)
+            } catch {
+                err => .Err(err),
+            }
+            let srv_boot_err: str = match std.tasks.Task.join<str, std.tasks.NoError>(move srv1) {
+                .Ok(msg) => msg,
+                .Err { .. } => "server task failed",
+            }
+            assert srv_boot_err == ""
+            match res {
+                .Err(e) => e.message.contains("no page target"),
+                .Ok(_) => false,
+            }
+        }
+        assert boot_failed
+
+        // Part B: bounded FIFO event queue drops oldest when max_buffered_events=2
+        let l2: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16),
+            std.sys.ListenOptions { backlog: 4i32 },
+        )?
+        defer std.sys.Net.close_quiet(move l2)
+        let p2: u16 = std.sys.Net.local_port(l2)?
+        let dl2: u64 = http.read_deadline(std.sys.Clock.now(), 5_000u64)
+
+        let st2 = std.sync.Shared.new_mutex<MockWsServerState>(MockWsServerState {
+            get_targets_seen_root: false,
+            attach_seen_root_flatten: false,
+            eval_seen_session: false,
+            network_enable_calls: 0u64,
+            detach_seen_root: false,
+            server_err: "",
+        })
+        defer std.sync.Shared.release_mutex<MockWsServerState>(move st2)
+
+        let (ce2, se2): (str, str) = scope {
+            let srv2: std.tasks.Task<str, std.tasks.NoError> = fork {
+                let s2 = std.sync.Shared.share<std.sync.Mutex<MockWsServerState>>(st2)
+                defer std.sync.Shared.release_mutex<MockWsServerState>(move s2)
+                cdp_mock_ws_server(l2, dl2, 2u32, s2)
+            }
+            let ce: str = try {
+                let cfg = SessionConfig {
+                    connect_timeout_ms: 5_000u64,
+                    command_timeout_ms: 5_000u64,
+                    max_buffered_events: 2u64,
+                }
+                let sess: Session = Session.connect_ws("ws://127.0.0.1:${p2}/devtools/browser/test", cfg)?
+                defer sess.close()
+                let _ = sess.runtime_evaluate_value("1")?
+                assert sess.buffered_event_count() == 2u64
+                let ev_a = sess.next_event(1_000u64)?
+                let ev_b = sess.next_event(1_000u64)?
+                assert ev_a is .Some(_) && ev_b is .Some(_)
+                if ev_a is .Some(a) {
+                    assert PageLoadEventFired.from_json(a.params)?.timestamp == 3.0f64
+                }
+                if ev_b is .Some(b) {
+                    assert PageLoadEventFired.from_json(b.params)?.timestamp == 4.0f64
+                }
+                ""
+            } catch {
+                err => std.text.show(err),
+            }
+            let se: str = match std.tasks.Task.join<str, std.tasks.NoError>(move srv2) {
+                .Ok(msg) => msg,
+                .Err { .. } => "server task failed",
+            }
+            (ce, se)
+        }
+        assert ce2 == ""
+        assert se2 == ""
+    }
+}

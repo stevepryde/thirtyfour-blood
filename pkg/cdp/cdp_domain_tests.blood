@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+test "Browser and Storage domains exact wire JSON and Unknown enum round-trip" {
+    assert DownloadBehavior.from_str("allowAndName") == .AllowAndName
+    let unk = DownloadBehavior.from_json(thirtyfour.protocol.val_str("futurePolicy"))?
+    assert unk == .Unknown("futurePolicy")
+    assert unk.to_json().as_str() == .Some("futurePolicy")
+
+    assert BrowserGetVersion.method() == "Browser.getVersion"
+    assert (BrowserGetVersion {}).to_json().encode() == "{}"
+    assert BrowserClose.method() == "Browser.close"
+    assert (BrowserClose {}).to_json().encode() == "{}"
+
+    let dl = BrowserSetDownloadBehavior {
+        behavior: .AllowAndName,
+        browser_context_id: .Some("ctx-1"),
+        download_path: .Some("/tmp/dl"),
+        events_enabled: .Some(true),
+    }
+    let dl_j: std.json.Value = dl.to_json()
+    assert dl_j.get("behavior")?.as_str() == .Some("allowAndName")
+    assert dl_j.get("browserContextId")?.as_str() == .Some("ctx-1")
+    assert dl_j.get("downloadPath")?.as_str() == .Some("/tmp/dl")
+    assert dl_j.get("eventsEnabled")?.as_bool() == .Some(true)
+
+    let sc = StorageClearDataForOrigin { origin: "https://example.com", storage_types: "cookies,local_storage" }
+    assert StorageClearDataForOrigin.method() == "Storage.clearDataForOrigin"
+    let sc_j: std.json.Value = sc.to_json()
+    assert sc_j.get("origin")?.as_str() == .Some("https://example.com")
+    assert sc_j.get("storageTypes")?.as_str() == .Some("cookies,local_storage")
+
+    assert StorageClearCookies.method() == "Storage.clearCookies"
+    assert (StorageClearCookies {}).to_json().encode() == "{}"
+    assert (StorageClearCookies { browser_context_id: .Some("bc-9") }).to_json().get("browserContextId")?.as_str() == .Some("bc-9")
+}
+
+test "DOM domain SCREAMING documentURL/baseURL, recursive children, and u32 range checks" {
+    let doc_wire: std.json.Value = std.json.Value.parse(
+        r##"{"root":{"nodeId":1,"backendNodeId":100,"nodeType":9,"nodeName":"#document","localName":"","documentURL":"https://example.com/","baseURL":"https://example.com/base/","childNodeCount":1,"children":[{"nodeId":2,"backendNodeId":101,"nodeType":1,"nodeName":"HTML","localName":"html","nodeValue":"","attributes":["lang","en"]}]}}"##,
+    )?
+    let res: DomGetDocumentResult = DomGetDocumentResult.from_json(doc_wire)?
+    assert res.root.node_id == NodeId.new(1i64)
+    assert res.root.backend_node_id == BackendNodeId.new(100i64)
+    assert res.root.node_type == 9u32
+    assert res.root.document_url == .Some("https://example.com/")
+    assert res.root.base_url == .Some("https://example.com/base/")
+    assert res.root.child_node_count == .Some(1u32)
+    if res.root.children is .Some(kids) {
+        assert kids.len() == 1u64
+        assert kids[0].node_name == "HTML"
+        assert kids[0].attributes == .Some(["lang", "en"])
+    } else {
+        assert false
+    }
+
+    // Reject negative and overflowing u32 on nodeType / childNodeCount
+    let neg_node: std.json.Value = std.json.Value.parse(
+        r#"{"nodeId":1,"backendNodeId":2,"nodeType":-1,"nodeName":"DIV","localName":"div"}"#,
+    )?
+    assert (try DomNode.from_json(neg_node)) is .Err(_)
+    let big_child: std.json.Value = std.json.Value.parse(
+        r#"{"nodeId":1,"backendNodeId":2,"nodeType":1,"nodeName":"DIV","localName":"div","childNodeCount":4294967296}"#,
+    )?
+    assert (try DomNode.from_json(big_child)) is .Err(_)
+
+    // Command serialization checks
+    let qs = DomQuerySelector { node_id: NodeId.new(1i64), selector: "#main" }
+    assert DomQuerySelector.method() == "DOM.querySelector"
+    assert qs.to_json().encode() == r##"{"nodeId":1,"selector":"#main"}"##
+
+    let qsa_res = DomQuerySelectorAllResult.from_json(std.json.Value.parse(r#"{"nodeIds":[3,4,5]}"#)?)?
+    assert qsa_res.node_ids == [NodeId.new(3i64), NodeId.new(4i64), NodeId.new(5i64)]
+
+    let desc = DomDescribeNode { object_id: .Some(RemoteObjectId.new("obj-7")), depth: .Some(-1i32), pierce: .Some(true) }
+    let dj: std.json.Value = desc.to_json()
+    assert dj.get("objectId")?.as_str() == .Some("obj-7")
+    assert dj.get("depth")?.as_i64() == .Some(-1i64)
+    assert dj.get("pierce")?.as_bool() == .Some(true)
+
+    let rn = DomResolveNode { backend_node_id: .Some(BackendNodeId.new(77i64)), execution_context_id: .Some(ExecutionContextId.new(2i64)) }
+    assert rn.to_json().get("backendNodeId")?.as_i64() == .Some(77i64)
+    assert rn.to_json().get("executionContextId")?.as_i64() == .Some(2i64)
+}
+
+test "Emulation, Fetch, Input, Log, and Performance domains wire fidelity and bounds" {
+    // Emulation
+    assert MediaType.from_str("print") == .Print
+    assert MediaType.from_str("braille") == .Unknown("braille")
+    let dmo = EmulationSetDeviceMetricsOverride {
+        width: 1280u32,
+        height: 720u32,
+        device_scale_factor: 2.0f64,
+        mobile: true,
+        scale: .Some(1.5f64),
+    }
+    let dmo_j: std.json.Value = dmo.to_json()
+    assert dmo_j.get("width")?.as_u64() == .Some(1280u64)
+    assert dmo_j.get("deviceScaleFactor")?.as_f64() == .Some(2.0f64)
+    assert dmo_j.get("mobile")?.as_bool() == .Some(true)
+
+    let em_media = EmulationSetEmulatedMedia {
+        media: .Some(.Screen),
+        features: .Some([MediaFeature { name: "prefers-color-scheme", value: "dark" }]),
+    }
+    assert em_media.to_json().get("media")?.as_str() == .Some("screen")
+    assert (EmulationSetTimezoneOverride { timezone_id: "Europe/Berlin" }).to_json().get("timezoneId")?.as_str() == .Some("Europe/Berlin")
+
+    // Fetch
+    assert RequestStage.from_str("Response") == .Response
+    assert RequestStage.from_str("Early") == .Unknown("Early")
+    let fe = FetchEnable {
+        patterns: .Some([RequestPattern {
+            url_pattern: .Some("https://*.example/*"),
+            resource_type: .Some(.Xhr),
+            request_stage: .Some(.Request),
+        }]),
+        handle_auth_requests: .Some(false),
+    }
+    let fe_j: std.json.Value = fe.to_json()
+    assert fe_j.get("patterns")?.at(0u64)?.get("resourceType")?.as_str() == .Some("XHR")
+    assert fe_j.get("handleAuthRequests")?.as_bool() == .Some(false)
+
+    let paused_wire: std.json.Value = std.json.Value.parse(
+        r#"{"requestId":"interception-job-1","request":{"url":"https://a.test"},"frameId":"F1","resourceType":"Fetch","responseErrorReason":"TimedOut","responseStatusCode":504,"responseStatusText":"Gateway Timeout","responseHeaders":[{"name":"X-Test","value":"1"}]}"#,
+    )?
+    let paused = FetchRequestPaused.from_json(paused_wire)?
+    assert FetchRequestPaused.method() == "Fetch.requestPaused"
+    assert FetchRequestPaused.enable_method() == .None
+    assert paused.request_id == FetchRequestId.new("interception-job-1")
+    assert paused.resource_type == .Fetch
+    assert paused.response_error_reason == .Some(.TimedOut)
+    assert paused.response_status_code == .Some(504u32)
+
+    // Reject negative responseStatusCode
+    let bad_paused: std.json.Value = std.json.Value.parse(
+        r#"{"requestId":"1","request":{},"frameId":"F1","resourceType":"Fetch","responseStatusCode":-1}"#,
+    )?
+    assert (try FetchRequestPaused.from_json(bad_paused)) is .Err(_)
+
+    // Input
+    assert KeyEventType.from_str("rawKeyDown") == .RawKeyDown
+    assert MouseEventType.from_str("mouseWheel") == .MouseWheel
+    assert MouseButton.from_str("forward") == .Forward
+    assert MouseButton.from_str("side6") == .Unknown("side6")
+    let ke = InputDispatchKeyEvent {
+        kind: .KeyDown,
+        modifiers: .Some(8u32),
+        key: .Some("A"),
+        code: .Some("KeyA"),
+        windows_virtual_key_code: .Some(65i32),
+    }
+    let ke_j: std.json.Value = ke.to_json()
+    assert ke_j.get("type")?.as_str() == .Some("keyDown")
+    assert ke_j.get("windowsVirtualKeyCode")?.as_i64() == .Some(65i64)
+    let me = InputDispatchMouseEvent { kind: .MousePressed, x: 10.5f64, y: 20.5f64, button: .Some(.Left), click_count: .Some(1u32) }
+    assert me.to_json().get("clickCount")?.as_u64() == .Some(1u64)
+
+    // Log
+    assert LogEntryAdded.method() == "Log.entryAdded"
+    assert LogEntryAdded.enable_method() == .Some("Log.enable")
+    let log_ev = LogEntryAdded.from_json(std.json.Value.parse(
+        r#"{"entry":{"source":"security","level":"warning","text":"mixed content","timestamp":123.5,"url":"https://a.test","lineNumber":12}}"#,
+    )?)?
+    assert log_ev.entry.source == .Security
+    assert log_ev.entry.level == .Warning
+    assert log_ev.entry.line_number == .Some(12u32)
+
+    // Performance
+    assert TimeDomain.from_str("threadTicks") == .ThreadTicks
+    assert TimeDomain.from_str("gpuTicks") == .Unknown("gpuTicks")
+    let perf = PerformanceGetMetricsResult.from_json(std.json.Value.parse(
+        r#"{"metrics":[{"name":"Nodes","value":42.0}]}"#,
+    )?)?
+    assert perf.metrics.len() == 1u64
+    assert perf.metrics[0].name == "Nodes"
+}
+
+test "Network, Page, Runtime, and Target domains SCREAMING keys, methods, and events" {
+    // Network: Network.setExtraHTTPHeaders + Network.requestWillBeSent documentURL + ResourceType XHR/CSPViolationReport
+    assert NetworkSetExtraHttpHeaders.method() == "Network.setExtraHTTPHeaders"
+    let hdrs = std.Map.new<str, str>()
+    hdrs.insert("X-Auth", "token123")
+    let set_hdrs = NetworkSetExtraHttpHeaders { headers: move hdrs }
+    assert set_hdrs.to_json().get("headers")?.get("X-Auth")?.as_str() == .Some("token123")
+
+    assert ResourceType.from_str("CSPViolationReport") == .CspViolationReport
+    assert ConnectionType.from_str("cellular4g") == .Cellular4G
+    assert ErrorReason.from_str("FutureReason") == .Unknown("FutureReason")
+
+    // NetworkConditions round-trip + negative latency rejected
+    let nc = NetworkConditions { offline: false, latency: 50u32, download_throughput: 100000i32, upload_throughput: -1i32, connection_type: .Some(.Wifi) }
+    assert NetworkConditions.from_json(nc.to_json())? == nc
+    let bad_nc = std.json.Value.parse(r#"{"offline":false,"latency":-5,"downloadThroughput":0,"uploadThroughput":0}"#)?
+    assert (try NetworkConditions.from_json(bad_nc)) is .Err(_)
+
+    let rws = NetworkRequestWillBeSent.from_json(std.json.Value.parse(
+        r#"{"requestId":"req-1","loaderId":"ldr-1","documentURL":"https://example.com/app","request":{"url":"https://example.com/api"},"timestamp":10.25,"wallTime":1700000000.5,"initiator":{"type":"script"}}"#,
+    )?)?
+    assert NetworkRequestWillBeSent.method() == "Network.requestWillBeSent"
+    assert NetworkRequestWillBeSent.enable_method() == .Some("Network.enable")
+    assert rws.document_url == "https://example.com/app"
+
+    let rr = NetworkResponseReceived.from_json(std.json.Value.parse(
+        r#"{"requestId":"req-1","loaderId":"ldr-1","timestamp":11.0,"type":"XHR","response":{"status":200}}"#,
+    )?)?
+    assert rr.kind == .Xhr
+
+    // Page: Page.printToPDF + includeCommandLineAPI
+    assert PagePrintToPdf.method() == "Page.printToPDF"
+    let pdf = PagePrintToPdf { landscape: .Some(true), print_background: .Some(true), scale: .Some(0.9f64) }
+    assert pdf.to_json().get("printBackground")?.as_bool() == .Some(true)
+
+    let add_sc = PageAddScriptToEvaluateOnNewDocument {
+        source: "window.__injected = 1;",
+        world_name: .Some("isolated"),
+        include_command_line_api: .Some(true),
+    }
+    let add_sc_j: std.json.Value = add_sc.to_json()
+    assert add_sc_j.get("includeCommandLineAPI")?.as_bool() == .Some(true)
+    assert add_sc_j.get_view("includeCommandLineApi") is .None
+
+    assert ImageFormat.from_str("webp") == .Webp
+    assert TransitionType.from_str("auto_toplevel") == .AutoToplevel
+    assert NavigationType.from_str("BackForwardCacheRestore") == .BackForwardCacheRestore
+    let nav_res = NavigateResult.from_json(std.json.Value.parse(r#"{"frameId":"F1","loaderId":"L1"}"#)?)?
+    assert nav_res.frame_id == FrameId.new("F1")
+    assert PageLoadEventFired.from_json(std.json.Value.parse(r#"{"timestamp":99.5}"#)?)?.timestamp == 99.5f64
+
+    // Runtime: includeCommandLineAPI + Runtime.consoleAPICalled + ExceptionDetails bounds
+    let ev_cmd = RuntimeEvaluate {
+        expression: "1 + 1",
+        include_command_line_api: .Some(true),
+        return_by_value: .Some(true),
+        await_promise: .Some(false),
+    }
+    let ev_j: std.json.Value = ev_cmd.to_json()
+    assert ev_j.get("includeCommandLineAPI")?.as_bool() == .Some(true)
+    assert ev_j.get_view("includeCommandLineApi") is .None
+
+    assert RuntimeConsoleApiCalled.method() == "Runtime.consoleAPICalled"
+    assert RuntimeConsoleApiCalled.enable_method() == .Some("Runtime.enable")
+    let con = RuntimeConsoleApiCalled.from_json(std.json.Value.parse(
+        r#"{"type":"startGroupCollapsed","args":[{"type":"string","value":"hello"}],"executionContextId":3,"timestamp":1700000001.0}"#,
+    )?)?
+    assert con.kind == .StartGroupCollapsed
+    assert con.execution_context_id == ExecutionContextId.new(3i64)
+    assert con.args.len() == 1u64
+    assert ConsoleApiType.from_str("futureConsoleMethod") == .Unknown("futureConsoleMethod")
+
+    let bad_ex = std.json.Value.parse(r#"{"exceptionId":1,"text":"err","lineNumber":-1,"columnNumber":0}"#)?
+    assert (try ExceptionDetails.from_json(bad_ex)) is .Err(_)
+
+    // Target: flat() + events
+    let att = TargetAttachToTarget.flat(TargetId.new("T-PAGE"))
+    let att_j: std.json.Value = att.to_json()
+    assert att_j.get("targetId")?.as_str() == .Some("T-PAGE")
+    assert att_j.get("flatten")?.as_bool() == .Some(true)
+
+    let att_ev = TargetAttachedToTarget.from_json(std.json.Value.parse(
+        r#"{"sessionId":"S-1","targetInfo":{"targetId":"T-1","type":"page","title":"Home","url":"https://a.test","attached":true},"waitingForDebugger":false}"#,
+    )?)?
+    assert TargetAttachedToTarget.method() == "Target.attachedToTarget"
+    assert TargetAttachedToTarget.enable_method() == .None
+    assert att_ev.session_id == SessionId.new("S-1")
+    assert att_ev.target_info.kind == "page"
+}

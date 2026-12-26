@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Marker type for CDP commands whose response body is `{}`.
+@derive(Copy, std.Eq, std.Show)
+pub struct Empty {}
+
+pub fn Empty.new() -> Empty {
+    Empty {}
+}
+
+pub fn Empty.to_json(_e: Empty) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn Empty.from_json(v: std.json.Value) -> Empty fails { Error } {
+    if !v.is_object() {
+        fail cdp_decode_err("Empty", "expected empty JSON object {}")
+    }
+    if v.len() != 0u64 {
+        fail cdp_decode_err("Empty", "expected empty JSON object {}, got ${v.len()} fields")
+    }
+    Empty {}
+}
+
+/// A raw CDP event delivered over a WebSocket `CdpSession`.
+@derive(std.Eq)
+pub struct RawEvent {
+    /// Wire name of the event (e.g. `"Network.requestWillBeSent"`).
+    pub method: str,
+    /// Event params as raw JSON.
+    pub params: std.json.Value,
+    /// Flat-mode `sessionId` the event was routed to, if any.
+    pub session_id: Option<SessionId> = .None,
+}
+
+/// Coerce `Value.Null` to an empty JSON object `{}` (`ARCH-4`).
+/// Chromedriver rejects `"params": null` with `invalid argument: params not passed`.
+pub fn coerce_params_object(move params: std.json.Value) -> std.json.Value {
+    if params.is_null() {
+        thirtyfour.protocol.obj_empty()
+    } else {
+        move params
+    }
+}
+
+/// Build the HTTP `POST /session/{id}/goog/cdp/execute` request payload
+/// `{"cmd": method, "params": ...}`, coercing `Null` params to `{}`.
+pub fn build_http_execute_body(method: str, move params: std.json.Value) -> std.json.Value {
+    let b = std.json.object()
+    b.push("cmd", thirtyfour.protocol.val_str(method))
+    b.push("params", coerce_params_object(move params))
+    b.finish()
+}
+
+/// Effectful CDP transport service shared by HTTP `goog/cdp/execute` and
+/// WebSocket `Session` so typed domain commands work seamlessly over either.
+pub service Transport {
+    fn send_raw(method: str, params: std.json.Value) -> std.json.Value fails { Error };
+}

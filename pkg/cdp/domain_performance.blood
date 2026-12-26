@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Clock domain used by `Performance` metrics.
+@derive(std.Eq)
+pub enum TimeDomain {
+    TimeTicks,
+    ThreadTicks,
+    Unknown(str),
+}
+
+pub fn TimeDomain.as_str(t: TimeDomain) -> str {
+    match t {
+        .TimeTicks => "timeTicks",
+        .ThreadTicks => "threadTicks",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn TimeDomain.from_str(s: str) -> TimeDomain {
+    match s {
+        "timeTicks" => .TimeTicks,
+        "threadTicks" => .ThreadTicks,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn TimeDomain.to_json(t: TimeDomain) -> std.json.Value {
+    thirtyfour.protocol.val_str(t.as_str())
+}
+
+pub fn TimeDomain.from_json(v: std.json.Value) -> TimeDomain fails { Error } {
+    match v.as_str() {
+        .Some(s) => TimeDomain.from_str(s),
+        .None => fail cdp_decode_err("TimeDomain", "expected JSON string"),
+    }
+}
+
+/// One named performance metric.
+@derive(std.Eq)
+pub struct Metric {
+    pub name: str,
+    pub value: f64,
+}
+
+pub fn Metric.from_json(v: std.json.Value) -> Metric fails { Error } {
+    let ctx: str = "Performance.Metric"
+    cdp_req_obj(v, ctx)?
+    Metric {
+        name: cdp_req_str(v, "name", ctx)?,
+        value: cdp_req_f64(v, "value", ctx)?,
+    }
+}
+
+/// `Performance.enable` command.
+@derive(std.Eq)
+pub struct PerformanceEnable {
+    pub time_domain: Option<TimeDomain> = .None,
+}
+
+pub fn PerformanceEnable.method() -> str {
+    "Performance.enable"
+}
+
+pub fn PerformanceEnable.to_json(c: PerformanceEnable) -> std.json.Value {
+    let b = std.json.object()
+    if c.time_domain is .Some(td) {
+        b.push("timeDomain", td.to_json())
+    }
+    b.finish()
+}
+
+pub fn PerformanceEnable.send(c: PerformanceEnable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PerformanceEnable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Performance.disable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct PerformanceDisable {}
+
+pub fn PerformanceDisable.method() -> str {
+    "Performance.disable"
+}
+
+pub fn PerformanceDisable.to_json(_c: PerformanceDisable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn PerformanceDisable.send(c: PerformanceDisable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PerformanceDisable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Performance.getMetrics` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct PerformanceGetMetrics {}
+
+pub fn PerformanceGetMetrics.method() -> str {
+    "Performance.getMetrics"
+}
+
+pub fn PerformanceGetMetrics.to_json(_c: PerformanceGetMetrics) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `Performance.getMetrics`.
+@derive(std.Eq)
+pub struct PerformanceGetMetricsResult {
+    pub metrics: Vec<Metric>,
+}
+
+pub fn PerformanceGetMetricsResult.from_json(v: std.json.Value) -> PerformanceGetMetricsResult fails { Error } {
+    let ctx: str = "Performance.getMetrics"
+    cdp_req_obj(v, ctx)?
+    let arr_view = match v.get_view("metrics") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'metrics'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'metrics' must be an array")
+    }
+    let out: Vec<Metric> = Vec.new<Metric>()
+    for i in 0u64..arr_view.len() {
+        match arr_view.at_view(i) {
+            .Some(elem) => out.push(Metric.from_json(elem.to_owned())?),
+            .None => fail cdp_decode_err(ctx, "field 'metrics' missing element $i"),
+        }
+    }
+    PerformanceGetMetricsResult { metrics: move out }
+}
+
+pub fn PerformanceGetMetrics.send(
+    c: PerformanceGetMetrics,
+) -> PerformanceGetMetricsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PerformanceGetMetrics.method(), c.to_json())?
+    PerformanceGetMetricsResult.from_json(raw)?
+}
+
+/// Helper: invoke `Performance.enable`.
+pub fn performance_enable() needs { Transport } fails { Error } {
+    let _ = (PerformanceEnable {}).send()?
+}
+
+/// Helper: invoke `Performance.disable`.
+pub fn performance_disable() needs { Transport } fails { Error } {
+    let _ = (PerformanceDisable {}).send()?
+}
+
+/// Helper: invoke `Performance.getMetrics`.
+pub fn performance_get_metrics() -> Vec<Metric> needs { Transport } fails { Error } {
+    let r = (PerformanceGetMetrics {}).send()?
+    r.metrics
+}

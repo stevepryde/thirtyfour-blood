@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+priv struct MockRecordedCall {
+    pub method: str,
+    pub params: std.json.Value,
+}
+
+priv struct MockTransportState {
+    pub calls: Vec<MockRecordedCall>,
+    pub next_result: std.json.Value,
+}
+
+priv layer MockCdpTransport(
+    state: std.sync.Shared<std.sync.Mutex<MockTransportState>>,
+): Transport {
+    fn send_raw(method: str, params: std.json.Value) -> std.json.Value fails { Error } {
+        std.sync.Shared.with_mutex<MockTransportState, std.json.Value>(
+            state,
+            |mut st: MockTransportState| -> std.json.Value {
+                st.calls.push(MockRecordedCall {
+                    method: method.clone(),
+                    params: params.clone(),
+                })
+                st.next_result.clone()
+            },
+        )
+    }
+}
+
+priv layer MockVersionApp(ws_url: str): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/json/version", 1u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let body: str = "{\"Browser\":\"Chrome/126.0\",\"Protocol-Version\":\"1.3\",\"webSocketDebuggerUrl\":\"${ws_url}\"}"
+        http.Response.text(200u16, move body).with_content_type("application/json")
+    }
+}
+
+test "Error predicates, envelope parsing, i32 bounds, Show, and WebDriverError conversion" {
+    // Inclusive server error range [-32099, -32000]
+    let server_codes: [i32; 3] = [-32000i32, -32050i32, -32099i32]
+    for code in server_codes {
+        let e = Error.new("Page.navigate", code, "boom", .None)
+        assert e.is_server_error()
+    }
+    let non_server_codes: [i32; 4] = [-31999i32, -32100i32, -32700i32, 0i32]
+    for code in non_server_codes {
+        let e = Error.new("Page.navigate", code, "boom", .None)
+        assert !e.is_server_error()
+    }
+
+    // Target/session closed matching is case-insensitive
+    assert Error.new("x", -32000i32, "Target closed.", .None).is_target_closed()
+    assert Error.new("x", -32000i32, "target closed", .None).is_target_closed()
+    assert Error.new("x", -32000i32, "Session Closed unexpectedly", .None).is_target_closed()
+    assert !Error.new("x", -32000i32, "Some other error", .None).is_target_closed()
+
+    // Show + to_webdriver_error
+    let e = Error.new("Page.foo", -32601i32, "no such method", .None)
+    let shown: str = std.text.show(e)
+    assert shown == "CDP command Page.foo failed: -32601 no such method"
+    assert e.to_webdriver_error() == thirtyfour.protocol.WebDriverError.FatalError { msg: shown }
+
+    // Envelope decode with data
+    let env: std.json.Value = std.json.Value.parse(
+        r#"{"code":-32602,"message":"Invalid params","data":{"field":"url"}}"#,
+    )?
+    let parsed: Error = Error.from_envelope("Page.navigate", env)?
+    assert parsed.command == "Page.navigate"
+    assert parsed.code == -32602i32
+    assert parsed.message == "Invalid params"
+    assert parsed.data is .Some(_)
+
+    // Envelope decode rejects i32 overflow/underflow
+    let overflow_env: std.json.Value = std.json.Value.parse(
+        r#"{"code":2147483648,"message":"too big"}"#,
+    )?
+    assert (try Error.from_envelope("x", overflow_env)) is .Err(_)
+    let underflow_env: std.json.Value = std.json.Value.parse(
+        r#"{"code":-2147483649,"message":"too small"}"#,
+    )?
+    assert (try Error.from_envelope("x", underflow_env)) is .Err(_)
+}
+
+test "all 14 CDP ID newtypes round-trip JSON, Show, Eq, Ord, and reject wrong types" {
+    let fid = FrameId.new("F1")
+    assert FrameId.from_json(fid.to_json())? == fid
+    assert fid.as_str() == "F1" && std.text.show(fid) == "F1"
+
+    let rid = RequestId.new("R1")
+    assert RequestId.from_json(rid.to_json())? == rid
+
+    let iid = InterceptionId.new("I1")
+    assert InterceptionId.from_json(iid.to_json())? == iid
+
+    let frid = FetchRequestId.new("FR1")
+    assert FetchRequestId.from_json(frid.to_json())? == frid
+
+    let roid = RemoteObjectId.new("OBJ1")
+    assert RemoteObjectId.from_json(roid.to_json())? == roid
+
+    let tid = TargetId.new("T1")
+    assert TargetId.from_json(tid.to_json())? == tid
+
+    let sid = SessionId.new("S1")
+    assert SessionId.from_json(sid.to_json())? == sid
+
+    let bcid = BrowserContextId.new("BC1")
+    assert BrowserContextId.from_json(bcid.to_json())? == bcid
+
+    let lid = LoaderId.new("L1")
+    assert LoaderId.from_json(lid.to_json())? == lid
+
+    let scid = ScriptId.new("42")
+    assert ScriptId.from_json(scid.to_json())? == scid
+    assert (try ScriptId.from_json(thirtyfour.protocol.val_i64(42i64))) is .Err(_)
+
+    let nid = NodeId.new(10i64)
+    assert NodeId.from_json(nid.to_json())? == nid
+    assert nid.value() == 10i64 && std.text.show(nid) == "10"
+    assert NodeId.new(1i64) < NodeId.new(2i64)
+
+    let bnid = BackendNodeId.new(20i64)
+    assert BackendNodeId.from_json(bnid.to_json())? == bnid
+
+    let ecid = ExecutionContextId.new(3i64)
+    assert ExecutionContextId.from_json(ecid.to_json())? == ecid
+
+    let ts = Timestamp.new(123456789i64)
+    assert Timestamp.from_json(ts.to_json())? == ts
+    assert (try NodeId.from_json(thirtyfour.protocol.val_str("10"))) is .Err(_)
+}
+
+test "Empty, coerce_params_object, build_http_execute_body, and Transport service" {
+    assert Empty.from_json(std.json.Value.parse("{}")?)? == Empty.new()
+    assert (try Empty.from_json(std.json.Value.parse(r#"{"extra":1}"#)?)) is .Err(_)
+    assert (try Empty.from_json(.Null)) is .Err(_)
+
+    // Null params MUST coerce to {}
+    let coerced: std.json.Value = coerce_params_object(.Null)
+    assert coerced.is_object() && coerced.len() == 0u64
+
+    let body: std.json.Value = build_http_execute_body("Page.enable", .Null)
+    assert body.encode() == r#"{"cmd":"Page.enable","params":{}}"#
+
+    let params = std.json.Value.parse(r#"{"url":"https://example.com"}"#)?
+    let body2: std.json.Value = build_http_execute_body("Page.navigate", move params)
+    assert body2.get("cmd")?.as_str() == .Some("Page.navigate")
+    assert body2.get("params")?.get("url")?.as_str() == .Some("https://example.com")
+
+    // Transport service dispatch through typed domain helper
+    let resp_json: std.json.Value = std.json.Value.parse(
+        r#"{"protocolVersion":"1.3","product":"Chrome/126.0","revision":"@abc","userAgent":"UA","jsVersion":"12.6"}"#,
+    )?
+    let state = std.sync.Shared.new_mutex<MockTransportState>(MockTransportState {
+        calls: Vec.new<MockRecordedCall>(),
+        next_result: move resp_json,
+    })
+    defer std.sync.Shared.release_mutex<MockTransportState>(move state)
+    provide { MockCdpTransport(state) } {
+        let ver: VersionInfo = browser_get_version()?
+        assert ver.protocol_version == "1.3"
+        assert ver.product == "Chrome/126.0"
+        assert ver.js_version == "12.6"
+    }
+    let recorded_count: u64 = std.sync.Shared.with_mutex<MockTransportState, u64>(
+        state,
+        |mut st: MockTransportState| -> u64 {
+            assert st.calls.len() == 1u64
+            assert st.calls[0].method == "Browser.getVersion"
+            assert st.calls[0].params.is_object() && st.calls[0].params.len() == 0u64
+            st.calls.len()
+        },
+    )
+    assert recorded_count == 1u64
+}
+
+test "capabilities CDP WS URL resolution priority, BiDi webSocketUrl ignored, and /json/version HTTP fallback" {
+    // 1. se:cdp wins over webSocketDebuggerUrl and debuggerAddress
+    let c1 = thirtyfour.protocol.Capabilities.new()
+    c1.set("se:cdp", thirtyfour.protocol.val_str("ws://grid/cdp"))
+    c1.set("webSocketDebuggerUrl", thirtyfour.protocol.val_str("ws://direct/cdp"))
+    c1.set("webSocketUrl", thirtyfour.protocol.val_str("ws://bidi/session"))
+    assert lookup_static_cdp_ws_url(c1) == .Some("ws://grid/cdp")
+
+    // 2. webSocketDebuggerUrl wins when no se:cdp
+    let c2 = thirtyfour.protocol.Capabilities.new()
+    c2.set("webSocketDebuggerUrl", thirtyfour.protocol.val_str("ws://direct/cdp"))
+    c2.set("webSocketUrl", thirtyfour.protocol.val_str("ws://bidi/session"))
+    assert lookup_static_cdp_ws_url(c2) == .Some("ws://direct/cdp")
+
+    // 3. BiDi webSocketUrl MUST be ignored
+    let c_bidi = thirtyfour.protocol.Capabilities.new()
+    c_bidi.set("webSocketUrl", thirtyfour.protocol.val_str("ws://127.0.0.1:4444/session/bidi"))
+    assert lookup_static_cdp_ws_url(c_bidi) == .None
+    assert extract_debugger_address(c_bidi) == .None
+
+    // 4. debuggerAddress prefers goog:chromeOptions then ms:edgeOptions
+    let c_goog = thirtyfour.protocol.Capabilities.new()
+    c_goog.set_browser_option("goog:chromeOptions", "debuggerAddress", thirtyfour.protocol.val_str("127.0.0.1:9222"))
+    c_goog.set_browser_option("ms:edgeOptions", "debuggerAddress", thirtyfour.protocol.val_str("127.0.0.1:9223"))
+    assert extract_debugger_address(c_goog) == .Some("127.0.0.1:9222")
+
+    let c_edge = thirtyfour.protocol.Capabilities.new()
+    c_edge.set_browser_option("ms:edgeOptions", "debuggerAddress", thirtyfour.protocol.val_str("127.0.0.1:9223"))
+    assert extract_debugger_address(c_edge) == .Some("127.0.0.1:9223")
+
+    // 5. parse_version_ws_url handles valid and missing key
+    assert parse_version_ws_url(
+        b"{\"Browser\":\"Chrome/126\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:9222/devtools/browser/ABC\"}",
+    )? == "ws://127.0.0.1:9222/devtools/browser/ABC"
+    assert (try parse_version_ws_url(b"{\"Browser\":\"Chrome/126\"}")) is .Err(.NotFound { .. })
+
+    // 6. Real loopback HTTP /json/version resolution via goog:chromeOptions and ms:edgeOptions
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let expected_ws: str = "ws://127.0.0.1:9222/devtools/browser/LOOPBACK-UUID"
+        let (srv, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(
+            http.ServerConfig { drain_ms: 200u64 },
+        )?
+        defer handle.release()
+        let port: u16 = srv.port()
+        let h_cli: http.ServerHandle = handle.share()
+        defer h_cli.release()
+
+        let ok: bool = scope {
+            let t_cli = fork {
+                let h_local: http.ServerHandle = h_cli.share()
+                defer h_local.release()
+                defer h_local.shutdown()
+
+                // BiDi-only caps must fail NotFound without touching BiDi URL
+                let bidi_only = thirtyfour.protocol.Capabilities.new()
+                bidi_only.set("webSocketUrl", thirtyfour.protocol.val_str("ws://127.0.0.1:4444/session"))
+                assert (try resolve_cdp_ws_url(bidi_only)) is .Err(.NotFound { .. })
+
+                // Static se:cdp returns immediately
+                let static_caps = thirtyfour.protocol.Capabilities.new()
+                static_caps.set("se:cdp", thirtyfour.protocol.val_str("ws://grid/cdp"))
+                assert (try resolve_cdp_ws_url(static_caps)) == .Ok("ws://grid/cdp")
+
+                // Chrome debuggerAddress hits /json/version
+                let chrome_caps = thirtyfour.protocol.Capabilities.new()
+                chrome_caps.set_browser_option(
+                    "goog:chromeOptions",
+                    "debuggerAddress",
+                    thirtyfour.protocol.val_str("127.0.0.1:${port}"),
+                )
+                assert (try resolve_cdp_ws_url(chrome_caps)) == .Ok(expected_ws.clone())
+
+                // Edge debuggerAddress hits /json/version
+                let edge_caps = thirtyfour.protocol.Capabilities.new()
+                edge_caps.set_browser_option(
+                    "ms:edgeOptions",
+                    "debuggerAddress",
+                    thirtyfour.protocol.val_str("127.0.0.1:${port}"),
+                )
+                assert (try resolve_cdp_ws_url(edge_caps)) == .Ok(expected_ws.clone())
+
+                // Malformed / injected debuggerAddress must be rejected before dialing
+                let bad_addrs: Vec<str> = [
+                    "",
+                    "127.0.0.1:9222/evil",
+                    "127.0.0.1:9222?q=1",
+                    "127.0.0.1:9222#frag",
+                    "http://127.0.0.1:9222",
+                    "user@127.0.0.1:9222",
+                    "127.0.0.1:0",
+                    "127.0.0.1:70000",
+                    "[::1",
+                ]
+                for ba in bad_addrs {
+                    assert (try validate_debugger_address(ba)) is .Err(.ParseError { .. })
+                }
+                assert (try validate_debugger_address("127.0.0.1:9222")) is .Ok(())
+                assert (try validate_debugger_address("localhost:9222")) is .Ok(())
+                assert (try validate_debugger_address("[::1]:9222")) is .Ok(())
+                true
+            }
+            let srv_err: Option<str> = provide {
+                MockVersionApp(expected_ws.clone()),
+                http.Exchange.FromApp,
+                http.Ticker.None,
+                http.SseHub.None,
+                http.WorkerLane.None,
+                http.PipeLane.None,
+            } {
+                try {
+                    srv.run()?
+                    .None
+                } catch {
+                    std.sys.IoError { kind, path } => .Some(std.text.show(std.sys.IoError { kind, path })),
+                    rc => .Some(std.text.show(rc)),
+                }
+            }
+            assert srv_err == .None
+            std.tasks.Task.join_ok<bool>(move t_cli)
+        }
+        assert ok
+    }
+}

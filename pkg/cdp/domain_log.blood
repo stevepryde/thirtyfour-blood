@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Severity level reported by `Log.LogEntry`.
+@derive(std.Eq)
+pub enum LogLevel {
+    Verbose,
+    Info,
+    Warning,
+    Error,
+    Unknown(str),
+}
+
+pub fn LogLevel.as_str(l: LogLevel) -> str {
+    match l {
+        .Verbose => "verbose",
+        .Info => "info",
+        .Warning => "warning",
+        .Error => "error",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn LogLevel.from_str(s: str) -> LogLevel {
+    match s {
+        "verbose" => .Verbose,
+        "info" => .Info,
+        "warning" => .Warning,
+        "error" => .Error,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn LogLevel.to_json(l: LogLevel) -> std.json.Value {
+    thirtyfour.protocol.val_str(l.as_str())
+}
+
+pub fn LogLevel.from_json(v: std.json.Value) -> LogLevel fails { Error } {
+    match v.as_str() {
+        .Some(s) => LogLevel.from_str(s),
+        .None => fail cdp_decode_err("LogLevel", "expected JSON string"),
+    }
+}
+
+/// Originating subsystem reported by `Log.LogEntry`.
+@derive(std.Eq)
+pub enum LogSource {
+    Xml,
+    Javascript,
+    Network,
+    Storage,
+    AppCache,
+    Rendering,
+    Security,
+    Deprecation,
+    Worker,
+    Violation,
+    Intervention,
+    Recommendation,
+    Other,
+    Unknown(str),
+}
+
+pub fn LogSource.as_str(s: LogSource) -> str {
+    match s {
+        .Xml => "xml",
+        .Javascript => "javascript",
+        .Network => "network",
+        .Storage => "storage",
+        .AppCache => "appcache",
+        .Rendering => "rendering",
+        .Security => "security",
+        .Deprecation => "deprecation",
+        .Worker => "worker",
+        .Violation => "violation",
+        .Intervention => "intervention",
+        .Recommendation => "recommendation",
+        .Other => "other",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn LogSource.from_str(s: str) -> LogSource {
+    match s {
+        "xml" => .Xml,
+        "javascript" => .Javascript,
+        "network" => .Network,
+        "storage" => .Storage,
+        "appcache" => .AppCache,
+        "rendering" => .Rendering,
+        "security" => .Security,
+        "deprecation" => .Deprecation,
+        "worker" => .Worker,
+        "violation" => .Violation,
+        "intervention" => .Intervention,
+        "recommendation" => .Recommendation,
+        "other" => .Other,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn LogSource.to_json(s: LogSource) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+pub fn LogSource.from_json(v: std.json.Value) -> LogSource fails { Error } {
+    match v.as_str() {
+        .Some(s) => LogSource.from_str(s),
+        .None => fail cdp_decode_err("LogSource", "expected JSON string"),
+    }
+}
+
+/// `Log.enable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct LogEnable {}
+
+pub fn LogEnable.method() -> str {
+    "Log.enable"
+}
+
+pub fn LogEnable.to_json(_c: LogEnable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn LogEnable.send(c: LogEnable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(LogEnable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Log.disable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct LogDisable {}
+
+pub fn LogDisable.method() -> str {
+    "Log.disable"
+}
+
+pub fn LogDisable.to_json(_c: LogDisable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn LogDisable.send(c: LogDisable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(LogDisable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Log.clear` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct LogClear {}
+
+pub fn LogClear.method() -> str {
+    "Log.clear"
+}
+
+pub fn LogClear.to_json(_c: LogClear) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn LogClear.send(c: LogClear) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(LogClear.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// One browser log entry emitted by `Log.entryAdded`.
+@derive(std.Eq)
+pub struct LogEntry {
+    pub source: LogSource,
+    pub level: LogLevel,
+    pub text: str,
+    pub timestamp: f64,
+    pub url: Option<str> = .None,
+    pub line_number: Option<u32> = .None,
+}
+
+pub fn LogEntry.from_json(v: std.json.Value) -> LogEntry fails { Error } {
+    let ctx: str = "Log.LogEntry"
+    cdp_req_obj(v, ctx)?
+    LogEntry {
+        source: LogSource.from_str(cdp_req_str(v, "source", ctx)?),
+        level: LogLevel.from_str(cdp_req_str(v, "level", ctx)?),
+        text: cdp_req_str(v, "text", ctx)?,
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+        url: cdp_opt_str(v, "url", ctx)?,
+        line_number: cdp_opt_u32(v, "lineNumber", ctx)?,
+    }
+}
+
+/// `Log.entryAdded` event.
+@derive(std.Eq)
+pub struct LogEntryAdded {
+    pub entry: LogEntry,
+}
+
+pub fn LogEntryAdded.method() -> str {
+    "Log.entryAdded"
+}
+
+pub fn LogEntryAdded.enable_method() -> Option<str> {
+    .Some("Log.enable")
+}
+
+pub fn LogEntryAdded.from_json(v: std.json.Value) -> LogEntryAdded fails { Error } {
+    let ctx: str = "Log.entryAdded"
+    cdp_req_obj(v, ctx)?
+    let entry_val: std.json.Value = cdp_req_val(v, "entry", ctx)?
+    LogEntryAdded { entry: LogEntry.from_json(entry_val)? }
+}
+
+/// Helper: invoke `Log.enable`.
+pub fn log_enable() needs { Transport } fails { Error } {
+    let _ = (LogEnable {}).send()?
+}
+
+/// Helper: invoke `Log.disable`.
+pub fn log_disable() needs { Transport } fails { Error } {
+    let _ = (LogDisable {}).send()?
+}
+
+/// Helper: invoke `Log.clear`.
+pub fn log_clear() needs { Transport } fails { Error } {
+    let _ = (LogClear {}).send()?
+}

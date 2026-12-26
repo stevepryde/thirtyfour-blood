@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Type of `console.*` call reported by `Runtime.consoleAPICalled`.
+@derive(std.Eq)
+pub enum ConsoleApiType {
+    Log,
+    Debug,
+    Info,
+    Error,
+    Warning,
+    Dir,
+    Dirxml,
+    Table,
+    Trace,
+    Clear,
+    StartGroup,
+    StartGroupCollapsed,
+    EndGroup,
+    Assert,
+    Profile,
+    ProfileEnd,
+    Count,
+    TimeEnd,
+    Unknown(str),
+}
+
+pub fn ConsoleApiType.as_str(t: ConsoleApiType) -> str {
+    match t {
+        .Log => "log",
+        .Debug => "debug",
+        .Info => "info",
+        .Error => "error",
+        .Warning => "warning",
+        .Dir => "dir",
+        .Dirxml => "dirxml",
+        .Table => "table",
+        .Trace => "trace",
+        .Clear => "clear",
+        .StartGroup => "startGroup",
+        .StartGroupCollapsed => "startGroupCollapsed",
+        .EndGroup => "endGroup",
+        .Assert => "assert",
+        .Profile => "profile",
+        .ProfileEnd => "profileEnd",
+        .Count => "count",
+        .TimeEnd => "timeEnd",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn ConsoleApiType.from_str(s: str) -> ConsoleApiType {
+    match s {
+        "log" => .Log,
+        "debug" => .Debug,
+        "info" => .Info,
+        "error" => .Error,
+        "warning" => .Warning,
+        "dir" => .Dir,
+        "dirxml" => .Dirxml,
+        "table" => .Table,
+        "trace" => .Trace,
+        "clear" => .Clear,
+        "startGroup" => .StartGroup,
+        "startGroupCollapsed" => .StartGroupCollapsed,
+        "endGroup" => .EndGroup,
+        "assert" => .Assert,
+        "profile" => .Profile,
+        "profileEnd" => .ProfileEnd,
+        "count" => .Count,
+        "timeEnd" => .TimeEnd,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ConsoleApiType.to_json(t: ConsoleApiType) -> std.json.Value {
+    thirtyfour.protocol.val_str(t.as_str())
+}
+
+pub fn ConsoleApiType.from_json(v: std.json.Value) -> ConsoleApiType fails { Error } {
+    match v.as_str() {
+        .Some(s) => ConsoleApiType.from_str(s),
+        .None => fail cdp_decode_err("ConsoleApiType", "expected JSON string"),
+    }
+}
+
+/// Handle to a JavaScript object held alive by V8 (`Runtime.RemoteObject`).
+@derive(std.Eq)
+pub struct RemoteObject {
+    pub kind: str,
+    pub subtype: Option<str> = .None,
+    pub class_name: Option<str> = .None,
+    pub value: Option<std.json.Value> = .None,
+    pub description: Option<str> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+}
+
+pub fn RemoteObject.from_json(v: std.json.Value) -> RemoteObject fails { Error } {
+    let ctx: str = "Runtime.RemoteObject"
+    cdp_req_obj(v, ctx)?
+    let object_id: Option<RemoteObjectId> = match cdp_opt_str(v, "objectId", ctx)? {
+        .Some(s) => .Some(RemoteObjectId.new(s)),
+        .None => .None,
+    }
+    RemoteObject {
+        kind: cdp_req_str(v, "type", ctx)?,
+        subtype: cdp_opt_str(v, "subtype", ctx)?,
+        class_name: cdp_opt_str(v, "className", ctx)?,
+        value: cdp_opt_val(v, "value"),
+        description: cdp_opt_str(v, "description", ctx)?,
+        object_id: move object_id,
+    }
+}
+
+/// Exception details for a failed evaluation or thrown uncaught exception.
+@derive(std.Eq)
+pub struct ExceptionDetails {
+    pub exception_id: i64,
+    pub text: str,
+    pub line_number: u32,
+    pub column_number: u32,
+    pub script_id: Option<ScriptId> = .None,
+    pub url: Option<str> = .None,
+    pub stack_trace: Option<std.json.Value> = .None,
+    pub exception: Option<RemoteObject> = .None,
+    pub execution_context_id: Option<ExecutionContextId> = .None,
+}
+
+pub fn ExceptionDetails.from_json(v: std.json.Value) -> ExceptionDetails fails { Error } {
+    let ctx: str = "Runtime.ExceptionDetails"
+    cdp_req_obj(v, ctx)?
+    let script_id: Option<ScriptId> = match cdp_opt_str(v, "scriptId", ctx)? {
+        .Some(s) => .Some(ScriptId.new(s)),
+        .None => .None,
+    }
+    let exception: Option<RemoteObject> = match cdp_opt_val(v, "exception") {
+        .Some(ev) => .Some(RemoteObject.from_json(ev)?),
+        .None => .None,
+    }
+    let execution_context_id: Option<ExecutionContextId> = match cdp_opt_i64(v, "executionContextId", ctx)? {
+        .Some(id) => .Some(ExecutionContextId.new(id)),
+        .None => .None,
+    }
+    ExceptionDetails {
+        exception_id: cdp_req_i64(v, "exceptionId", ctx)?,
+        text: cdp_req_str(v, "text", ctx)?,
+        line_number: cdp_req_u32(v, "lineNumber", ctx)?,
+        column_number: cdp_req_u32(v, "columnNumber", ctx)?,
+        script_id: move script_id,
+        url: cdp_opt_str(v, "url", ctx)?,
+        stack_trace: cdp_opt_val(v, "stackTrace"),
+        exception: move exception,
+        execution_context_id,
+    }
+}
+
+/// Return shape for `Runtime.evaluate` and `Runtime.callFunctionOn`.
+@derive(std.Eq)
+pub struct EvaluationResult {
+    pub result: RemoteObject,
+    pub exception_details: Option<ExceptionDetails> = .None,
+}
+
+pub fn EvaluationResult.from_json(v: std.json.Value) -> EvaluationResult fails { Error } {
+    let ctx: str = "Runtime.EvaluationResult"
+    cdp_req_obj(v, ctx)?
+    let res_val: std.json.Value = cdp_req_val(v, "result", ctx)?
+    let exception_details: Option<ExceptionDetails> = match cdp_opt_val(v, "exceptionDetails") {
+        .Some(ev) => .Some(ExceptionDetails.from_json(ev)?),
+        .None => .None,
+    }
+    EvaluationResult {
+        result: RemoteObject.from_json(res_val)?,
+        exception_details: move exception_details,
+    }
+}
+
+/// `Runtime.enable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct RuntimeEnable {}
+
+pub fn RuntimeEnable.method() -> str {
+    "Runtime.enable"
+}
+
+pub fn RuntimeEnable.to_json(_c: RuntimeEnable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn RuntimeEnable.send(c: RuntimeEnable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(RuntimeEnable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Runtime.disable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct RuntimeDisable {}
+
+pub fn RuntimeDisable.method() -> str {
+    "Runtime.disable"
+}
+
+pub fn RuntimeDisable.to_json(_c: RuntimeDisable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn RuntimeDisable.send(c: RuntimeDisable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(RuntimeDisable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Runtime.evaluate` command.
+/// Wire key for `include_command_line_api` is SCREAMING `includeCommandLineAPI`.
+@derive(std.Eq)
+pub struct RuntimeEvaluate {
+    pub expression: str,
+    pub object_group: Option<str> = .None,
+    pub include_command_line_api: Option<bool> = .None,
+    pub silent: Option<bool> = .None,
+    pub context_id: Option<ExecutionContextId> = .None,
+    pub return_by_value: Option<bool> = .None,
+    pub await_promise: Option<bool> = .None,
+    pub user_gesture: Option<bool> = .None,
+}
+
+pub fn RuntimeEvaluate.new(expression: str) -> RuntimeEvaluate {
+    RuntimeEvaluate { expression: expression.clone() }
+}
+
+pub fn RuntimeEvaluate.method() -> str {
+    "Runtime.evaluate"
+}
+
+pub fn RuntimeEvaluate.to_json(c: RuntimeEvaluate) -> std.json.Value {
+    let b = std.json.object()
+    b.push("expression", thirtyfour.protocol.val_str(c.expression))
+    if c.object_group is .Some(og) {
+        b.push("objectGroup", thirtyfour.protocol.val_str(og))
+    }
+    if c.include_command_line_api is .Some(api) {
+        b.push("includeCommandLineAPI", thirtyfour.protocol.val_bool(api))
+    }
+    if c.silent is .Some(si) {
+        b.push("silent", thirtyfour.protocol.val_bool(si))
+    }
+    if c.context_id is .Some(cid) {
+        b.push("contextId", cid.to_json())
+    }
+    if c.return_by_value is .Some(rbv) {
+        b.push("returnByValue", thirtyfour.protocol.val_bool(rbv))
+    }
+    if c.await_promise is .Some(ap) {
+        b.push("awaitPromise", thirtyfour.protocol.val_bool(ap))
+    }
+    if c.user_gesture is .Some(ug) {
+        b.push("userGesture", thirtyfour.protocol.val_bool(ug))
+    }
+    b.finish()
+}
+
+pub fn RuntimeEvaluate.send(c: RuntimeEvaluate) -> EvaluationResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(RuntimeEvaluate.method(), c.to_json())?
+    EvaluationResult.from_json(raw)?
+}
+
+/// `Runtime.callFunctionOn` command.
+@derive(std.Eq)
+pub struct RuntimeCallFunctionOn {
+    pub function_declaration: str,
+    pub object_id: Option<RemoteObjectId> = .None,
+    pub arguments: Option<Vec<std.json.Value>> = .None,
+    pub execution_context_id: Option<ExecutionContextId> = .None,
+    pub await_promise: Option<bool> = .None,
+    pub return_by_value: Option<bool> = .None,
+    pub user_gesture: Option<bool> = .None,
+}
+
+pub fn RuntimeCallFunctionOn.method() -> str {
+    "Runtime.callFunctionOn"
+}
+
+pub fn RuntimeCallFunctionOn.to_json(c: RuntimeCallFunctionOn) -> std.json.Value {
+    let b = std.json.object()
+    b.push("functionDeclaration", thirtyfour.protocol.val_str(c.function_declaration))
+    if c.object_id is .Some(oid) {
+        b.push("objectId", oid.to_json())
+    }
+    if c.arguments is .Some(args) {
+        let items: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        for a in args {
+            items.push(a.clone())
+        }
+        b.push("arguments", thirtyfour.protocol.val_list(move items))
+    }
+    if c.execution_context_id is .Some(cid) {
+        b.push("executionContextId", cid.to_json())
+    }
+    if c.await_promise is .Some(ap) {
+        b.push("awaitPromise", thirtyfour.protocol.val_bool(ap))
+    }
+    if c.return_by_value is .Some(rbv) {
+        b.push("returnByValue", thirtyfour.protocol.val_bool(rbv))
+    }
+    if c.user_gesture is .Some(ug) {
+        b.push("userGesture", thirtyfour.protocol.val_bool(ug))
+    }
+    b.finish()
+}
+
+pub fn RuntimeCallFunctionOn.send(c: RuntimeCallFunctionOn) -> EvaluationResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(RuntimeCallFunctionOn.method(), c.to_json())?
+    EvaluationResult.from_json(raw)?
+}
+
+/// `Runtime.releaseObject` command.
+@derive(std.Eq)
+pub struct RuntimeReleaseObject {
+    pub object_id: RemoteObjectId,
+}
+
+pub fn RuntimeReleaseObject.method() -> str {
+    "Runtime.releaseObject"
+}
+
+pub fn RuntimeReleaseObject.to_json(c: RuntimeReleaseObject) -> std.json.Value {
+    let b = std.json.object()
+    b.push("objectId", c.object_id.to_json())
+    b.finish()
+}
+
+pub fn RuntimeReleaseObject.send(c: RuntimeReleaseObject) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(RuntimeReleaseObject.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Runtime.releaseObjectGroup` command.
+@derive(std.Eq)
+pub struct RuntimeReleaseObjectGroup {
+    pub object_group: str,
+}
+
+pub fn RuntimeReleaseObjectGroup.method() -> str {
+    "Runtime.releaseObjectGroup"
+}
+
+pub fn RuntimeReleaseObjectGroup.to_json(c: RuntimeReleaseObjectGroup) -> std.json.Value {
+    let b = std.json.object()
+    b.push("objectGroup", thirtyfour.protocol.val_str(c.object_group))
+    b.finish()
+}
+
+pub fn RuntimeReleaseObjectGroup.send(c: RuntimeReleaseObjectGroup) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(RuntimeReleaseObjectGroup.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Runtime.consoleAPICalled` event.
+@derive(std.Eq)
+pub struct RuntimeConsoleApiCalled {
+    pub kind: ConsoleApiType,
+    pub args: Vec<RemoteObject>,
+    pub execution_context_id: ExecutionContextId,
+    pub timestamp: f64,
+    pub stack_trace: Option<std.json.Value> = .None,
+    pub context: Option<str> = .None,
+}
+
+pub fn RuntimeConsoleApiCalled.method() -> str {
+    "Runtime.consoleAPICalled"
+}
+
+pub fn RuntimeConsoleApiCalled.enable_method() -> Option<str> {
+    .Some("Runtime.enable")
+}
+
+pub fn RuntimeConsoleApiCalled.from_json(v: std.json.Value) -> RuntimeConsoleApiCalled fails { Error } {
+    let ctx: str = "Runtime.consoleAPICalled"
+    cdp_req_obj(v, ctx)?
+    let arr_view = match v.get_view("args") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'args'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'args' must be an array")
+    }
+    let args: Vec<RemoteObject> = Vec.new<RemoteObject>()
+    for i in 0u64..arr_view.len() {
+        match arr_view.at_view(i) {
+            .Some(elem) => args.push(RemoteObject.from_json(elem.to_owned())?),
+            .None => fail cdp_decode_err(ctx, "field 'args' missing element $i"),
+        }
+    }
+    RuntimeConsoleApiCalled {
+        kind: ConsoleApiType.from_str(cdp_req_str(v, "type", ctx)?),
+        args: move args,
+        execution_context_id: ExecutionContextId.new(cdp_req_i64(v, "executionContextId", ctx)?),
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+        stack_trace: cdp_opt_val(v, "stackTrace"),
+        context: cdp_opt_str(v, "context", ctx)?,
+    }
+}
+
+/// `Runtime.exceptionThrown` event.
+@derive(std.Eq)
+pub struct RuntimeExceptionThrown {
+    pub timestamp: f64,
+    pub exception_details: ExceptionDetails,
+}
+
+pub fn RuntimeExceptionThrown.method() -> str {
+    "Runtime.exceptionThrown"
+}
+
+pub fn RuntimeExceptionThrown.enable_method() -> Option<str> {
+    .Some("Runtime.enable")
+}
+
+pub fn RuntimeExceptionThrown.from_json(v: std.json.Value) -> RuntimeExceptionThrown fails { Error } {
+    let ctx: str = "Runtime.exceptionThrown"
+    cdp_req_obj(v, ctx)?
+    let ed_val: std.json.Value = cdp_req_val(v, "exceptionDetails", ctx)?
+    RuntimeExceptionThrown {
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+        exception_details: ExceptionDetails.from_json(ed_val)?,
+    }
+}
+
+/// Helper: invoke `Runtime.enable`.
+pub fn runtime_enable() needs { Transport } fails { Error } {
+    let _ = (RuntimeEnable {}).send()?
+}
+
+/// Helper: invoke `Runtime.disable`.
+pub fn runtime_disable() needs { Transport } fails { Error } {
+    let _ = (RuntimeDisable {}).send()?
+}
+
+/// Helper: invoke `Runtime.evaluate` returning a `RemoteObject`.
+pub fn runtime_evaluate(expression: str) -> RemoteObject needs { Transport } fails { Error } {
+    let r = RuntimeEvaluate.new(expression).send()?
+    r.result
+}
+
+/// Helper: invoke `Runtime.evaluate` with `returnByValue: true`.
+pub fn runtime_evaluate_value(expression: str) -> std.json.Value needs { Transport } fails { Error } {
+    let cmd = RuntimeEvaluate {
+        expression: expression.clone(),
+        return_by_value: .Some(true),
+    }
+    let r = cmd.send()?
+    match r.result.value {
+        .Some(v) => v,
+        .None => .Null,
+    }
+}
+
+/// Helper: invoke `Runtime.callFunctionOn` with `awaitPromise: true, returnByValue: true`.
+pub fn runtime_call_function_on(
+    object_id: RemoteObjectId,
+    function_declaration: str,
+) -> std.json.Value needs { Transport } fails { Error } {
+    let cmd = RuntimeCallFunctionOn {
+        function_declaration: function_declaration.clone(),
+        object_id: .Some(object_id.clone()),
+        await_promise: .Some(true),
+        return_by_value: .Some(true),
+    }
+    let r = cmd.send()?
+    match r.result.value {
+        .Some(v) => v,
+        .None => .Null,
+    }
+}
+
+/// Helper: invoke `Runtime.releaseObject`.
+pub fn runtime_release_object(object_id: RemoteObjectId) needs { Transport } fails { Error } {
+    let _ = (RuntimeReleaseObject { object_id: object_id.clone() }).send()?
+}

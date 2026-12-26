@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+// ---------------------------------------------------------------------------
+// 10 opaque string CDP identifier newtypes
+// ---------------------------------------------------------------------------
+
+/// Identifier for a frame in the page's frame tree (`Page.FrameId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct FrameId {
+    pub id: str,
+}
+
+pub fn FrameId.new(id: str) -> FrameId {
+    FrameId { id: id.clone() }
+}
+
+pub fn FrameId.as_str(x: FrameId) -> view str {
+    x.id
+}
+
+pub fn FrameId.to_json(x: FrameId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn FrameId.from_json(v: std.json.Value) -> FrameId fails { Error } {
+    match v.as_str() {
+        .Some(s) => FrameId { id: move s },
+        .None => fail cdp_decode_err("FrameId", "expected JSON string"),
+    }
+}
+
+impl std.Show for FrameId {
+    fn show(x: FrameId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for an in-flight network request (`Network.RequestId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct RequestId {
+    pub id: str,
+}
+
+pub fn RequestId.new(id: str) -> RequestId {
+    RequestId { id: id.clone() }
+}
+
+pub fn RequestId.as_str(x: RequestId) -> view str {
+    x.id
+}
+
+pub fn RequestId.to_json(x: RequestId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn RequestId.from_json(v: std.json.Value) -> RequestId fails { Error } {
+    match v.as_str() {
+        .Some(s) => RequestId { id: move s },
+        .None => fail cdp_decode_err("RequestId", "expected JSON string"),
+    }
+}
+
+impl std.Show for RequestId {
+    fn show(x: RequestId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for an in-flight resource fetch interception (`Network.InterceptionId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct InterceptionId {
+    pub id: str,
+}
+
+pub fn InterceptionId.new(id: str) -> InterceptionId {
+    InterceptionId { id: id.clone() }
+}
+
+pub fn InterceptionId.as_str(x: InterceptionId) -> view str {
+    x.id
+}
+
+pub fn InterceptionId.to_json(x: InterceptionId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn InterceptionId.from_json(v: std.json.Value) -> InterceptionId fails { Error } {
+    match v.as_str() {
+        .Some(s) => InterceptionId { id: move s },
+        .None => fail cdp_decode_err("InterceptionId", "expected JSON string"),
+    }
+}
+
+impl std.Show for InterceptionId {
+    fn show(x: InterceptionId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for an in-flight `Fetch` interception (`Fetch.RequestId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct FetchRequestId {
+    pub id: str,
+}
+
+pub fn FetchRequestId.new(id: str) -> FetchRequestId {
+    FetchRequestId { id: id.clone() }
+}
+
+pub fn FetchRequestId.as_str(x: FetchRequestId) -> view str {
+    x.id
+}
+
+pub fn FetchRequestId.to_json(x: FetchRequestId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn FetchRequestId.from_json(v: std.json.Value) -> FetchRequestId fails { Error } {
+    match v.as_str() {
+        .Some(s) => FetchRequestId { id: move s },
+        .None => fail cdp_decode_err("FetchRequestId", "expected JSON string"),
+    }
+}
+
+impl std.Show for FetchRequestId {
+    fn show(x: FetchRequestId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a remote V8 object (`Runtime.RemoteObjectId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct RemoteObjectId {
+    pub id: str,
+}
+
+pub fn RemoteObjectId.new(id: str) -> RemoteObjectId {
+    RemoteObjectId { id: id.clone() }
+}
+
+pub fn RemoteObjectId.as_str(x: RemoteObjectId) -> view str {
+    x.id
+}
+
+pub fn RemoteObjectId.to_json(x: RemoteObjectId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn RemoteObjectId.from_json(v: std.json.Value) -> RemoteObjectId fails { Error } {
+    match v.as_str() {
+        .Some(s) => RemoteObjectId { id: move s },
+        .None => fail cdp_decode_err("RemoteObjectId", "expected JSON string"),
+    }
+}
+
+impl std.Show for RemoteObjectId {
+    fn show(x: RemoteObjectId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a CDP target (`Target.TargetId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct TargetId {
+    pub id: str,
+}
+
+pub fn TargetId.new(id: str) -> TargetId {
+    TargetId { id: id.clone() }
+}
+
+pub fn TargetId.as_str(x: TargetId) -> view str {
+    x.id
+}
+
+pub fn TargetId.to_json(x: TargetId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn TargetId.from_json(v: std.json.Value) -> TargetId fails { Error } {
+    match v.as_str() {
+        .Some(s) => TargetId { id: move s },
+        .None => fail cdp_decode_err("TargetId", "expected JSON string"),
+    }
+}
+
+impl std.Show for TargetId {
+    fn show(x: TargetId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Routing key on a single CDP WebSocket in flat session mode (`Target.SessionId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct SessionId {
+    pub id: str,
+}
+
+pub fn SessionId.new(id: str) -> SessionId {
+    SessionId { id: id.clone() }
+}
+
+pub fn SessionId.as_str(x: SessionId) -> view str {
+    x.id
+}
+
+pub fn SessionId.to_json(x: SessionId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn SessionId.from_json(v: std.json.Value) -> SessionId fails { Error } {
+    match v.as_str() {
+        .Some(s) => SessionId { id: move s },
+        .None => fail cdp_decode_err("SessionId", "expected JSON string"),
+    }
+}
+
+impl std.Show for SessionId {
+    fn show(x: SessionId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for an isolation container (`Browser.BrowserContextId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct BrowserContextId {
+    pub id: str,
+}
+
+pub fn BrowserContextId.new(id: str) -> BrowserContextId {
+    BrowserContextId { id: id.clone() }
+}
+
+pub fn BrowserContextId.as_str(x: BrowserContextId) -> view str {
+    x.id
+}
+
+pub fn BrowserContextId.to_json(x: BrowserContextId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn BrowserContextId.from_json(v: std.json.Value) -> BrowserContextId fails { Error } {
+    match v.as_str() {
+        .Some(s) => BrowserContextId { id: move s },
+        .None => fail cdp_decode_err("BrowserContextId", "expected JSON string"),
+    }
+}
+
+impl std.Show for BrowserContextId {
+    fn show(x: BrowserContextId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a loader inside the page (`Network.LoaderId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct LoaderId {
+    pub id: str,
+}
+
+pub fn LoaderId.new(id: str) -> LoaderId {
+    LoaderId { id: id.clone() }
+}
+
+pub fn LoaderId.as_str(x: LoaderId) -> view str {
+    x.id
+}
+
+pub fn LoaderId.to_json(x: LoaderId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn LoaderId.from_json(v: std.json.Value) -> LoaderId fails { Error } {
+    match v.as_str() {
+        .Some(s) => LoaderId { id: move s },
+        .None => fail cdp_decode_err("LoaderId", "expected JSON string"),
+    }
+}
+
+impl std.Show for LoaderId {
+    fn show(x: LoaderId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+/// Identifier for a Runtime script (`Runtime.ScriptId`).
+@derive(std.Eq, std.Ord, std.Hash)
+pub struct ScriptId {
+    pub id: str,
+}
+
+pub fn ScriptId.new(id: str) -> ScriptId {
+    ScriptId { id: id.clone() }
+}
+
+pub fn ScriptId.as_str(x: ScriptId) -> view str {
+    x.id
+}
+
+pub fn ScriptId.to_json(x: ScriptId) -> std.json.Value {
+    thirtyfour.protocol.val_str(x.id)
+}
+
+pub fn ScriptId.from_json(v: std.json.Value) -> ScriptId fails { Error } {
+    match v.as_str() {
+        .Some(s) => ScriptId { id: move s },
+        .None => fail cdp_decode_err("ScriptId", "expected JSON string"),
+    }
+}
+
+impl std.Show for ScriptId {
+    fn show(x: ScriptId, mut s: str) {
+        s.push(x.id)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4 opaque i64 CDP identifier newtypes
+// ---------------------------------------------------------------------------
+
+/// Short-lived integer id of a DOM node (`DOM.NodeId`).
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct NodeId {
+    pub id: i64,
+}
+
+pub fn NodeId.new(id: i64) -> NodeId {
+    NodeId { id }
+}
+
+pub fn NodeId.value(x: NodeId) -> i64 {
+    x.id
+}
+
+pub fn NodeId.to_json(x: NodeId) -> std.json.Value {
+    thirtyfour.protocol.val_i64(x.id)
+}
+
+pub fn NodeId.from_json(v: std.json.Value) -> NodeId fails { Error } {
+    match v.as_i64() {
+        .Some(n) => NodeId { id: n },
+        .None => fail cdp_decode_err("NodeId", "expected JSON integer"),
+    }
+}
+
+impl std.Show for NodeId {
+    fn show(x: NodeId, mut s: str) {
+        s.push("${x.id}")
+    }
+}
+
+/// Stable integer id for a DOM node (`DOM.BackendNodeId`).
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct BackendNodeId {
+    pub id: i64,
+}
+
+pub fn BackendNodeId.new(id: i64) -> BackendNodeId {
+    BackendNodeId { id }
+}
+
+pub fn BackendNodeId.value(x: BackendNodeId) -> i64 {
+    x.id
+}
+
+pub fn BackendNodeId.to_json(x: BackendNodeId) -> std.json.Value {
+    thirtyfour.protocol.val_i64(x.id)
+}
+
+pub fn BackendNodeId.from_json(v: std.json.Value) -> BackendNodeId fails { Error } {
+    match v.as_i64() {
+        .Some(n) => BackendNodeId { id: n },
+        .None => fail cdp_decode_err("BackendNodeId", "expected JSON integer"),
+    }
+}
+
+impl std.Show for BackendNodeId {
+    fn show(x: BackendNodeId, mut s: str) {
+        s.push("${x.id}")
+    }
+}
+
+/// Identifier for a Runtime execution context (`Runtime.ExecutionContextId`).
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct ExecutionContextId {
+    pub id: i64,
+}
+
+pub fn ExecutionContextId.new(id: i64) -> ExecutionContextId {
+    ExecutionContextId { id }
+}
+
+pub fn ExecutionContextId.value(x: ExecutionContextId) -> i64 {
+    x.id
+}
+
+pub fn ExecutionContextId.to_json(x: ExecutionContextId) -> std.json.Value {
+    thirtyfour.protocol.val_i64(x.id)
+}
+
+pub fn ExecutionContextId.from_json(v: std.json.Value) -> ExecutionContextId fails { Error } {
+    match v.as_i64() {
+        .Some(n) => ExecutionContextId { id: n },
+        .None => fail cdp_decode_err("ExecutionContextId", "expected JSON integer"),
+    }
+}
+
+impl std.Show for ExecutionContextId {
+    fn show(x: ExecutionContextId, mut s: str) {
+        s.push("${x.id}")
+    }
+}
+
+/// Integer timestamp newtype (`Runtime.Timestamp` / `Network.MonotonicTime`).
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct Timestamp {
+    pub id: i64,
+}
+
+pub fn Timestamp.new(id: i64) -> Timestamp {
+    Timestamp { id }
+}
+
+pub fn Timestamp.value(x: Timestamp) -> i64 {
+    x.id
+}
+
+pub fn Timestamp.to_json(x: Timestamp) -> std.json.Value {
+    thirtyfour.protocol.val_i64(x.id)
+}
+
+pub fn Timestamp.from_json(v: std.json.Value) -> Timestamp fails { Error } {
+    match v.as_i64() {
+        .Some(n) => Timestamp { id: n },
+        .None => fail cdp_decode_err("Timestamp", "expected JSON integer"),
+    }
+}
+
+impl std.Show for Timestamp {
+    fn show(x: Timestamp, mut s: str) {
+        s.push("${x.id}")
+    }
+}

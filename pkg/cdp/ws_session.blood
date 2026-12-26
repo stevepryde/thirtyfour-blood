@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+priv const CDP_CLOSE_TIMEOUT_MS: u64 = 5_000u64
+
+/// Configuration knobs for `Session` WebSocket transport.
+@derive(Copy, std.Eq, std.Show)
+pub struct SessionConfig {
+    pub connect_timeout_ms: u64 = 10_000u64,
+    pub command_timeout_ms: u64 = 30_000u64,
+    pub max_frame_bytes: u64 = 16_777_216u64,
+    pub max_message_bytes: u64 = 33_554_432u64,
+    pub max_buffered_events: u64 = 1_024u64,
+}
+
+pub fn SessionConfig.default() -> SessionConfig {
+    SessionConfig {}
+}
+
+priv fn ws_err_to_cdp(command: str, err: http.WsConnError) -> Error {
+    Error {
+        command: command.clone(),
+        code: -32000i32,
+        message: std.text.show(err),
+        data: .None,
+    }
+}
+
+priv fn ws_is_timeout(err: http.WsConnError) -> bool {
+    err is http.WsConnError.Transport(http.FetchError.Timeout {})
+}
+
+priv fn parse_optional_session_id(
+    command: str,
+    frame: std.json.Value,
+) -> Option<SessionId> fails { Error } {
+    match frame.get_view("sessionId") {
+        .Some(sv) => {
+            if sv.is_null() {
+                fail Error {
+                    command: command.clone(),
+                    code: -32700i32,
+                    message: "malformed CDP frame: sessionId must be a string",
+                    data: .None,
+                }
+            }
+            match sv.as_str() {
+                .Some(s) => .Some(SessionId.new(s)),
+                .None => fail Error {
+                    command: command.clone(),
+                    code: -32700i32,
+                    message: "malformed CDP frame: sessionId must be a string",
+                    data: .None,
+                },
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn parse_raw_event_from_frame(
+    command: str,
+    frame: std.json.Value,
+) -> Option<RawEvent> fails { Error } {
+    let method: str = match frame.get_view("method") {
+        .Some(mv) => match mv.as_str() {
+            .Some(m) => move m,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let params: std.json.Value = match frame.get_view("params") {
+        .Some(pv) => pv.to_owned(),
+        .None => thirtyfour.protocol.obj_empty(),
+    }
+    let session_id: Option<SessionId> = parse_optional_session_id(command, frame)?
+    .Some(RawEvent {
+        method: move method,
+        params: move params,
+        session_id: move session_id,
+    })
+}
+
+priv fn maybe_invalidate_disabled_domain(mut enabled: std.Set<str>, method: str) {
+    if method.ends_with(".disable") {
+        let prefix_len: u64 = method.len() - 8u64
+        let domain_prefix: str = method[0u64..prefix_len].clone()
+        let enable_method: str = "${domain_prefix}.enable"
+        let _ = enabled.remove(enable_method)
+    }
+}
+
+/// WebSocket flat-mode multiplexed Chrome DevTools Protocol session (`ARCH-3`, `D-9`).
+///
+/// Linear type owning a live `http.WsConn`: callers MUST consume it via
+/// `Session.detach(move s)`, `Session.close(move s)`, or `Session.abort(move s)`.
+pub linear struct Session {
+    priv ws: http.WsConn,
+    priv next_id: u64,
+    priv session_id: Option<SessionId>,
+    priv enabled_domains: std.Set<str>,
+    priv event_queue: Vec<RawEvent>,
+    priv event_head: u64,
+    priv command_timeout_ms: u64,
+    priv max_buffered_events: u64,
+}
+
+/// Dial a browser-level CDP WebSocket URL and attach to the first `"page"` target
+/// in flat mode (`Target.getTargets` -> `Target.attachToTarget { flatten: true }`).
+pub fn Session.connect_ws(
+    ws_url: str,
+    config: SessionConfig,
+) -> Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { Error } {
+    let dial_cfg = http.WsDialConfig {
+        allow_insecure: true,
+        allow_private_ips: true,
+        connect_timeout_ms: config.connect_timeout_ms,
+        client: http.WsClientConfig {
+            max_frame_bytes: config.max_frame_bytes,
+            max_message_bytes: config.max_message_bytes,
+            auto_pong: false,
+        },
+    }
+    let ws: http.WsConn = provide { http.DnsLookup } {
+        try {
+            http.WsConn.connect(ws_url, [], .None, dial_cfg)?
+        } catch {
+            err => fail ws_err_to_cdp("Session.connect_ws", err),
+        }
+    }
+    let session = Session {
+        ws: move ws,
+        next_id: 1u64,
+        session_id: .None,
+        enabled_domains: std.Set.new<str>(),
+        event_queue: Vec.new<RawEvent>(),
+        event_head: 0u64,
+        command_timeout_ms: config.command_timeout_ms,
+        max_buffered_events: config.max_buffered_events,
+    }
+    let boot_res: Result<SessionId, Error> = try {
+        let targets_raw: std.json.Value = session.send_root_raw(
+            TargetGetTargets.method(),
+            thirtyfour.protocol.obj_empty(),
+        )?
+        let targets: GetTargetsResult = GetTargetsResult.from_json(targets_raw)?
+        let page_target_id: Option<TargetId> = .None
+        for i in 0u64..targets.target_infos.len() {
+            if targets.target_infos[i].kind == "page" {
+                page_target_id = .Some(targets.target_infos[i].target_id.clone())
+                break
+            }
+        }
+        let target_id: TargetId = match move page_target_id {
+            .Some(tid) => move tid,
+            .None => fail Error {
+                command: TargetGetTargets.method(),
+                code: -32000i32,
+                message: "no page target found via Target.getTargets",
+                data: .None,
+            },
+        }
+        let attach_cmd = TargetAttachToTarget.flat(target_id)
+        let attach_raw: std.json.Value = session.send_root_raw(
+            TargetAttachToTarget.method(),
+            attach_cmd.to_json(),
+        )?
+        let attached: AttachToTargetResult = AttachToTargetResult.from_json(attach_raw)?
+        Result<SessionId, Error>.Ok(move attached.session_id)
+    } catch {
+        err => Result<SessionId, Error>.Err(err),
+    }
+    match move boot_res {
+        .Ok(sid) => {
+            session.session_id = .Some(move sid)
+            move session
+        },
+        .Err(err) => {
+            session.abort()
+            fail err
+        },
+    }
+}
+
+/// Resolve the CDP WebSocket URL from session capabilities and connect in flat mode.
+pub fn Session.connect(
+    caps: thirtyfour.protocol.Capabilities,
+    config: SessionConfig,
+) -> Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let ws_url: str = resolve_cdp_ws_url(caps)?
+    try {
+        Session.connect_ws(ws_url, config)?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+}
+
+/// The flat-mode CDP `sessionId` this session is attached to, if any.
+pub fn Session.session_id(s: Session) -> Option<SessionId> {
+    s.session_id.clone()
+}
+
+/// Number of buffered unsolicited CDP events waiting in the FIFO queue.
+pub fn Session.buffered_event_count(s: Session) -> u64 {
+    if s.event_head >= s.event_queue.len() {
+        0u64
+    } else {
+        s.event_queue.len() - s.event_head
+    }
+}
+
+priv fn Session.compact_events(mut s: Session) {
+    let len: u64 = s.event_queue.len()
+    if s.event_head >= len {
+        s.event_queue.clear()
+        s.event_head = 0u64
+        return
+    }
+    if s.event_head > 0u64 && s.event_head * 2u64 >= len {
+        let kept: Vec<RawEvent> = Vec.with_capacity(len - s.event_head)
+        for i in s.event_head..len {
+            kept.push(s.event_queue[i].clone())
+        }
+        s.event_queue = move kept
+        s.event_head = 0u64
+    }
+}
+
+priv fn Session.push_event(mut s: Session, move ev: RawEvent) {
+    if s.max_buffered_events == 0u64 {
+        return
+    }
+    let active: u64 = s.buffered_event_count()
+    if active >= s.max_buffered_events {
+        s.event_head += (active - s.max_buffered_events) + 1u64
+    }
+    s.event_queue.push(move ev)
+    s.compact_events()
+}
+
+priv fn Session.pop_front_event(mut s: Session) -> Option<RawEvent> {
+    if s.event_head >= s.event_queue.len() {
+        s.event_queue.clear()
+        s.event_head = 0u64
+        return .None
+    }
+    let ev: RawEvent = s.event_queue[s.event_head].clone()
+    s.event_head += 1u64
+    s.compact_events()
+    .Some(move ev)
+}
+
+priv fn Session.pop_matching_event(
+    mut s: Session,
+    method: str,
+    target_session_id: Option<SessionId>,
+) -> Option<RawEvent> {
+    let n: u64 = s.event_queue.len()
+    for i in s.event_head..n {
+        if s.event_queue[i].method == method && s.event_queue[i].session_id == target_session_id {
+            let found: Option<RawEvent> = try {
+                .Some(s.event_queue.remove(i)?)
+            } catch {
+                std.NotFound {} => .None,
+            }
+            s.compact_events()
+            return found
+        }
+    }
+    .None
+}
+
+priv fn Session.send_sessioned_raw(
+    mut s: Session,
+    method: str,
+    params: std.json.Value,
+    target_session_id: Option<SessionId>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    let id: u64 = s.next_id
+    s.next_id += 1u64
+    let req_obj = std.json.object()
+    req_obj.push("id", thirtyfour.protocol.val_u64(id))
+    req_obj.push("method", thirtyfour.protocol.val_str(method))
+    req_obj.push("params", coerce_params_object(params.clone()))
+    if target_session_id is .Some(sid) {
+        req_obj.push("sessionId", sid.to_json())
+    }
+    let wire: str = req_obj.finish().encode()
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), s.command_timeout_ms)
+    try {
+        s.ws.send_text(wire, deadline)?
+    } catch {
+        err => fail ws_err_to_cdp(method, err),
+    }
+
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            fail Error {
+                command: method.clone(),
+                code: -32000i32,
+                message: "CDP command timed out after ${s.command_timeout_ms}ms",
+                data: .None,
+            }
+        }
+        let ev_opt: Option<http.WsEvent> = try {
+            s.ws.next_event(deadline)?
+        } catch {
+            err => {
+                if ws_is_timeout(err) {
+                    fail Error {
+                        command: method.clone(),
+                        code: -32000i32,
+                        message: "CDP command timed out after ${s.command_timeout_ms}ms",
+                        data: .None,
+                    }
+                }
+                fail ws_err_to_cdp(method, err)
+            },
+        }
+        let ws_ev: http.WsEvent = match move ev_opt {
+            .Some(ev) => move ev,
+            .None => fail Error {
+                command: method.clone(),
+                code: -32000i32,
+                message: "CDP WebSocket closed",
+                data: .None,
+            },
+        }
+        match move ws_ev {
+            .Message(.Text(text)) => {
+                let frame: std.json.Value = try {
+                    std.json.Value.parse(text)?
+                } catch {
+                    err => fail Error {
+                        command: method.clone(),
+                        code: -32700i32,
+                        message: "invalid CDP JSON frame: ${std.text.show(err)}",
+                        data: .None,
+                    },
+                }
+                if !frame.is_object() {
+                    continue
+                }
+                let has_id: bool = match frame.get_view("id") {
+                    .Some(iv) => !iv.is_null(),
+                    .None => false,
+                }
+                if has_id {
+                    let resp_id: Option<u64> = match frame.get_view("id") {
+                        .Some(iv) => iv.as_u64(),
+                        .None => .None,
+                    }
+                    let resp_sid: Option<SessionId> = parse_optional_session_id(method, frame)?
+                    if resp_id == .Some(id) && resp_sid == target_session_id {
+                        if frame.get_view("error") is .Some(err_v) {
+                            if !err_v.is_null() {
+                                let err: Error = Error.from_envelope(method, err_v.to_owned())?
+                                fail err
+                            }
+                        }
+                        if frame.get_view("result") is .Some(res_v) {
+                            return res_v.to_owned()
+                        }
+                        fail Error {
+                            command: method.clone(),
+                            code: -32700i32,
+                            message: "CDP response missing both result and error",
+                            data: .None,
+                        }
+                    }
+                    // Stale or mismatched-session response; ignore safely.
+                } else if parse_raw_event_from_frame(method, frame)? is .Some(raw_ev) {
+                    s.push_event(move raw_ev)
+                }
+            },
+            .Ping(payload) => {
+                if std.sys.Clock.now() < deadline {
+                    try {
+                        s.ws.send_pong(payload.view_of(), deadline)?
+                    } catch {
+                        err => {
+                            if !ws_is_timeout(err) {
+                                fail ws_err_to_cdp(method, err)
+                            }
+                        },
+                    }
+                }
+            },
+            .Closed(_) => {
+                fail Error {
+                    command: method.clone(),
+                    code: -32000i32,
+                    message: "CDP WebSocket closed",
+                    data: .None,
+                }
+            },
+            .Message(.Binary(_)) | .Pong(_) | .Opened { .. } => (),
+        }
+    }
+}
+
+/// Send a raw CDP command scoped to this session's attached `sessionId`.
+pub fn Session.send_raw(
+    mut s: Session,
+    method: str,
+    params: std.json.Value,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    let sid: Option<SessionId> = s.session_id.clone()
+    let res: std.json.Value = s.send_sessioned_raw(method, params, sid)?
+    maybe_invalidate_disabled_domain(mut s.enabled_domains, method)
+    res
+}
+
+/// Send a raw CDP command at the browser root level (omitting `sessionId`).
+pub fn Session.send_root_raw(
+    mut s: Session,
+    method: str,
+    params: std.json.Value,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    s.send_sessioned_raw(method, params, .None)?
+}
+
+/// Idempotently enable a CDP domain on this session (e.g. `"Network.enable"`).
+/// Subsequent calls with the same `enable_method` return immediately without a wire round-trip
+/// until the corresponding `<Domain>.disable` command succeeds.
+pub fn Session.enable_domain(
+    mut s: Session,
+    enable_method: str,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    if s.enabled_domains.contains_str(enable_method) {
+        return
+    }
+    let raw: std.json.Value = s.send_raw(enable_method, thirtyfour.protocol.obj_empty())?
+    let _ = Empty.from_json(raw)?
+    let _ = s.enabled_domains.insert(enable_method.clone())
+}
+
+/// Wait for the next unsolicited CDP event (returning buffered FIFO events first).
+/// Returns `.None` on timeout or clean WebSocket close.
+pub fn Session.next_event(
+    mut s: Session,
+    timeout_ms: u64,
+) -> Option<RawEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    if s.pop_front_event() is .Some(ev) {
+        return .Some(move ev)
+    }
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            return .None
+        }
+        let ws_ev_opt: Option<http.WsEvent> = try {
+            s.ws.next_event(deadline)?
+        } catch {
+            err => {
+                if ws_is_timeout(err) {
+                    return .None
+                }
+                fail ws_err_to_cdp("Session.next_event", err)
+            },
+        }
+        let ws_ev: http.WsEvent = match move ws_ev_opt {
+            .Some(ev) => move ev,
+            .None => return .None,
+        }
+        match move ws_ev {
+            .Message(.Text(text)) => {
+                let frame: std.json.Value = try {
+                    std.json.Value.parse(text)?
+                } catch {
+                    err => fail Error {
+                        command: "Session.next_event",
+                        code: -32700i32,
+                        message: "invalid CDP JSON frame: ${std.text.show(err)}",
+                        data: .None,
+                    },
+                }
+                if !frame.is_object() {
+                    continue
+                }
+                let has_id: bool = match frame.get_view("id") {
+                    .Some(iv) => !iv.is_null(),
+                    .None => false,
+                }
+                if !has_id {
+                    if parse_raw_event_from_frame("Session.next_event", frame)? is .Some(raw_ev) {
+                        return .Some(move raw_ev)
+                    }
+                }
+            },
+            .Ping(payload) => {
+                if std.sys.Clock.now() < deadline {
+                    try {
+                        s.ws.send_pong(payload.view_of(), deadline)?
+                    } catch {
+                        err => {
+                            if !ws_is_timeout(err) {
+                                fail ws_err_to_cdp("Session.next_event", err)
+                            }
+                        },
+                    }
+                }
+            },
+            .Closed(_) => return .None,
+            .Message(.Binary(_)) | .Pong(_) | .Opened { .. } => (),
+        }
+    }
+}
+
+/// Wait for the next CDP event matching `method` and this session's `session_id`.
+/// Scans the buffered FIFO queue first; any non-matching events received while waiting
+/// are preserved in order in the buffer so subscribers never lose events.
+pub fn Session.next_event_for(
+    mut s: Session,
+    method: str,
+    timeout_ms: u64,
+) -> Option<RawEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    let sid: Option<SessionId> = s.session_id.clone()
+    if s.pop_matching_event(method, sid) is .Some(ev) {
+        return .Some(move ev)
+    }
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    loop {
+        if std.sys.Clock.now() >= deadline {
+            return .None
+        }
+        let ws_ev_opt: Option<http.WsEvent> = try {
+            s.ws.next_event(deadline)?
+        } catch {
+            err => {
+                if ws_is_timeout(err) {
+                    return .None
+                }
+                fail ws_err_to_cdp(method, err)
+            },
+        }
+        let ws_ev: http.WsEvent = match move ws_ev_opt {
+            .Some(ev) => move ev,
+            .None => return .None,
+        }
+        match move ws_ev {
+            .Message(.Text(text)) => {
+                let frame: std.json.Value = try {
+                    std.json.Value.parse(text)?
+                } catch {
+                    err => fail Error {
+                        command: method.clone(),
+                        code: -32700i32,
+                        message: "invalid CDP JSON frame: ${std.text.show(err)}",
+                        data: .None,
+                    },
+                }
+                if !frame.is_object() {
+                    continue
+                }
+                let has_id: bool = match frame.get_view("id") {
+                    .Some(iv) => !iv.is_null(),
+                    .None => false,
+                }
+                if !has_id {
+                    if parse_raw_event_from_frame(method, frame)? is .Some(raw_ev) {
+                        if raw_ev.method == method && raw_ev.session_id == sid {
+                            return .Some(move raw_ev)
+                        }
+                        s.push_event(move raw_ev)
+                    }
+                }
+            },
+            .Ping(payload) => {
+                if std.sys.Clock.now() < deadline {
+                    try {
+                        s.ws.send_pong(payload.view_of(), deadline)?
+                    } catch {
+                        err => {
+                            if !ws_is_timeout(err) {
+                                fail ws_err_to_cdp(method, err)
+                            }
+                        },
+                    }
+                }
+            },
+            .Closed(_) => return .None,
+            .Message(.Binary(_)) | .Pong(_) | .Opened { .. } => (),
+        }
+    }
+}
+
+/// Send root `Target.detachFromTarget { sessionId }` (if attached), validate empty
+/// acknowledgement, unconditionally close the underlying WebSocket, and propagate any detach error.
+pub fn Session.detach(
+    move s: Session,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let sess: Session = move s
+    let detach_res: Result<(), Error> = if sess.session_id is .Some(sid) {
+        let cmd = TargetDetachFromTarget { session_id: .Some(sid.clone()) }
+        try {
+            let raw: std.json.Value = sess.send_root_raw(
+                TargetDetachFromTarget.method(),
+                cmd.to_json(),
+            )?
+            let _ = Empty.from_json(raw)?
+            Result<(), Error>.Ok(())
+        } catch {
+            err => Result<(), Error>.Err(err),
+        }
+    } else {
+        Result<(), Error>.Ok(())
+    }
+    sess.close()
+    match move detach_res {
+        .Ok(()) => (),
+        .Err(err) => fail err,
+    }
+}
+
+/// Close the underlying WebSocket cleanly without sending `Target.detachFromTarget`.
+pub fn Session.close(
+    move s: Session,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Session {
+        ws,
+        next_id: _,
+        session_id: _,
+        enabled_domains: _,
+        event_queue: _,
+        event_head: _,
+        command_timeout_ms: _,
+        max_buffered_events: _,
+    } = move s
+    ws.close(http.WsClose.normal(), CDP_CLOSE_TIMEOUT_MS)
+}
+
+/// Abort the underlying WebSocket immediately without waiting for a closing handshake.
+pub fn Session.abort(
+    move s: Session,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Session {
+        ws,
+        next_id: _,
+        session_id: _,
+        enabled_domains: _,
+        event_queue: _,
+        event_head: _,
+        command_timeout_ms: _,
+        max_buffered_events: _,
+    } = move s
+    ws.abort()
+}

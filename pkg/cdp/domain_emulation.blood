@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Emulated CSS media type for `Emulation.setEmulatedMedia`.
+@derive(std.Eq)
+pub enum MediaType {
+    Screen,
+    Print,
+    Unknown(str),
+}
+
+pub fn MediaType.as_str(m: MediaType) -> str {
+    match m {
+        .Screen => "screen",
+        .Print => "print",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn MediaType.from_str(s: str) -> MediaType {
+    match s {
+        "screen" => .Screen,
+        "print" => .Print,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn MediaType.to_json(m: MediaType) -> std.json.Value {
+    thirtyfour.protocol.val_str(m.as_str())
+}
+
+pub fn MediaType.from_json(v: std.json.Value) -> MediaType fails { Error } {
+    match v.as_str() {
+        .Some(s) => MediaType.from_str(s),
+        .None => fail cdp_decode_err("MediaType", "expected JSON string"),
+    }
+}
+
+/// One CSS media feature override (e.g. `prefers-color-scheme: dark`).
+@derive(std.Eq)
+pub struct MediaFeature {
+    pub name: str,
+    pub value: str,
+}
+
+pub fn MediaFeature.to_json(f: MediaFeature) -> std.json.Value {
+    let b = std.json.object()
+    b.push("name", thirtyfour.protocol.val_str(f.name))
+    b.push("value", thirtyfour.protocol.val_str(f.value))
+    b.finish()
+}
+
+/// `Emulation.setDeviceMetricsOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetDeviceMetricsOverride {
+    pub width: u32,
+    pub height: u32,
+    pub device_scale_factor: f64,
+    pub mobile: bool,
+    pub scale: Option<f64> = .None,
+    pub screen_orientation: Option<std.json.Value> = .None,
+}
+
+pub fn EmulationSetDeviceMetricsOverride.method() -> str {
+    "Emulation.setDeviceMetricsOverride"
+}
+
+pub fn EmulationSetDeviceMetricsOverride.to_json(c: EmulationSetDeviceMetricsOverride) -> std.json.Value {
+    let b = std.json.object()
+    b.push("width", thirtyfour.protocol.val_u64(c.width.to_u64()))
+    b.push("height", thirtyfour.protocol.val_u64(c.height.to_u64()))
+    b.push("deviceScaleFactor", thirtyfour.protocol.val_f64(c.device_scale_factor))
+    b.push("mobile", thirtyfour.protocol.val_bool(c.mobile))
+    if c.scale is .Some(sc) {
+        b.push("scale", thirtyfour.protocol.val_f64(sc))
+    }
+    if c.screen_orientation is .Some(so) {
+        b.push("screenOrientation", so)
+    }
+    b.finish()
+}
+
+pub fn EmulationSetDeviceMetricsOverride.send(
+    c: EmulationSetDeviceMetricsOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(EmulationSetDeviceMetricsOverride.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Emulation.clearDeviceMetricsOverride` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct EmulationClearDeviceMetricsOverride {}
+
+pub fn EmulationClearDeviceMetricsOverride.method() -> str {
+    "Emulation.clearDeviceMetricsOverride"
+}
+
+pub fn EmulationClearDeviceMetricsOverride.to_json(_c: EmulationClearDeviceMetricsOverride) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn EmulationClearDeviceMetricsOverride.send(
+    c: EmulationClearDeviceMetricsOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(EmulationClearDeviceMetricsOverride.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Emulation.setUserAgentOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetUserAgentOverride {
+    pub user_agent: str,
+    pub accept_language: Option<str> = .None,
+    pub platform: Option<str> = .None,
+}
+
+pub fn EmulationSetUserAgentOverride.method() -> str {
+    "Emulation.setUserAgentOverride"
+}
+
+pub fn EmulationSetUserAgentOverride.to_json(c: EmulationSetUserAgentOverride) -> std.json.Value {
+    let b = std.json.object()
+    b.push("userAgent", thirtyfour.protocol.val_str(c.user_agent))
+    if c.accept_language is .Some(lang) {
+        b.push("acceptLanguage", thirtyfour.protocol.val_str(lang))
+    }
+    if c.platform is .Some(plat) {
+        b.push("platform", thirtyfour.protocol.val_str(plat))
+    }
+    b.finish()
+}
+
+pub fn EmulationSetUserAgentOverride.send(
+    c: EmulationSetUserAgentOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(EmulationSetUserAgentOverride.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Emulation.setGeolocationOverride` command.
+/// Omitting coordinates emulates an unavailable geolocation position; use
+/// `EmulationClearGeolocationOverride` (`Emulation.clearGeolocationOverride`) to clear.
+@derive(Copy, std.Eq)
+pub struct EmulationSetGeolocationOverride {
+    pub latitude: Option<f64> = .None,
+    pub longitude: Option<f64> = .None,
+    pub accuracy: Option<f64> = .None,
+}
+
+pub fn EmulationSetGeolocationOverride.method() -> str {
+    "Emulation.setGeolocationOverride"
+}
+
+pub fn EmulationSetGeolocationOverride.to_json(c: EmulationSetGeolocationOverride) -> std.json.Value {
+    let b = std.json.object()
+    if c.latitude is .Some(lat) {
+        b.push("latitude", thirtyfour.protocol.val_f64(lat))
+    }
+    if c.longitude is .Some(lon) {
+        b.push("longitude", thirtyfour.protocol.val_f64(lon))
+    }
+    if c.accuracy is .Some(acc) {
+        b.push("accuracy", thirtyfour.protocol.val_f64(acc))
+    }
+    b.finish()
+}
+
+pub fn EmulationSetGeolocationOverride.send(
+    c: EmulationSetGeolocationOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(EmulationSetGeolocationOverride.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Emulation.clearGeolocationOverride` command.
+@derive(Copy, std.Eq)
+pub struct EmulationClearGeolocationOverride {}
+
+pub fn EmulationClearGeolocationOverride.method() -> str {
+    "Emulation.clearGeolocationOverride"
+}
+
+pub fn EmulationClearGeolocationOverride.to_json(
+    c: EmulationClearGeolocationOverride,
+) -> std.json.Value {
+    let _ = c
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn EmulationClearGeolocationOverride.send(
+    c: EmulationClearGeolocationOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(
+        EmulationClearGeolocationOverride.method(),
+        c.to_json(),
+    )?
+    Empty.from_json(raw)?
+}
+
+/// `Emulation.setLocaleOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetLocaleOverride {
+    pub locale: Option<str> = .None,
+}
+
+pub fn EmulationSetLocaleOverride.method() -> str {
+    "Emulation.setLocaleOverride"
+}
+
+pub fn EmulationSetLocaleOverride.to_json(c: EmulationSetLocaleOverride) -> std.json.Value {
+    let b = std.json.object()
+    if c.locale is .Some(loc) {
+        b.push("locale", thirtyfour.protocol.val_str(loc))
+    }
+    b.finish()
+}
+
+pub fn EmulationSetLocaleOverride.send(
+    c: EmulationSetLocaleOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(EmulationSetLocaleOverride.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Emulation.setTimezoneOverride` command.
+@derive(std.Eq)
+pub struct EmulationSetTimezoneOverride {
+    pub timezone_id: str,
+}
+
+pub fn EmulationSetTimezoneOverride.method() -> str {
+    "Emulation.setTimezoneOverride"
+}
+
+pub fn EmulationSetTimezoneOverride.to_json(c: EmulationSetTimezoneOverride) -> std.json.Value {
+    let b = std.json.object()
+    b.push("timezoneId", thirtyfour.protocol.val_str(c.timezone_id))
+    b.finish()
+}
+
+pub fn EmulationSetTimezoneOverride.send(
+    c: EmulationSetTimezoneOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(EmulationSetTimezoneOverride.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Emulation.setEmulatedMedia` command.
+@derive(std.Eq)
+pub struct EmulationSetEmulatedMedia {
+    pub media: Option<MediaType> = .None,
+    pub features: Option<Vec<MediaFeature>> = .None,
+}
+
+pub fn EmulationSetEmulatedMedia.method() -> str {
+    "Emulation.setEmulatedMedia"
+}
+
+pub fn EmulationSetEmulatedMedia.to_json(c: EmulationSetEmulatedMedia) -> std.json.Value {
+    let b = std.json.object()
+    if c.media is .Some(m) {
+        b.push("media", m.to_json())
+    }
+    if c.features is .Some(fs) {
+        let items: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        for f in fs {
+            items.push(f.to_json())
+        }
+        b.push("features", thirtyfour.protocol.val_list(move items))
+    }
+    b.finish()
+}
+
+pub fn EmulationSetEmulatedMedia.send(
+    c: EmulationSetEmulatedMedia,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(EmulationSetEmulatedMedia.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `Emulation.setDeviceMetricsOverride`.
+pub fn emulation_set_device_metrics_override(
+    width: u32,
+    height: u32,
+    device_scale_factor: f64,
+    mobile: bool,
+) needs { Transport } fails { Error } {
+    let cmd = EmulationSetDeviceMetricsOverride {
+        width,
+        height,
+        device_scale_factor,
+        mobile,
+    }
+    let _ = cmd.send()?
+}
+
+/// Helper: invoke `Emulation.clearDeviceMetricsOverride`.
+pub fn emulation_clear_device_metrics_override() needs { Transport } fails { Error } {
+    let _ = (EmulationClearDeviceMetricsOverride {}).send()?
+}
+
+/// Helper: invoke `Emulation.setUserAgentOverride`.
+pub fn emulation_set_user_agent_override(user_agent: str) needs { Transport } fails { Error } {
+    let cmd = EmulationSetUserAgentOverride { user_agent: user_agent.clone() }
+    let _ = cmd.send()?
+}
+
+/// Helper: invoke `Emulation.setGeolocationOverride`.
+pub fn emulation_set_geolocation_override(
+    latitude: f64,
+    longitude: f64,
+    accuracy: f64,
+) needs { Transport } fails { Error } {
+    let cmd = EmulationSetGeolocationOverride {
+        latitude: .Some(latitude),
+        longitude: .Some(longitude),
+        accuracy: .Some(accuracy),
+    }
+    let _ = cmd.send()?
+}
+
+/// Helper: clear geolocation override via `Emulation.clearGeolocationOverride`.
+pub fn emulation_clear_geolocation_override() needs { Transport } fails { Error } {
+    let _ = (EmulationClearGeolocationOverride {}).send()?
+}
+
+/// Helper: invoke `Emulation.setLocaleOverride`.
+pub fn emulation_set_locale_override(locale: str) needs { Transport } fails { Error } {
+    let cmd = EmulationSetLocaleOverride { locale: .Some(locale.clone()) }
+    let _ = cmd.send()?
+}
+
+/// Helper: invoke `Emulation.setTimezoneOverride`.
+pub fn emulation_set_timezone_override(timezone_id: str) needs { Transport } fails { Error } {
+    let cmd = EmulationSetTimezoneOverride { timezone_id: timezone_id.clone() }
+    let _ = cmd.send()?
+}

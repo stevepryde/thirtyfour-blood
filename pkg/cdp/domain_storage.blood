@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// `Storage.clearDataForOrigin` command.
+@derive(std.Eq)
+pub struct StorageClearDataForOrigin {
+    pub origin: str,
+    pub storage_types: str,
+}
+
+pub fn StorageClearDataForOrigin.method() -> str {
+    "Storage.clearDataForOrigin"
+}
+
+pub fn StorageClearDataForOrigin.to_json(c: StorageClearDataForOrigin) -> std.json.Value {
+    let b = std.json.object()
+    b.push("origin", thirtyfour.protocol.val_str(c.origin))
+    b.push("storageTypes", thirtyfour.protocol.val_str(c.storage_types))
+    b.finish()
+}
+
+pub fn StorageClearDataForOrigin.send(c: StorageClearDataForOrigin) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(StorageClearDataForOrigin.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Storage.clearCookies` command.
+@derive(std.Eq)
+pub struct StorageClearCookies {
+    pub browser_context_id: Option<str> = .None,
+}
+
+pub fn StorageClearCookies.method() -> str {
+    "Storage.clearCookies"
+}
+
+pub fn StorageClearCookies.to_json(c: StorageClearCookies) -> std.json.Value {
+    let b = std.json.object()
+    if c.browser_context_id is .Some(id) {
+        b.push("browserContextId", thirtyfour.protocol.val_str(id))
+    }
+    b.finish()
+}
+
+pub fn StorageClearCookies.send(c: StorageClearCookies) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(StorageClearCookies.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `Storage.clearDataForOrigin` for all storage types.
+pub fn storage_clear_all_data_for_origin(origin: str) needs { Transport } fails { Error } {
+    let cmd = StorageClearDataForOrigin {
+        origin: origin.clone(),
+        storage_types: "all",
+    }
+    let _ = cmd.send()?
+}
+
+/// Helper: invoke `Storage.clearCookies` for the default browser context.
+pub fn storage_clear_cookies() needs { Transport } fails { Error } {
+    let _ = (StorageClearCookies {}).send()?
+}

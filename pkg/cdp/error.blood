@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// A Chrome DevTools Protocol command or transport error.
+///
+/// CDP JSON-RPC error envelopes have `{ "code": i32, "message": str, "data"?: Value }`.
+@derive(std.Eq)
+pub struct Error {
+    /// The CDP method that failed (e.g. `"Page.navigate"`).
+    pub command: str,
+    /// JSON-RPC error code. Standard codes: `-32700` parse, `-32600` invalid
+    /// request, `-32601` method not found, `-32602` invalid params, `-32603`
+    /// internal. Server-defined CDP errors use `-32099..=-32000`.
+    pub code: i32,
+    /// Human-readable error message from the browser or transport.
+    pub message: str,
+    /// Optional structured error data from the CDP error envelope.
+    pub data: Option<std.json.Value> = .None,
+}
+
+/// Construct a typed CDP `Error`.
+pub fn Error.new(
+    command: str,
+    code: i32,
+    message: str,
+    move data: Option<std.json.Value>,
+) -> Error {
+    Error {
+        command: command.clone(),
+        code,
+        message: message.clone(),
+        data: move data,
+    }
+}
+
+/// True if `code` is in the JSON-RPC server-defined range (`-32099..=-32000`).
+pub fn Error.is_server_error(e: Error) -> bool {
+    e.code >= -32099i32 && e.code <= -32000i32
+}
+
+/// True if the failure indicates the target or session was closed
+/// (case-insensitive check for `"target closed"` or `"session closed"`).
+pub fn Error.is_target_closed(e: Error) -> bool {
+    let lower: str = std.text.lower(e.message)
+    lower.contains("target closed") || lower.contains("session closed")
+}
+
+/// Convert a CDP error into a `thirtyfour.protocol.WebDriverError.FatalError`.
+pub fn Error.to_webdriver_error(e: Error) -> thirtyfour.protocol.WebDriverError {
+    thirtyfour.protocol.WebDriverError.FatalError { msg: std.text.show(e) }
+}
+
+/// Parse a JSON-RPC CDP error envelope `{"code": i32, "message": str, "data"?: Value}`.
+pub fn Error.from_envelope(command: str, env: std.json.Value) -> Error fails { Error } {
+    cdp_req_obj(env, command)?
+    let code: i32 = cdp_req_i32(env, "code", command)?
+    let message: str = cdp_req_str(env, "message", command)?
+    let data: Option<std.json.Value> = cdp_opt_val(env, "data")
+    Error {
+        command: command.clone(),
+        code,
+        message: move message,
+        data: move data,
+    }
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut s: str) {
+        s.push("CDP command ${e.command} failed: ${e.code} ${e.message}")
+    }
+}

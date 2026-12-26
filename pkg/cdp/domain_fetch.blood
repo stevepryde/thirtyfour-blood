@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Stage at which the `Fetch` agent intercepts requests.
+@derive(std.Eq)
+pub enum RequestStage {
+    Request,
+    Response,
+    Unknown(str),
+}
+
+pub fn RequestStage.as_str(s: RequestStage) -> str {
+    match s {
+        .Request => "Request",
+        .Response => "Response",
+        .Unknown(raw) => raw.clone(),
+    }
+}
+
+pub fn RequestStage.from_str(s: str) -> RequestStage {
+    match s {
+        "Request" => .Request,
+        "Response" => .Response,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn RequestStage.to_json(s: RequestStage) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+pub fn RequestStage.from_json(v: std.json.Value) -> RequestStage fails { Error } {
+    match v.as_str() {
+        .Some(s) => RequestStage.from_str(s),
+        .None => fail cdp_decode_err("RequestStage", "expected JSON string"),
+    }
+}
+
+/// `Fetch.RequestPattern` for selecting requests to intercept.
+@derive(std.Eq)
+pub struct RequestPattern {
+    pub url_pattern: Option<str> = .None,
+    pub resource_type: Option<ResourceType> = .None,
+    pub request_stage: Option<RequestStage> = .None,
+}
+
+pub fn RequestPattern.to_json(p: RequestPattern) -> std.json.Value {
+    let b = std.json.object()
+    if p.url_pattern is .Some(u) {
+        b.push("urlPattern", thirtyfour.protocol.val_str(u))
+    }
+    if p.resource_type is .Some(rt) {
+        b.push("resourceType", rt.to_json())
+    }
+    if p.request_stage is .Some(st) {
+        b.push("requestStage", st.to_json())
+    }
+    b.finish()
+}
+
+/// One HTTP header name/value entry used in `Fetch` commands and events.
+@derive(std.Eq)
+pub struct HeaderEntry {
+    pub name: str,
+    pub value: str,
+}
+
+pub fn HeaderEntry.to_json(h: HeaderEntry) -> std.json.Value {
+    let b = std.json.object()
+    b.push("name", thirtyfour.protocol.val_str(h.name))
+    b.push("value", thirtyfour.protocol.val_str(h.value))
+    b.finish()
+}
+
+pub fn HeaderEntry.from_json(v: std.json.Value) -> HeaderEntry fails { Error } {
+    let ctx: str = "Fetch.HeaderEntry"
+    cdp_req_obj(v, ctx)?
+    HeaderEntry {
+        name: cdp_req_str(v, "name", ctx)?,
+        value: cdp_req_str(v, "value", ctx)?,
+    }
+}
+
+priv fn header_entries_to_json(headers: Vec<HeaderEntry>) -> std.json.Value {
+    let items: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    for h in headers {
+        items.push(h.to_json())
+    }
+    thirtyfour.protocol.val_list(move items)
+}
+
+/// `Fetch.enable` command.
+@derive(std.Eq)
+pub struct FetchEnable {
+    pub patterns: Option<Vec<RequestPattern>> = .None,
+    pub handle_auth_requests: Option<bool> = .None,
+}
+
+pub fn FetchEnable.method() -> str {
+    "Fetch.enable"
+}
+
+pub fn FetchEnable.to_json(c: FetchEnable) -> std.json.Value {
+    let b = std.json.object()
+    if c.patterns is .Some(ps) {
+        let items: Vec<std.json.Value> = Vec.new<std.json.Value>()
+        for p in ps {
+            items.push(p.to_json())
+        }
+        b.push("patterns", thirtyfour.protocol.val_list(move items))
+    }
+    if c.handle_auth_requests is .Some(h) {
+        b.push("handleAuthRequests", thirtyfour.protocol.val_bool(h))
+    }
+    b.finish()
+}
+
+pub fn FetchEnable.send(c: FetchEnable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(FetchEnable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Fetch.disable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct FetchDisable {}
+
+pub fn FetchDisable.method() -> str {
+    "Fetch.disable"
+}
+
+pub fn FetchDisable.to_json(_c: FetchDisable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn FetchDisable.send(c: FetchDisable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(FetchDisable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Fetch.continueRequest` command.
+@derive(std.Eq)
+pub struct FetchContinueRequest {
+    pub request_id: FetchRequestId,
+    pub url: Option<str> = .None,
+    pub method: Option<str> = .None,
+    pub post_data: Option<str> = .None,
+    pub headers: Option<Vec<HeaderEntry>> = .None,
+}
+
+pub fn FetchContinueRequest.method() -> str {
+    "Fetch.continueRequest"
+}
+
+pub fn FetchContinueRequest.to_json(c: FetchContinueRequest) -> std.json.Value {
+    let b = std.json.object()
+    b.push("requestId", c.request_id.to_json())
+    if c.url is .Some(u) {
+        b.push("url", thirtyfour.protocol.val_str(u))
+    }
+    if c.method is .Some(m) {
+        b.push("method", thirtyfour.protocol.val_str(m))
+    }
+    if c.post_data is .Some(pd) {
+        b.push("postData", thirtyfour.protocol.val_str(pd))
+    }
+    if c.headers is .Some(hs) {
+        b.push("headers", header_entries_to_json(hs))
+    }
+    b.finish()
+}
+
+pub fn FetchContinueRequest.send(c: FetchContinueRequest) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(FetchContinueRequest.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Fetch.fulfillRequest` command.
+@derive(std.Eq)
+pub struct FetchFulfillRequest {
+    pub request_id: FetchRequestId,
+    pub response_code: u32,
+    pub response_headers: Option<Vec<HeaderEntry>> = .None,
+    pub body: Option<str> = .None,
+    pub response_phrase: Option<str> = .None,
+}
+
+pub fn FetchFulfillRequest.method() -> str {
+    "Fetch.fulfillRequest"
+}
+
+pub fn FetchFulfillRequest.to_json(c: FetchFulfillRequest) -> std.json.Value {
+    let b = std.json.object()
+    b.push("requestId", c.request_id.to_json())
+    b.push("responseCode", thirtyfour.protocol.val_u64(c.response_code.to_u64()))
+    if c.response_headers is .Some(hs) {
+        b.push("responseHeaders", header_entries_to_json(hs))
+    }
+    if c.body is .Some(bd) {
+        b.push("body", thirtyfour.protocol.val_str(bd))
+    }
+    if c.response_phrase is .Some(rp) {
+        b.push("responsePhrase", thirtyfour.protocol.val_str(rp))
+    }
+    b.finish()
+}
+
+pub fn FetchFulfillRequest.send(c: FetchFulfillRequest) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(FetchFulfillRequest.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Fetch.failRequest` command.
+@derive(std.Eq)
+pub struct FetchFailRequest {
+    pub request_id: FetchRequestId,
+    pub error_reason: ErrorReason,
+}
+
+pub fn FetchFailRequest.method() -> str {
+    "Fetch.failRequest"
+}
+
+pub fn FetchFailRequest.to_json(c: FetchFailRequest) -> std.json.Value {
+    let b = std.json.object()
+    b.push("requestId", c.request_id.to_json())
+    b.push("errorReason", c.error_reason.to_json())
+    b.finish()
+}
+
+pub fn FetchFailRequest.send(c: FetchFailRequest) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(FetchFailRequest.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Fetch.requestPaused` event.
+@derive(std.Eq)
+pub struct FetchRequestPaused {
+    pub request_id: FetchRequestId,
+    pub request: std.json.Value,
+    pub frame_id: str,
+    pub resource_type: ResourceType,
+    pub response_error_reason: Option<ErrorReason> = .None,
+    pub response_status_code: Option<u32> = .None,
+    pub response_status_text: Option<str> = .None,
+    pub response_headers: Option<Vec<HeaderEntry>> = .None,
+}
+
+pub fn FetchRequestPaused.method() -> str {
+    "Fetch.requestPaused"
+}
+
+pub fn FetchRequestPaused.enable_method() -> Option<str> {
+    .None
+}
+
+pub fn FetchRequestPaused.from_json(v: std.json.Value) -> FetchRequestPaused fails { Error } {
+    let ctx: str = "Fetch.requestPaused"
+    cdp_req_obj(v, ctx)?
+    let request_id = FetchRequestId.new(cdp_req_str(v, "requestId", ctx)?)
+    let request: std.json.Value = cdp_req_val(v, "request", ctx)?
+    let frame_id: str = cdp_req_str(v, "frameId", ctx)?
+    let resource_type: ResourceType = ResourceType.from_str(cdp_req_str(v, "resourceType", ctx)?)
+    let response_error_reason: Option<ErrorReason> = match cdp_opt_str(v, "responseErrorReason", ctx)? {
+        .Some(s) => .Some(ErrorReason.from_str(s)),
+        .None => .None,
+    }
+    let response_status_code: Option<u32> = cdp_opt_u32(v, "responseStatusCode", ctx)?
+    let response_status_text: Option<str> = cdp_opt_str(v, "responseStatusText", ctx)?
+    let response_headers: Option<Vec<HeaderEntry>> = match v.get_view("responseHeaders") {
+        .None => .None,
+        .Some(hv) => {
+            if hv.is_null() {
+                .None
+            } else if !hv.is_array() {
+                fail cdp_decode_err(ctx, "field 'responseHeaders' must be an array")
+            } else {
+                let out: Vec<HeaderEntry> = Vec.new<HeaderEntry>()
+                for i in 0u64..hv.len() {
+                    match hv.at_view(i) {
+                        .Some(elem) => out.push(HeaderEntry.from_json(elem.to_owned())?),
+                        .None => fail cdp_decode_err(ctx, "field 'responseHeaders' missing element $i"),
+                    }
+                }
+                .Some(move out)
+            }
+        },
+    }
+    FetchRequestPaused {
+        request_id: move request_id,
+        request: move request,
+        frame_id: move frame_id,
+        resource_type: move resource_type,
+        response_error_reason: move response_error_reason,
+        response_status_code,
+        response_status_text: move response_status_text,
+        response_headers: move response_headers,
+    }
+}
+
+/// Helper: invoke `Fetch.enable` with defaults.
+pub fn fetch_enable() needs { Transport } fails { Error } {
+    let _ = (FetchEnable {}).send()?
+}
+
+/// Helper: invoke `Fetch.disable`.
+pub fn fetch_disable() needs { Transport } fails { Error } {
+    let _ = (FetchDisable {}).send()?
+}
+
+/// Helper: invoke `Fetch.continueRequest` with no overrides.
+pub fn fetch_continue_request(request_id: FetchRequestId) needs { Transport } fails { Error } {
+    let _ = (FetchContinueRequest { request_id: request_id.clone() }).send()?
+}
+
+/// Helper: invoke `Fetch.failRequest`.
+pub fn fetch_fail_request(
+    request_id: FetchRequestId,
+    error_reason: ErrorReason,
+) needs { Transport } fails { Error } {
+    let _ = (FetchFailRequest { request_id: request_id.clone(), error_reason: error_reason.clone() }).send()?
+}

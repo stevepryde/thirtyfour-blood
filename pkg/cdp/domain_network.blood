@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Connection type for network throttling (`Network.ConnectionType`).
+@derive(std.Eq)
+pub enum ConnectionType {
+    None,
+    Cellular2G,
+    Cellular3G,
+    Cellular4G,
+    Bluetooth,
+    Ethernet,
+    Wifi,
+    Wimax,
+    Other,
+    Unknown(str),
+}
+
+pub fn ConnectionType.as_str(c: ConnectionType) -> str {
+    match c {
+        .None => "none",
+        .Cellular2G => "cellular2g",
+        .Cellular3G => "cellular3g",
+        .Cellular4G => "cellular4g",
+        .Bluetooth => "bluetooth",
+        .Ethernet => "ethernet",
+        .Wifi => "wifi",
+        .Wimax => "wimax",
+        .Other => "other",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn ConnectionType.from_str(s: str) -> ConnectionType {
+    match s {
+        "none" => .None,
+        "cellular2g" => .Cellular2G,
+        "cellular3g" => .Cellular3G,
+        "cellular4g" => .Cellular4G,
+        "bluetooth" => .Bluetooth,
+        "ethernet" => .Ethernet,
+        "wifi" => .Wifi,
+        "wimax" => .Wimax,
+        "other" => .Other,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ConnectionType.to_json(c: ConnectionType) -> std.json.Value {
+    thirtyfour.protocol.val_str(c.as_str())
+}
+
+pub fn ConnectionType.from_json(v: std.json.Value) -> ConnectionType fails { Error } {
+    match v.as_str() {
+        .Some(s) => ConnectionType.from_str(s),
+        .None => fail cdp_decode_err("ConnectionType", "expected JSON string"),
+    }
+}
+
+/// Reason a network request failed (`Network.ErrorReason`).
+@derive(std.Eq)
+pub enum ErrorReason {
+    Failed,
+    Aborted,
+    TimedOut,
+    AccessDenied,
+    ConnectionClosed,
+    ConnectionReset,
+    ConnectionRefused,
+    ConnectionAborted,
+    ConnectionFailed,
+    NameNotResolved,
+    InternetDisconnected,
+    AddressUnreachable,
+    BlockedByClient,
+    BlockedByResponse,
+    Unknown(str),
+}
+
+pub fn ErrorReason.as_str(r: ErrorReason) -> str {
+    match r {
+        .Failed => "Failed",
+        .Aborted => "Aborted",
+        .TimedOut => "TimedOut",
+        .AccessDenied => "AccessDenied",
+        .ConnectionClosed => "ConnectionClosed",
+        .ConnectionReset => "ConnectionReset",
+        .ConnectionRefused => "ConnectionRefused",
+        .ConnectionAborted => "ConnectionAborted",
+        .ConnectionFailed => "ConnectionFailed",
+        .NameNotResolved => "NameNotResolved",
+        .InternetDisconnected => "InternetDisconnected",
+        .AddressUnreachable => "AddressUnreachable",
+        .BlockedByClient => "BlockedByClient",
+        .BlockedByResponse => "BlockedByResponse",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn ErrorReason.from_str(s: str) -> ErrorReason {
+    match s {
+        "Failed" => .Failed,
+        "Aborted" => .Aborted,
+        "TimedOut" => .TimedOut,
+        "AccessDenied" => .AccessDenied,
+        "ConnectionClosed" => .ConnectionClosed,
+        "ConnectionReset" => .ConnectionReset,
+        "ConnectionRefused" => .ConnectionRefused,
+        "ConnectionAborted" => .ConnectionAborted,
+        "ConnectionFailed" => .ConnectionFailed,
+        "NameNotResolved" => .NameNotResolved,
+        "InternetDisconnected" => .InternetDisconnected,
+        "AddressUnreachable" => .AddressUnreachable,
+        "BlockedByClient" => .BlockedByClient,
+        "BlockedByResponse" => .BlockedByResponse,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ErrorReason.to_json(r: ErrorReason) -> std.json.Value {
+    thirtyfour.protocol.val_str(r.as_str())
+}
+
+pub fn ErrorReason.from_json(v: std.json.Value) -> ErrorReason fails { Error } {
+    match v.as_str() {
+        .Some(s) => ErrorReason.from_str(s),
+        .None => fail cdp_decode_err("ErrorReason", "expected JSON string"),
+    }
+}
+
+/// Resource type classification used by `Network` and `Fetch` (`Network.ResourceType`).
+@derive(std.Eq)
+pub enum ResourceType {
+    Document,
+    Stylesheet,
+    Image,
+    Media,
+    Font,
+    Script,
+    TextTrack,
+    Xhr,
+    Fetch,
+    Prefetch,
+    EventSource,
+    WebSocket,
+    Manifest,
+    SignedExchange,
+    Ping,
+    CspViolationReport,
+    Preflight,
+    Other,
+    Unknown(str),
+}
+
+pub fn ResourceType.as_str(r: ResourceType) -> str {
+    match r {
+        .Document => "Document",
+        .Stylesheet => "Stylesheet",
+        .Image => "Image",
+        .Media => "Media",
+        .Font => "Font",
+        .Script => "Script",
+        .TextTrack => "TextTrack",
+        .Xhr => "XHR",
+        .Fetch => "Fetch",
+        .Prefetch => "Prefetch",
+        .EventSource => "EventSource",
+        .WebSocket => "WebSocket",
+        .Manifest => "Manifest",
+        .SignedExchange => "SignedExchange",
+        .Ping => "Ping",
+        .CspViolationReport => "CSPViolationReport",
+        .Preflight => "Preflight",
+        .Other => "Other",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn ResourceType.from_str(s: str) -> ResourceType {
+    match s {
+        "Document" => .Document,
+        "Stylesheet" => .Stylesheet,
+        "Image" => .Image,
+        "Media" => .Media,
+        "Font" => .Font,
+        "Script" => .Script,
+        "TextTrack" => .TextTrack,
+        "XHR" => .Xhr,
+        "Fetch" => .Fetch,
+        "Prefetch" => .Prefetch,
+        "EventSource" => .EventSource,
+        "WebSocket" => .WebSocket,
+        "Manifest" => .Manifest,
+        "SignedExchange" => .SignedExchange,
+        "Ping" => .Ping,
+        "CSPViolationReport" => .CspViolationReport,
+        "Preflight" => .Preflight,
+        "Other" => .Other,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ResourceType.to_json(r: ResourceType) -> std.json.Value {
+    thirtyfour.protocol.val_str(r.as_str())
+}
+
+pub fn ResourceType.from_json(v: std.json.Value) -> ResourceType fails { Error } {
+    match v.as_str() {
+        .Some(s) => ResourceType.from_str(s),
+        .None => fail cdp_decode_err("ResourceType", "expected JSON string"),
+    }
+}
+
+/// Simulated network conditions for `Network.emulateNetworkConditions`.
+@derive(std.Eq)
+pub struct NetworkConditions {
+    pub offline: bool = false,
+    pub latency: u32 = 0u32,
+    pub download_throughput: i32 = -1i32,
+    pub upload_throughput: i32 = -1i32,
+    pub connection_type: Option<ConnectionType> = .None,
+}
+
+pub fn NetworkConditions.new() -> NetworkConditions {
+    NetworkConditions {}
+}
+
+pub fn NetworkConditions.to_json(c: NetworkConditions) -> std.json.Value {
+    let b = std.json.object()
+    b.push("offline", thirtyfour.protocol.val_bool(c.offline))
+    b.push("latency", thirtyfour.protocol.val_u64(c.latency.to_u64()))
+    b.push("downloadThroughput", thirtyfour.protocol.val_i64(c.download_throughput.to_i64()))
+    b.push("uploadThroughput", thirtyfour.protocol.val_i64(c.upload_throughput.to_i64()))
+    if c.connection_type is .Some(ct) {
+        b.push("connectionType", ct.to_json())
+    }
+    b.finish()
+}
+
+pub fn NetworkConditions.from_json(v: std.json.Value) -> NetworkConditions fails { Error } {
+    let ctx: str = "Network.NetworkConditions"
+    cdp_req_obj(v, ctx)?
+    let connection_type: Option<ConnectionType> = match cdp_opt_str(v, "connectionType", ctx)? {
+        .Some(s) => .Some(ConnectionType.from_str(s)),
+        .None => .None,
+    }
+    NetworkConditions {
+        offline: cdp_req_bool(v, "offline", ctx)?,
+        latency: cdp_req_u32(v, "latency", ctx)?,
+        download_throughput: cdp_req_i32(v, "downloadThroughput", ctx)?,
+        upload_throughput: cdp_req_i32(v, "uploadThroughput", ctx)?,
+        connection_type: move connection_type,
+    }
+}
+
+/// `Network.enable` command.
+@derive(Copy, std.Eq)
+pub struct NetworkEnable {
+    pub max_total_buffer_size: Option<i64> = .None,
+    pub max_resource_buffer_size: Option<i64> = .None,
+}
+
+pub fn NetworkEnable.method() -> str {
+    "Network.enable"
+}
+
+pub fn NetworkEnable.to_json(c: NetworkEnable) -> std.json.Value {
+    let b = std.json.object()
+    if c.max_total_buffer_size is .Some(n) {
+        b.push("maxTotalBufferSize", thirtyfour.protocol.val_i64(n))
+    }
+    if c.max_resource_buffer_size is .Some(n) {
+        b.push("maxResourceBufferSize", thirtyfour.protocol.val_i64(n))
+    }
+    b.finish()
+}
+
+pub fn NetworkEnable.send(c: NetworkEnable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkEnable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Network.disable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct NetworkDisable {}
+
+pub fn NetworkDisable.method() -> str {
+    "Network.disable"
+}
+
+pub fn NetworkDisable.to_json(_c: NetworkDisable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn NetworkDisable.send(c: NetworkDisable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkDisable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Network.clearBrowserCache` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct NetworkClearBrowserCache {}
+
+pub fn NetworkClearBrowserCache.method() -> str {
+    "Network.clearBrowserCache"
+}
+
+pub fn NetworkClearBrowserCache.to_json(_c: NetworkClearBrowserCache) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn NetworkClearBrowserCache.send(c: NetworkClearBrowserCache) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkClearBrowserCache.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Network.clearBrowserCookies` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct NetworkClearBrowserCookies {}
+
+pub fn NetworkClearBrowserCookies.method() -> str {
+    "Network.clearBrowserCookies"
+}
+
+pub fn NetworkClearBrowserCookies.to_json(_c: NetworkClearBrowserCookies) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn NetworkClearBrowserCookies.send(c: NetworkClearBrowserCookies) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkClearBrowserCookies.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Network.setExtraHTTPHeaders` command.
+pub struct NetworkSetExtraHttpHeaders {
+    pub headers: std.Map<str, str>,
+}
+
+pub fn NetworkSetExtraHttpHeaders.method() -> str {
+    "Network.setExtraHTTPHeaders"
+}
+
+pub fn NetworkSetExtraHttpHeaders.to_json(c: NetworkSetExtraHttpHeaders) -> std.json.Value {
+    let hdr_obj = std.json.object()
+    let entries: Vec<(str, str)> = c.headers.entries()
+    for i in 0u64..entries.len() {
+        let pair: (str, str) = entries[i].clone()
+        hdr_obj.push(pair.0, thirtyfour.protocol.val_str(pair.1))
+    }
+    let b = std.json.object()
+    b.push("headers", hdr_obj.finish())
+    b.finish()
+}
+
+pub fn NetworkSetExtraHttpHeaders.send(c: NetworkSetExtraHttpHeaders) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkSetExtraHttpHeaders.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Network.setUserAgentOverride` command.
+@derive(std.Eq)
+pub struct NetworkSetUserAgentOverride {
+    pub user_agent: str,
+    pub accept_language: Option<str> = .None,
+    pub platform: Option<str> = .None,
+}
+
+pub fn NetworkSetUserAgentOverride.method() -> str {
+    "Network.setUserAgentOverride"
+}
+
+pub fn NetworkSetUserAgentOverride.to_json(c: NetworkSetUserAgentOverride) -> std.json.Value {
+    let b = std.json.object()
+    b.push("userAgent", thirtyfour.protocol.val_str(c.user_agent))
+    if c.accept_language is .Some(lang) {
+        b.push("acceptLanguage", thirtyfour.protocol.val_str(lang))
+    }
+    if c.platform is .Some(plat) {
+        b.push("platform", thirtyfour.protocol.val_str(plat))
+    }
+    b.finish()
+}
+
+pub fn NetworkSetUserAgentOverride.send(
+    c: NetworkSetUserAgentOverride,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkSetUserAgentOverride.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Network.emulateNetworkConditions` command.
+@derive(std.Eq)
+pub struct NetworkEmulateNetworkConditions {
+    pub offline: bool,
+    pub latency: u32,
+    pub download_throughput: i32,
+    pub upload_throughput: i32,
+    pub connection_type: Option<ConnectionType> = .None,
+}
+
+pub fn NetworkEmulateNetworkConditions.from_conditions(c: NetworkConditions) -> NetworkEmulateNetworkConditions {
+    NetworkEmulateNetworkConditions {
+        offline: c.offline,
+        latency: c.latency,
+        download_throughput: c.download_throughput,
+        upload_throughput: c.upload_throughput,
+        connection_type: c.connection_type.clone(),
+    }
+}
+
+pub fn NetworkEmulateNetworkConditions.method() -> str {
+    "Network.emulateNetworkConditions"
+}
+
+pub fn NetworkEmulateNetworkConditions.to_json(c: NetworkEmulateNetworkConditions) -> std.json.Value {
+    let b = std.json.object()
+    b.push("offline", thirtyfour.protocol.val_bool(c.offline))
+    b.push("latency", thirtyfour.protocol.val_u64(c.latency.to_u64()))
+    b.push("downloadThroughput", thirtyfour.protocol.val_i64(c.download_throughput.to_i64()))
+    b.push("uploadThroughput", thirtyfour.protocol.val_i64(c.upload_throughput.to_i64()))
+    if c.connection_type is .Some(ct) {
+        b.push("connectionType", ct.to_json())
+    }
+    b.finish()
+}
+
+pub fn NetworkEmulateNetworkConditions.send(
+    c: NetworkEmulateNetworkConditions,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkEmulateNetworkConditions.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Network.getResponseBody` command.
+@derive(std.Eq)
+pub struct NetworkGetResponseBody {
+    pub request_id: RequestId,
+}
+
+pub fn NetworkGetResponseBody.method() -> str {
+    "Network.getResponseBody"
+}
+
+pub fn NetworkGetResponseBody.to_json(c: NetworkGetResponseBody) -> std.json.Value {
+    let b = std.json.object()
+    b.push("requestId", c.request_id.to_json())
+    b.finish()
+}
+
+/// Response for `Network.getResponseBody`.
+@derive(std.Eq)
+pub struct ResponseBody {
+    pub body: str,
+    pub base64_encoded: bool,
+}
+
+pub fn ResponseBody.from_json(v: std.json.Value) -> ResponseBody fails { Error } {
+    let ctx: str = "Network.getResponseBody"
+    cdp_req_obj(v, ctx)?
+    ResponseBody {
+        body: cdp_req_str(v, "body", ctx)?,
+        base64_encoded: cdp_req_bool(v, "base64Encoded", ctx)?,
+    }
+}
+
+pub fn NetworkGetResponseBody.send(c: NetworkGetResponseBody) -> ResponseBody needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkGetResponseBody.method(), c.to_json())?
+    ResponseBody.from_json(raw)?
+}
+
+/// `Network.requestWillBeSent` event. Preserves SCREAMING `documentURL`.
+@derive(std.Eq)
+pub struct NetworkRequestWillBeSent {
+    pub request_id: RequestId,
+    pub loader_id: LoaderId,
+    pub document_url: str,
+    pub request: std.json.Value,
+    pub timestamp: f64,
+    pub wall_time: f64,
+    pub initiator: std.json.Value,
+}
+
+pub fn NetworkRequestWillBeSent.method() -> str {
+    "Network.requestWillBeSent"
+}
+
+pub fn NetworkRequestWillBeSent.enable_method() -> Option<str> {
+    .Some("Network.enable")
+}
+
+pub fn NetworkRequestWillBeSent.from_json(v: std.json.Value) -> NetworkRequestWillBeSent fails { Error } {
+    let ctx: str = "Network.requestWillBeSent"
+    cdp_req_obj(v, ctx)?
+    NetworkRequestWillBeSent {
+        request_id: RequestId.new(cdp_req_str(v, "requestId", ctx)?),
+        loader_id: LoaderId.new(cdp_req_str(v, "loaderId", ctx)?),
+        document_url: cdp_req_str(v, "documentURL", ctx)?,
+        request: cdp_req_val(v, "request", ctx)?,
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+        wall_time: cdp_req_f64(v, "wallTime", ctx)?,
+        initiator: cdp_req_val(v, "initiator", ctx)?,
+    }
+}
+
+/// `Network.responseReceived` event.
+@derive(std.Eq)
+pub struct NetworkResponseReceived {
+    pub request_id: RequestId,
+    pub loader_id: LoaderId,
+    pub timestamp: f64,
+    pub kind: ResourceType,
+    pub response: std.json.Value,
+}
+
+pub fn NetworkResponseReceived.method() -> str {
+    "Network.responseReceived"
+}
+
+pub fn NetworkResponseReceived.enable_method() -> Option<str> {
+    .Some("Network.enable")
+}
+
+pub fn NetworkResponseReceived.from_json(v: std.json.Value) -> NetworkResponseReceived fails { Error } {
+    let ctx: str = "Network.responseReceived"
+    cdp_req_obj(v, ctx)?
+    NetworkResponseReceived {
+        request_id: RequestId.new(cdp_req_str(v, "requestId", ctx)?),
+        loader_id: LoaderId.new(cdp_req_str(v, "loaderId", ctx)?),
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+        kind: ResourceType.from_str(cdp_req_str(v, "type", ctx)?),
+        response: cdp_req_val(v, "response", ctx)?,
+    }
+}
+
+/// `Network.loadingFinished` event.
+@derive(std.Eq)
+pub struct NetworkLoadingFinished {
+    pub request_id: RequestId,
+    pub timestamp: f64,
+    pub encoded_data_length: f64,
+}
+
+pub fn NetworkLoadingFinished.method() -> str {
+    "Network.loadingFinished"
+}
+
+pub fn NetworkLoadingFinished.enable_method() -> Option<str> {
+    .Some("Network.enable")
+}
+
+pub fn NetworkLoadingFinished.from_json(v: std.json.Value) -> NetworkLoadingFinished fails { Error } {
+    let ctx: str = "Network.loadingFinished"
+    cdp_req_obj(v, ctx)?
+    NetworkLoadingFinished {
+        request_id: RequestId.new(cdp_req_str(v, "requestId", ctx)?),
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+        encoded_data_length: cdp_req_f64(v, "encodedDataLength", ctx)?,
+    }
+}
+
+/// `Network.loadingFailed` event.
+@derive(std.Eq)
+pub struct NetworkLoadingFailed {
+    pub request_id: RequestId,
+    pub timestamp: f64,
+    pub kind: ResourceType,
+    pub error_text: str,
+    pub canceled: Option<bool> = .None,
+}
+
+pub fn NetworkLoadingFailed.method() -> str {
+    "Network.loadingFailed"
+}
+
+pub fn NetworkLoadingFailed.enable_method() -> Option<str> {
+    .Some("Network.enable")
+}
+
+pub fn NetworkLoadingFailed.from_json(v: std.json.Value) -> NetworkLoadingFailed fails { Error } {
+    let ctx: str = "Network.loadingFailed"
+    cdp_req_obj(v, ctx)?
+    NetworkLoadingFailed {
+        request_id: RequestId.new(cdp_req_str(v, "requestId", ctx)?),
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+        kind: ResourceType.from_str(cdp_req_str(v, "type", ctx)?),
+        error_text: cdp_req_str(v, "errorText", ctx)?,
+        canceled: cdp_opt_bool(v, "canceled", ctx)?,
+    }
+}
+
+/// Helper: invoke `Network.enable`.
+pub fn network_enable() needs { Transport } fails { Error } {
+    let _ = (NetworkEnable {}).send()?
+}
+
+/// Helper: invoke `Network.disable`.
+pub fn network_disable() needs { Transport } fails { Error } {
+    let _ = (NetworkDisable {}).send()?
+}
+
+/// Helper: invoke `Network.clearBrowserCache`.
+pub fn network_clear_browser_cache() needs { Transport } fails { Error } {
+    let _ = (NetworkClearBrowserCache {}).send()?
+}
+
+/// Helper: invoke `Network.clearBrowserCookies`.
+pub fn network_clear_browser_cookies() needs { Transport } fails { Error } {
+    let _ = (NetworkClearBrowserCookies {}).send()?
+}
+
+/// Helper: invoke `Network.setExtraHTTPHeaders`.
+pub fn network_set_extra_http_headers(move headers: std.Map<str, str>) needs { Transport } fails { Error } {
+    let _ = (NetworkSetExtraHttpHeaders { headers: move headers }).send()?
+}
+
+/// Helper: invoke `Network.setUserAgentOverride`.
+pub fn network_set_user_agent_override(user_agent: str) needs { Transport } fails { Error } {
+    let _ = (NetworkSetUserAgentOverride { user_agent: user_agent.clone() }).send()?
+}
+
+/// Helper: invoke `Network.emulateNetworkConditions`.
+pub fn network_emulate_network_conditions(conditions: NetworkConditions) needs { Transport } fails { Error } {
+    let _ = NetworkEmulateNetworkConditions.from_conditions(conditions).send()?
+}
+
+/// Helper: invoke `Network.getResponseBody`.
+pub fn network_get_response_body(request_id: RequestId) -> ResponseBody needs { Transport } fails { Error } {
+    (NetworkGetResponseBody { request_id: request_id.clone() }).send()?
+}

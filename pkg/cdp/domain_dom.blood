@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// `DOM.enable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct DomEnable {}
+
+pub fn DomEnable.method() -> str {
+    "DOM.enable"
+}
+
+pub fn DomEnable.to_json(_c: DomEnable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn DomEnable.send(c: DomEnable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomEnable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `DOM.disable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct DomDisable {}
+
+pub fn DomDisable.method() -> str {
+    "DOM.disable"
+}
+
+pub fn DomDisable.to_json(_c: DomDisable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn DomDisable.send(c: DomDisable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomDisable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Subset of `DOM.Node` returned by `DOM.getDocument` and `DOM.describeNode`.
+/// Preserves CDP SCREAMING acronyms `documentURL` and `baseURL`.
+@derive(std.Eq)
+pub struct DomNode {
+    pub node_id: NodeId,
+    pub backend_node_id: BackendNodeId,
+    pub node_type: u32,
+    pub node_name: str,
+    pub local_name: str,
+    pub node_value: str = "",
+    pub child_node_count: Option<u32> = .None,
+    pub children: Option<Vec<DomNode>> = .None,
+    pub attributes: Option<Vec<str>> = .None,
+    pub document_url: Option<str> = .None,
+    pub base_url: Option<str> = .None,
+}
+
+pub fn DomNode.from_json(v: std.json.Value) -> DomNode fails { Error } {
+    let ctx: str = "DOM.Node"
+    cdp_req_obj(v, ctx)?
+    let node_id = NodeId.new(cdp_req_i64(v, "nodeId", ctx)?)
+    let backend_node_id = BackendNodeId.new(cdp_req_i64(v, "backendNodeId", ctx)?)
+    let node_type: u32 = cdp_req_u32(v, "nodeType", ctx)?
+    let node_name: str = cdp_req_str(v, "nodeName", ctx)?
+    let local_name: str = cdp_req_str(v, "localName", ctx)?
+    let node_value: str = cdp_str_or_empty(v, "nodeValue", ctx)?
+    let child_node_count: Option<u32> = cdp_opt_u32(v, "childNodeCount", ctx)?
+    let children: Option<Vec<DomNode>> = match v.get_view("children") {
+        .None => .None,
+        .Some(cv) => {
+            if cv.is_null() {
+                .None
+            } else if !cv.is_array() {
+                fail cdp_decode_err(ctx, "field 'children' must be an array")
+            } else {
+                let kids: Vec<DomNode> = Vec.new<DomNode>()
+                for i in 0u64..cv.len() {
+                    match cv.at_view(i) {
+                        .Some(elem) => kids.push(DomNode.from_json(elem.to_owned())?),
+                        .None => fail cdp_decode_err(ctx, "field 'children' missing element $i"),
+                    }
+                }
+                .Some(move kids)
+            }
+        },
+    }
+    let attributes: Option<Vec<str>> = cdp_opt_str_list(v, "attributes", ctx)?
+    let document_url: Option<str> = cdp_opt_str(v, "documentURL", ctx)?
+    let base_url: Option<str> = cdp_opt_str(v, "baseURL", ctx)?
+    DomNode {
+        node_id,
+        backend_node_id,
+        node_type,
+        node_name: move node_name,
+        local_name: move local_name,
+        node_value: move node_value,
+        child_node_count,
+        children: move children,
+        attributes: move attributes,
+        document_url: move document_url,
+        base_url: move base_url,
+    }
+}
+
+/// `DOM.getDocument` command.
+@derive(Copy, std.Eq)
+pub struct DomGetDocument {
+    pub depth: Option<i32> = .None,
+    pub pierce: Option<bool> = .None,
+}
+
+pub fn DomGetDocument.method() -> str {
+    "DOM.getDocument"
+}
+
+pub fn DomGetDocument.to_json(c: DomGetDocument) -> std.json.Value {
+    let b = std.json.object()
+    if c.depth is .Some(d) {
+        b.push("depth", thirtyfour.protocol.val_i64(d.to_i64()))
+    }
+    if c.pierce is .Some(p) {
+        b.push("pierce", thirtyfour.protocol.val_bool(p))
+    }
+    b.finish()
+}
+
+/// Response for `DOM.getDocument`.
+@derive(std.Eq)
+pub struct DomGetDocumentResult {
+    pub root: DomNode,
+}
+
+pub fn DomGetDocumentResult.from_json(v: std.json.Value) -> DomGetDocumentResult fails { Error } {
+    let ctx: str = "DOM.getDocument"
+    cdp_req_obj(v, ctx)?
+    let root_val: std.json.Value = cdp_req_val(v, "root", ctx)?
+    DomGetDocumentResult { root: DomNode.from_json(root_val)? }
+}
+
+pub fn DomGetDocument.send(c: DomGetDocument) -> DomGetDocumentResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomGetDocument.method(), c.to_json())?
+    DomGetDocumentResult.from_json(raw)?
+}
+
+/// `DOM.querySelector` command.
+@derive(std.Eq)
+pub struct DomQuerySelector {
+    pub node_id: NodeId,
+    pub selector: str,
+}
+
+pub fn DomQuerySelector.method() -> str {
+    "DOM.querySelector"
+}
+
+pub fn DomQuerySelector.to_json(c: DomQuerySelector) -> std.json.Value {
+    let b = std.json.object()
+    b.push("nodeId", c.node_id.to_json())
+    b.push("selector", thirtyfour.protocol.val_str(c.selector))
+    b.finish()
+}
+
+/// Response for `DOM.querySelector`.
+@derive(Copy, std.Eq)
+pub struct DomQuerySelectorResult {
+    pub node_id: NodeId,
+}
+
+pub fn DomQuerySelectorResult.from_json(v: std.json.Value) -> DomQuerySelectorResult fails { Error } {
+    let ctx: str = "DOM.querySelector"
+    cdp_req_obj(v, ctx)?
+    DomQuerySelectorResult { node_id: NodeId.new(cdp_req_i64(v, "nodeId", ctx)?) }
+}
+
+pub fn DomQuerySelector.send(c: DomQuerySelector) -> DomQuerySelectorResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomQuerySelector.method(), c.to_json())?
+    DomQuerySelectorResult.from_json(raw)?
+}
+
+/// `DOM.querySelectorAll` command.
+@derive(std.Eq)
+pub struct DomQuerySelectorAll {
+    pub node_id: NodeId,
+    pub selector: str,
+}
+
+pub fn DomQuerySelectorAll.method() -> str {
+    "DOM.querySelectorAll"
+}
+
+pub fn DomQuerySelectorAll.to_json(c: DomQuerySelectorAll) -> std.json.Value {
+    let b = std.json.object()
+    b.push("nodeId", c.node_id.to_json())
+    b.push("selector", thirtyfour.protocol.val_str(c.selector))
+    b.finish()
+}
+
+/// Response for `DOM.querySelectorAll`.
+@derive(std.Eq)
+pub struct DomQuerySelectorAllResult {
+    pub node_ids: Vec<NodeId>,
+}
+
+pub fn DomQuerySelectorAllResult.from_json(v: std.json.Value) -> DomQuerySelectorAllResult fails { Error } {
+    let ctx: str = "DOM.querySelectorAll"
+    cdp_req_obj(v, ctx)?
+    let arr_view = match v.get_view("nodeIds") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'nodeIds'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'nodeIds' must be an array")
+    }
+    let ids: Vec<NodeId> = Vec.new<NodeId>()
+    for i in 0u64..arr_view.len() {
+        match arr_view.at_view(i) {
+            .Some(elem) => ids.push(NodeId.from_json(elem.to_owned())?),
+            .None => fail cdp_decode_err(ctx, "field 'nodeIds' missing element $i"),
+        }
+    }
+    DomQuerySelectorAllResult { node_ids: move ids }
+}
+
+pub fn DomQuerySelectorAll.send(c: DomQuerySelectorAll) -> DomQuerySelectorAllResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomQuerySelectorAll.method(), c.to_json())?
+    DomQuerySelectorAllResult.from_json(raw)?
+}
+
+/// `DOM.describeNode` command.
+@derive(std.Eq)
+pub struct DomDescribeNode {
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+    pub depth: Option<i32> = .None,
+    pub pierce: Option<bool> = .None,
+}
+
+pub fn DomDescribeNode.method() -> str {
+    "DOM.describeNode"
+}
+
+pub fn DomDescribeNode.to_json(c: DomDescribeNode) -> std.json.Value {
+    let b = std.json.object()
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_id is .Some(id) {
+        b.push("objectId", id.to_json())
+    }
+    if c.depth is .Some(d) {
+        b.push("depth", thirtyfour.protocol.val_i64(d.to_i64()))
+    }
+    if c.pierce is .Some(p) {
+        b.push("pierce", thirtyfour.protocol.val_bool(p))
+    }
+    b.finish()
+}
+
+/// Response for `DOM.describeNode`.
+@derive(std.Eq)
+pub struct DomDescribeNodeResult {
+    pub node: DomNode,
+}
+
+pub fn DomDescribeNodeResult.from_json(v: std.json.Value) -> DomDescribeNodeResult fails { Error } {
+    let ctx: str = "DOM.describeNode"
+    cdp_req_obj(v, ctx)?
+    let node_val: std.json.Value = cdp_req_val(v, "node", ctx)?
+    DomDescribeNodeResult { node: DomNode.from_json(node_val)? }
+}
+
+pub fn DomDescribeNode.send(c: DomDescribeNode) -> DomDescribeNodeResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomDescribeNode.method(), c.to_json())?
+    DomDescribeNodeResult.from_json(raw)?
+}
+
+/// `DOM.requestNode` command.
+@derive(std.Eq)
+pub struct DomRequestNode {
+    pub object_id: RemoteObjectId,
+}
+
+pub fn DomRequestNode.method() -> str {
+    "DOM.requestNode"
+}
+
+pub fn DomRequestNode.to_json(c: DomRequestNode) -> std.json.Value {
+    let b = std.json.object()
+    b.push("objectId", c.object_id.to_json())
+    b.finish()
+}
+
+/// Response for `DOM.requestNode`.
+@derive(Copy, std.Eq)
+pub struct DomRequestNodeResult {
+    pub node_id: NodeId,
+}
+
+pub fn DomRequestNodeResult.from_json(v: std.json.Value) -> DomRequestNodeResult fails { Error } {
+    let ctx: str = "DOM.requestNode"
+    cdp_req_obj(v, ctx)?
+    DomRequestNodeResult { node_id: NodeId.new(cdp_req_i64(v, "nodeId", ctx)?) }
+}
+
+pub fn DomRequestNode.send(c: DomRequestNode) -> DomRequestNodeResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomRequestNode.method(), c.to_json())?
+    DomRequestNodeResult.from_json(raw)?
+}
+
+/// `DOM.resolveNode` command.
+@derive(std.Eq)
+pub struct DomResolveNode {
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_group: Option<str> = .None,
+    pub execution_context_id: Option<ExecutionContextId> = .None,
+}
+
+pub fn DomResolveNode.method() -> str {
+    "DOM.resolveNode"
+}
+
+pub fn DomResolveNode.to_json(c: DomResolveNode) -> std.json.Value {
+    let b = std.json.object()
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_group is .Some(g) {
+        b.push("objectGroup", thirtyfour.protocol.val_str(g))
+    }
+    if c.execution_context_id is .Some(id) {
+        b.push("executionContextId", id.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `DOM.resolveNode`.
+@derive(std.Eq)
+pub struct DomResolveNodeResult {
+    pub object: RemoteObject,
+}
+
+pub fn DomResolveNodeResult.from_json(v: std.json.Value) -> DomResolveNodeResult fails { Error } {
+    let ctx: str = "DOM.resolveNode"
+    cdp_req_obj(v, ctx)?
+    let obj_val: std.json.Value = cdp_req_val(v, "object", ctx)?
+    DomResolveNodeResult { object: RemoteObject.from_json(obj_val)? }
+}
+
+pub fn DomResolveNode.send(c: DomResolveNode) -> DomResolveNodeResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomResolveNode.method(), c.to_json())?
+    DomResolveNodeResult.from_json(raw)?
+}
+
+/// `DOM.getBoxModel` command.
+@derive(std.Eq)
+pub struct DomGetBoxModel {
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+}
+
+pub fn DomGetBoxModel.method() -> str {
+    "DOM.getBoxModel"
+}
+
+pub fn DomGetBoxModel.to_json(c: DomGetBoxModel) -> std.json.Value {
+    let b = std.json.object()
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_id is .Some(id) {
+        b.push("objectId", id.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `DOM.getBoxModel`.
+@derive(std.Eq)
+pub struct DomGetBoxModelResult {
+    pub model: std.json.Value,
+}
+
+pub fn DomGetBoxModelResult.from_json(v: std.json.Value) -> DomGetBoxModelResult fails { Error } {
+    let ctx: str = "DOM.getBoxModel"
+    cdp_req_obj(v, ctx)?
+    DomGetBoxModelResult { model: cdp_req_val(v, "model", ctx)? }
+}
+
+pub fn DomGetBoxModel.send(c: DomGetBoxModel) -> DomGetBoxModelResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomGetBoxModel.method(), c.to_json())?
+    DomGetBoxModelResult.from_json(raw)?
+}
+
+/// `DOM.scrollIntoViewIfNeeded` command.
+@derive(std.Eq)
+pub struct DomScrollIntoViewIfNeeded {
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+}
+
+pub fn DomScrollIntoViewIfNeeded.method() -> str {
+    "DOM.scrollIntoViewIfNeeded"
+}
+
+pub fn DomScrollIntoViewIfNeeded.to_json(c: DomScrollIntoViewIfNeeded) -> std.json.Value {
+    let b = std.json.object()
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_id is .Some(id) {
+        b.push("objectId", id.to_json())
+    }
+    b.finish()
+}
+
+pub fn DomScrollIntoViewIfNeeded.send(c: DomScrollIntoViewIfNeeded) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomScrollIntoViewIfNeeded.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `DOM.enable`.
+pub fn dom_enable() needs { Transport } fails { Error } {
+    let _ = (DomEnable {}).send()?
+}
+
+/// Helper: invoke `DOM.disable`.
+pub fn dom_disable() needs { Transport } fails { Error } {
+    let _ = (DomDisable {}).send()?
+}
+
+/// Helper: invoke `DOM.getDocument` with `depth: -1`.
+pub fn dom_get_document() -> DomNode needs { Transport } fails { Error } {
+    let r = (DomGetDocument { depth: .Some(-1i32), pierce: .None }).send()?
+    r.root
+}
+
+/// Helper: invoke `DOM.querySelector`.
+pub fn dom_query_selector(node_id: NodeId, selector: str) -> NodeId needs { Transport } fails { Error } {
+    let r = (DomQuerySelector { node_id, selector: selector.clone() }).send()?
+    r.node_id
+}
+
+/// Helper: invoke `DOM.querySelectorAll`.
+pub fn dom_query_selector_all(node_id: NodeId, selector: str) -> Vec<NodeId> needs { Transport } fails { Error } {
+    let r = (DomQuerySelectorAll { node_id, selector: selector.clone() }).send()?
+    r.node_ids
+}
+
+/// Helper: invoke `DOM.describeNode` for a `RemoteObjectId`.
+pub fn dom_describe_node_for_object(object_id: RemoteObjectId) -> DomNode needs { Transport } fails { Error } {
+    let r = (DomDescribeNode { object_id: .Some(object_id.clone()) }).send()?
+    r.node
+}
+
+/// Helper: invoke `DOM.requestNode`.
+pub fn dom_request_node(object_id: RemoteObjectId) -> NodeId needs { Transport } fails { Error } {
+    let r = (DomRequestNode { object_id: object_id.clone() }).send()?
+    r.node_id
+}

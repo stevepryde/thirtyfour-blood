@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// One entry returned by `Target.getTargets` (`Target.TargetInfo`).
+@derive(std.Eq)
+pub struct TargetInfo {
+    pub target_id: TargetId,
+    pub kind: str,
+    pub title: str,
+    pub url: str,
+    pub attached: bool,
+    pub browser_context_id: Option<BrowserContextId> = .None,
+    pub opener_id: Option<TargetId> = .None,
+}
+
+pub fn TargetInfo.from_json(v: std.json.Value) -> TargetInfo fails { Error } {
+    let ctx: str = "Target.TargetInfo"
+    cdp_req_obj(v, ctx)?
+    let browser_context_id: Option<BrowserContextId> = match cdp_opt_str(v, "browserContextId", ctx)? {
+        .Some(s) => .Some(BrowserContextId.new(s)),
+        .None => .None,
+    }
+    let opener_id: Option<TargetId> = match cdp_opt_str(v, "openerId", ctx)? {
+        .Some(s) => .Some(TargetId.new(s)),
+        .None => .None,
+    }
+    TargetInfo {
+        target_id: TargetId.new(cdp_req_str(v, "targetId", ctx)?),
+        kind: cdp_req_str(v, "type", ctx)?,
+        title: cdp_req_str(v, "title", ctx)?,
+        url: cdp_req_str(v, "url", ctx)?,
+        attached: cdp_req_bool(v, "attached", ctx)?,
+        browser_context_id: move browser_context_id,
+        opener_id: move opener_id,
+    }
+}
+
+/// `Target.attachToTarget` command. Use `flatten: true` for flat session mode.
+@derive(std.Eq)
+pub struct TargetAttachToTarget {
+    pub target_id: TargetId,
+    pub flatten: bool,
+}
+
+pub fn TargetAttachToTarget.flat(target_id: TargetId) -> TargetAttachToTarget {
+    TargetAttachToTarget { target_id: target_id.clone(), flatten: true }
+}
+
+pub fn TargetAttachToTarget.method() -> str {
+    "Target.attachToTarget"
+}
+
+pub fn TargetAttachToTarget.to_json(c: TargetAttachToTarget) -> std.json.Value {
+    let b = std.json.object()
+    b.push("targetId", c.target_id.to_json())
+    b.push("flatten", thirtyfour.protocol.val_bool(c.flatten))
+    b.finish()
+}
+
+/// Response for `Target.attachToTarget`.
+@derive(std.Eq)
+pub struct AttachToTargetResult {
+    pub session_id: SessionId,
+}
+
+pub fn AttachToTargetResult.from_json(v: std.json.Value) -> AttachToTargetResult fails { Error } {
+    let ctx: str = "Target.attachToTarget"
+    cdp_req_obj(v, ctx)?
+    AttachToTargetResult { session_id: SessionId.new(cdp_req_str(v, "sessionId", ctx)?) }
+}
+
+pub fn TargetAttachToTarget.send(c: TargetAttachToTarget) -> AttachToTargetResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetAttachToTarget.method(), c.to_json())?
+    AttachToTargetResult.from_json(raw)?
+}
+
+/// `Target.detachFromTarget` command.
+@derive(std.Eq)
+pub struct TargetDetachFromTarget {
+    pub session_id: Option<SessionId> = .None,
+}
+
+pub fn TargetDetachFromTarget.method() -> str {
+    "Target.detachFromTarget"
+}
+
+pub fn TargetDetachFromTarget.to_json(c: TargetDetachFromTarget) -> std.json.Value {
+    let b = std.json.object()
+    if c.session_id is .Some(sid) {
+        b.push("sessionId", sid.to_json())
+    }
+    b.finish()
+}
+
+pub fn TargetDetachFromTarget.send(c: TargetDetachFromTarget) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetDetachFromTarget.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Target.setAutoAttach` command.
+@derive(Copy, std.Eq)
+pub struct TargetSetAutoAttach {
+    pub auto_attach: bool,
+    pub wait_for_debugger_on_start: bool,
+    pub flatten: bool,
+}
+
+pub fn TargetSetAutoAttach.method() -> str {
+    "Target.setAutoAttach"
+}
+
+pub fn TargetSetAutoAttach.to_json(c: TargetSetAutoAttach) -> std.json.Value {
+    let b = std.json.object()
+    b.push("autoAttach", thirtyfour.protocol.val_bool(c.auto_attach))
+    b.push("waitForDebuggerOnStart", thirtyfour.protocol.val_bool(c.wait_for_debugger_on_start))
+    b.push("flatten", thirtyfour.protocol.val_bool(c.flatten))
+    b.finish()
+}
+
+pub fn TargetSetAutoAttach.send(c: TargetSetAutoAttach) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetSetAutoAttach.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Target.getTargets` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct TargetGetTargets {}
+
+pub fn TargetGetTargets.method() -> str {
+    "Target.getTargets"
+}
+
+pub fn TargetGetTargets.to_json(_c: TargetGetTargets) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `Target.getTargets`.
+@derive(std.Eq)
+pub struct GetTargetsResult {
+    pub target_infos: Vec<TargetInfo>,
+}
+
+pub fn GetTargetsResult.from_json(v: std.json.Value) -> GetTargetsResult fails { Error } {
+    let ctx: str = "Target.getTargets"
+    cdp_req_obj(v, ctx)?
+    let arr_view = match v.get_view("targetInfos") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'targetInfos'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'targetInfos' must be an array")
+    }
+    let out: Vec<TargetInfo> = Vec.new<TargetInfo>()
+    for i in 0u64..arr_view.len() {
+        match arr_view.at_view(i) {
+            .Some(elem) => out.push(TargetInfo.from_json(elem.to_owned())?),
+            .None => fail cdp_decode_err(ctx, "field 'targetInfos' missing element $i"),
+        }
+    }
+    GetTargetsResult { target_infos: move out }
+}
+
+pub fn TargetGetTargets.send(c: TargetGetTargets) -> GetTargetsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetGetTargets.method(), c.to_json())?
+    GetTargetsResult.from_json(raw)?
+}
+
+/// `Target.createTarget` command.
+@derive(std.Eq)
+pub struct TargetCreateTarget {
+    pub url: str,
+    pub width: Option<u32> = .None,
+    pub height: Option<u32> = .None,
+    pub browser_context_id: Option<BrowserContextId> = .None,
+    pub background: Option<bool> = .None,
+}
+
+pub fn TargetCreateTarget.method() -> str {
+    "Target.createTarget"
+}
+
+pub fn TargetCreateTarget.to_json(c: TargetCreateTarget) -> std.json.Value {
+    let b = std.json.object()
+    b.push("url", thirtyfour.protocol.val_str(c.url))
+    if c.width is .Some(w) {
+        b.push("width", thirtyfour.protocol.val_u64(w.to_u64()))
+    }
+    if c.height is .Some(h) {
+        b.push("height", thirtyfour.protocol.val_u64(h.to_u64()))
+    }
+    if c.browser_context_id is .Some(bcid) {
+        b.push("browserContextId", bcid.to_json())
+    }
+    if c.background is .Some(bg) {
+        b.push("background", thirtyfour.protocol.val_bool(bg))
+    }
+    b.finish()
+}
+
+/// Response for `Target.createTarget`.
+@derive(std.Eq)
+pub struct CreateTargetResult {
+    pub target_id: TargetId,
+}
+
+pub fn CreateTargetResult.from_json(v: std.json.Value) -> CreateTargetResult fails { Error } {
+    let ctx: str = "Target.createTarget"
+    cdp_req_obj(v, ctx)?
+    CreateTargetResult { target_id: TargetId.new(cdp_req_str(v, "targetId", ctx)?) }
+}
+
+pub fn TargetCreateTarget.send(c: TargetCreateTarget) -> CreateTargetResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetCreateTarget.method(), c.to_json())?
+    CreateTargetResult.from_json(raw)?
+}
+
+/// `Target.closeTarget` command.
+@derive(std.Eq)
+pub struct TargetCloseTarget {
+    pub target_id: TargetId,
+}
+
+pub fn TargetCloseTarget.method() -> str {
+    "Target.closeTarget"
+}
+
+pub fn TargetCloseTarget.to_json(c: TargetCloseTarget) -> std.json.Value {
+    let b = std.json.object()
+    b.push("targetId", c.target_id.to_json())
+    b.finish()
+}
+
+/// Response for `Target.closeTarget`.
+@derive(Copy, std.Eq)
+pub struct CloseTargetResult {
+    pub success: bool,
+}
+
+pub fn CloseTargetResult.from_json(v: std.json.Value) -> CloseTargetResult fails { Error } {
+    let ctx: str = "Target.closeTarget"
+    cdp_req_obj(v, ctx)?
+    CloseTargetResult { success: cdp_req_bool(v, "success", ctx)? }
+}
+
+pub fn TargetCloseTarget.send(c: TargetCloseTarget) -> CloseTargetResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetCloseTarget.method(), c.to_json())?
+    CloseTargetResult.from_json(raw)?
+}
+
+/// `Target.attachedToTarget` event.
+@derive(std.Eq)
+pub struct TargetAttachedToTarget {
+    pub session_id: SessionId,
+    pub target_info: TargetInfo,
+    pub waiting_for_debugger: bool,
+}
+
+pub fn TargetAttachedToTarget.method() -> str {
+    "Target.attachedToTarget"
+}
+
+pub fn TargetAttachedToTarget.enable_method() -> Option<str> {
+    .None
+}
+
+pub fn TargetAttachedToTarget.from_json(v: std.json.Value) -> TargetAttachedToTarget fails { Error } {
+    let ctx: str = "Target.attachedToTarget"
+    cdp_req_obj(v, ctx)?
+    let ti_val: std.json.Value = cdp_req_val(v, "targetInfo", ctx)?
+    TargetAttachedToTarget {
+        session_id: SessionId.new(cdp_req_str(v, "sessionId", ctx)?),
+        target_info: TargetInfo.from_json(ti_val)?,
+        waiting_for_debugger: cdp_req_bool(v, "waitingForDebugger", ctx)?,
+    }
+}
+
+/// `Target.detachedFromTarget` event.
+@derive(std.Eq)
+pub struct TargetDetachedFromTarget {
+    pub session_id: SessionId,
+    pub target_id: Option<TargetId> = .None,
+}
+
+pub fn TargetDetachedFromTarget.method() -> str {
+    "Target.detachedFromTarget"
+}
+
+pub fn TargetDetachedFromTarget.enable_method() -> Option<str> {
+    .None
+}
+
+pub fn TargetDetachedFromTarget.from_json(v: std.json.Value) -> TargetDetachedFromTarget fails { Error } {
+    let ctx: str = "Target.detachedFromTarget"
+    cdp_req_obj(v, ctx)?
+    let target_id: Option<TargetId> = match cdp_opt_str(v, "targetId", ctx)? {
+        .Some(s) => .Some(TargetId.new(s)),
+        .None => .None,
+    }
+    TargetDetachedFromTarget {
+        session_id: SessionId.new(cdp_req_str(v, "sessionId", ctx)?),
+        target_id: move target_id,
+    }
+}
+
+/// Helper: invoke `Target.getTargets`.
+pub fn target_get_targets() -> Vec<TargetInfo> needs { Transport } fails { Error } {
+    let r = (TargetGetTargets {}).send()?
+    r.target_infos
+}
+
+/// Helper: invoke `Target.createTarget`.
+pub fn target_create_target(url: str) -> TargetId needs { Transport } fails { Error } {
+    let r = (TargetCreateTarget { url: url.clone() }).send()?
+    r.target_id
+}
+
+/// Helper: invoke `Target.closeTarget`.
+pub fn target_close_target(target_id: TargetId) -> bool needs { Transport } fails { Error } {
+    let r = (TargetCloseTarget { target_id: target_id.clone() }).send()?
+    r.success
+}

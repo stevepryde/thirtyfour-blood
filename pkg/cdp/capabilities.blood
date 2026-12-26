@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+priv const CDP_VERSION_TIMEOUT_MS: u64 = 10_000u64
+priv const CDP_VERSION_MAX_BODY_BYTES: u64 = 1_048_576u64
+
+priv fn cdp_ws_not_found(detail: str) -> thirtyfour.protocol.WebDriverError {
+    thirtyfour.protocol.WebDriverError.NotFound {
+        item: "CDP WebSocket URL",
+        detail: detail.clone(),
+    }
+}
+
+/// Resolve static CDP WebSocket URL capability entries without network I/O.
+///
+/// Priority:
+/// 1. `se:cdp` (Selenium Grid)
+/// 2. `webSocketDebuggerUrl` (direct driver capability; intentionally ignores W3C BiDi `webSocketUrl`)
+pub fn lookup_static_cdp_ws_url(caps: thirtyfour.protocol.Capabilities) -> Option<str> {
+    if caps.get("se:cdp") is .Some(v) {
+        if v.as_str() is .Some(url) {
+            return .Some(move url)
+        }
+    }
+    if caps.get("webSocketDebuggerUrl") is .Some(v) {
+        if v.as_str() is .Some(url) {
+            return .Some(move url)
+        }
+    }
+    .None
+}
+
+/// Extract `debuggerAddress` from `goog:chromeOptions` or `ms:edgeOptions`.
+pub fn extract_debugger_address(caps: thirtyfour.protocol.Capabilities) -> Option<str> {
+    if caps.browser_option("goog:chromeOptions", "debuggerAddress") is .Some(v) {
+        if v.as_str() is .Some(addr) {
+            return .Some(move addr)
+        }
+    }
+    if caps.browser_option("ms:edgeOptions", "debuggerAddress") is .Some(v) {
+        if v.as_str() is .Some(addr) {
+            return .Some(move addr)
+        }
+    }
+    .None
+}
+
+/// Parse the JSON response from `GET http://{debuggerAddress}/json/version` and
+/// return its `webSocketDebuggerUrl` field.
+pub fn parse_version_ws_url(body: [u8]) -> str fails { thirtyfour.protocol.WebDriverError } {
+    let parsed: std.json.Value = try {
+        std.json.Value.parse_bytes(body)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "/json/version parse error: ${std.text.show(err)}",
+        },
+    }
+    if !parsed.is_object() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "/json/version parse error: expected JSON object",
+        }
+    }
+    if parsed.get_view("webSocketDebuggerUrl") is .Some(v) {
+        if v.as_str() is .Some(url) {
+            return move url
+        }
+    }
+    fail cdp_ws_not_found("/json/version did not contain webSocketDebuggerUrl")
+}
+
+priv fn is_ascii_host_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 45u8 // '-'
+        || b == 46u8 // '.'
+}
+
+priv fn is_ipv6_host_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 70u8)
+        || (b >= 97u8 && b <= 102u8)
+        || b == 58u8 // ':'
+        || b == 46u8 // '.' (IPv4-mapped)
+}
+
+/// Strictly validate `debuggerAddress` as `host:port` or `[ipv6]:port` (port 1..=65535),
+/// rejecting schemes, paths, queries, fragments, userinfo, and whitespace.
+pub fn validate_debugger_address(addr: str) fails { thirtyfour.protocol.WebDriverError } {
+    if addr.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid debuggerAddress: empty",
+        }
+    }
+    let raw: [u8] = addr
+    let n: u64 = raw.len()
+    let host_part: str = ""
+    let port_part: str = ""
+    if raw[0u64] == 91u8 { // '[' bracketed IPv6
+        let close_opt: Option<u64> = for i in 1u64..n {
+            if raw[i] == 93u8 {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+        let close_idx: u64 = match close_opt {
+            .Some(idx) => idx,
+            .None => fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "invalid debuggerAddress '$addr': missing closing ']'",
+            },
+        }
+        if close_idx <= 1u64 || close_idx + 2u64 >= n || raw[close_idx + 1u64] != 58u8 {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "invalid debuggerAddress '$addr': expected [ipv6]:port",
+            }
+        }
+        for i in 1u64..close_idx {
+            if !is_ipv6_host_byte(raw[i]) {
+                fail thirtyfour.protocol.WebDriverError.ParseError {
+                    msg: "invalid debuggerAddress '$addr': illegal IPv6 character",
+                }
+            }
+        }
+        host_part = addr[1u64..close_idx].clone()
+        port_part = addr[(close_idx + 2u64)..n].clone()
+    } else {
+        let colon_opt: Option<u64> = for i in 0u64..n {
+            if raw[i] == 58u8 {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+        let colon_idx: u64 = match colon_opt {
+            .Some(idx) => idx,
+            .None => fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "invalid debuggerAddress '$addr': expected host:port",
+            },
+        }
+        if colon_idx == 0u64 || colon_idx + 1u64 >= n {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "invalid debuggerAddress '$addr': expected host:port",
+            }
+        }
+        for i in 0u64..colon_idx {
+            if !is_ascii_host_byte(raw[i]) {
+                fail thirtyfour.protocol.WebDriverError.ParseError {
+                    msg: "invalid debuggerAddress '$addr': illegal host character",
+                }
+            }
+        }
+        host_part = addr[0u64..colon_idx].clone()
+        port_part = addr[(colon_idx + 1u64)..n].clone()
+    }
+    if host_part.is_empty() || host_part.starts_with(".") || host_part.ends_with(".") {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid debuggerAddress '$addr': malformed host",
+        }
+    }
+    let port_raw: [u8] = port_part
+    for i in 0u64..port_raw.len() {
+        if port_raw[i] < 48u8 || port_raw[i] > 57u8 {
+            fail thirtyfour.protocol.WebDriverError.ParseError {
+                msg: "invalid debuggerAddress '$addr': non-numeric port",
+            }
+        }
+    }
+    let port_num: u64 = try {
+        std.num.parse_u64(port_part)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid debuggerAddress '$addr': invalid port",
+        },
+    }
+    if port_num == 0u64 || port_num > 65535u64 {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid debuggerAddress '$addr': port out of range",
+        }
+    }
+}
+
+/// Discover the browser-level CDP WebSocket URL for a WebDriver session.
+///
+/// Priority:
+/// 1. `se:cdp` capability
+/// 2. `webSocketDebuggerUrl` capability (W3C BiDi `webSocketUrl` is ignored)
+/// 3. `goog:chromeOptions.debuggerAddress` or `ms:edgeOptions.debuggerAddress`
+///    -> `GET http://{addr}/json/version` -> `webSocketDebuggerUrl`
+pub fn resolve_cdp_ws_url(
+    caps: thirtyfour.protocol.Capabilities,
+) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    if lookup_static_cdp_ws_url(caps) is .Some(url) {
+        return move url
+    }
+    let addr: str = match extract_debugger_address(caps) {
+        .Some(a) => move a,
+        .None => fail cdp_ws_not_found("debuggerAddress not present in session capabilities"),
+    }
+    validate_debugger_address(addr)?
+    let url: str = "http://${addr}/json/version"
+    let timeout = http.ClientTimeout {
+        connect_ms: CDP_VERSION_TIMEOUT_MS,
+        headers_ms: CDP_VERSION_TIMEOUT_MS,
+        total_ms: CDP_VERSION_TIMEOUT_MS,
+        idle_ms: CDP_VERSION_TIMEOUT_MS,
+    }
+    let req: http.ClientRequest = http.ClientRequest.new(.Get, url)
+        .with_timeout(timeout)
+        .with_max_response_bytes(CDP_VERSION_MAX_BODY_BYTES)
+    let fetch_cfg = http.ClientFetchConfig {
+        allow_http: true,
+        allow_private_ips: true,
+    }
+    let resp: http.ClientResponse = provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        try {
+            http.Client.execute(req)?
+        } catch {
+            err => fail thirtyfour.protocol.WebDriverError.HttpError {
+                msg: "CDP /json/version request failed: ${std.text.show(err)}",
+            },
+        }
+    }
+    if resp.status != 200u16 {
+        fail thirtyfour.protocol.WebDriverError.HttpError {
+            msg: "CDP /json/version returned HTTP ${resp.status}",
+        }
+    }
+    parse_version_ws_url(resp.body.view_of())?
+}

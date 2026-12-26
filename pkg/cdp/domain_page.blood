@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Image format for `Page.captureScreenshot`.
+@derive(std.Eq)
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Unknown(str),
+}
+
+pub fn ImageFormat.as_str(f: ImageFormat) -> str {
+    match f {
+        .Png => "png",
+        .Jpeg => "jpeg",
+        .Webp => "webp",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn ImageFormat.from_str(s: str) -> ImageFormat {
+    match s {
+        "png" => .Png,
+        "jpeg" => .Jpeg,
+        "webp" => .Webp,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn ImageFormat.to_json(f: ImageFormat) -> std.json.Value {
+    thirtyfour.protocol.val_str(f.as_str())
+}
+
+pub fn ImageFormat.from_json(v: std.json.Value) -> ImageFormat fails { Error } {
+    match v.as_str() {
+        .Some(s) => ImageFormat.from_str(s),
+        .None => fail cdp_decode_err("ImageFormat", "expected JSON string"),
+    }
+}
+
+/// Hint about how a navigation was initiated (`Page.TransitionType`).
+@derive(std.Eq)
+pub enum TransitionType {
+    Link,
+    Typed,
+    AddressBar,
+    AutoBookmark,
+    AutoSubframe,
+    ManualSubframe,
+    Generated,
+    AutoToplevel,
+    FormSubmit,
+    Reload,
+    Keyword,
+    KeywordGenerated,
+    Other,
+    Unknown(str),
+}
+
+pub fn TransitionType.as_str(t: TransitionType) -> str {
+    match t {
+        .Link => "link",
+        .Typed => "typed",
+        .AddressBar => "address_bar",
+        .AutoBookmark => "auto_bookmark",
+        .AutoSubframe => "auto_subframe",
+        .ManualSubframe => "manual_subframe",
+        .Generated => "generated",
+        .AutoToplevel => "auto_toplevel",
+        .FormSubmit => "form_submit",
+        .Reload => "reload",
+        .Keyword => "keyword",
+        .KeywordGenerated => "keyword_generated",
+        .Other => "other",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn TransitionType.from_str(s: str) -> TransitionType {
+    match s {
+        "link" => .Link,
+        "typed" => .Typed,
+        "address_bar" => .AddressBar,
+        "auto_bookmark" => .AutoBookmark,
+        "auto_subframe" => .AutoSubframe,
+        "manual_subframe" => .ManualSubframe,
+        "generated" => .Generated,
+        "auto_toplevel" => .AutoToplevel,
+        "form_submit" => .FormSubmit,
+        "reload" => .Reload,
+        "keyword" => .Keyword,
+        "keyword_generated" => .KeywordGenerated,
+        "other" => .Other,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn TransitionType.to_json(t: TransitionType) -> std.json.Value {
+    thirtyfour.protocol.val_str(t.as_str())
+}
+
+pub fn TransitionType.from_json(v: std.json.Value) -> TransitionType fails { Error } {
+    match v.as_str() {
+        .Some(s) => TransitionType.from_str(s),
+        .None => fail cdp_decode_err("TransitionType", "expected JSON string"),
+    }
+}
+
+/// Navigation type reported by `Page.frameNavigated`.
+@derive(std.Eq)
+pub enum NavigationType {
+    Navigation,
+    BackForwardCacheRestore,
+    Unknown(str),
+}
+
+pub fn NavigationType.as_str(n: NavigationType) -> str {
+    match n {
+        .Navigation => "Navigation",
+        .BackForwardCacheRestore => "BackForwardCacheRestore",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn NavigationType.from_str(s: str) -> NavigationType {
+    match s {
+        "Navigation" => .Navigation,
+        "BackForwardCacheRestore" => .BackForwardCacheRestore,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn NavigationType.to_json(n: NavigationType) -> std.json.Value {
+    thirtyfour.protocol.val_str(n.as_str())
+}
+
+pub fn NavigationType.from_json(v: std.json.Value) -> NavigationType fails { Error } {
+    match v.as_str() {
+        .Some(s) => NavigationType.from_str(s),
+        .None => fail cdp_decode_err("NavigationType", "expected JSON string"),
+    }
+}
+
+/// `Page.enable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct PageEnable {}
+
+pub fn PageEnable.method() -> str {
+    "Page.enable"
+}
+
+pub fn PageEnable.to_json(_c: PageEnable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn PageEnable.send(c: PageEnable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageEnable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Page.disable` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct PageDisable {}
+
+pub fn PageDisable.method() -> str {
+    "Page.disable"
+}
+
+pub fn PageDisable.to_json(_c: PageDisable) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn PageDisable.send(c: PageDisable) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageDisable.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Page.navigate` command.
+@derive(std.Eq)
+pub struct PageNavigate {
+    pub url: str,
+    pub referrer: Option<str> = .None,
+    pub transition_type: Option<TransitionType> = .None,
+    pub frame_id: Option<FrameId> = .None,
+}
+
+pub fn PageNavigate.new(url: str) -> PageNavigate {
+    PageNavigate { url: url.clone() }
+}
+
+pub fn PageNavigate.method() -> str {
+    "Page.navigate"
+}
+
+pub fn PageNavigate.to_json(c: PageNavigate) -> std.json.Value {
+    let b = std.json.object()
+    b.push("url", thirtyfour.protocol.val_str(c.url))
+    if c.referrer is .Some(r) {
+        b.push("referrer", thirtyfour.protocol.val_str(r))
+    }
+    if c.transition_type is .Some(tt) {
+        b.push("transitionType", tt.to_json())
+    }
+    if c.frame_id is .Some(fid) {
+        b.push("frameId", fid.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `Page.navigate`.
+@derive(std.Eq)
+pub struct NavigateResult {
+    pub frame_id: FrameId,
+    pub loader_id: Option<LoaderId> = .None,
+    pub error_text: Option<str> = .None,
+}
+
+pub fn NavigateResult.from_json(v: std.json.Value) -> NavigateResult fails { Error } {
+    let ctx: str = "Page.navigate"
+    cdp_req_obj(v, ctx)?
+    let loader_id: Option<LoaderId> = match cdp_opt_str(v, "loaderId", ctx)? {
+        .Some(s) => .Some(LoaderId.new(s)),
+        .None => .None,
+    }
+    NavigateResult {
+        frame_id: FrameId.new(cdp_req_str(v, "frameId", ctx)?),
+        loader_id: move loader_id,
+        error_text: cdp_opt_str(v, "errorText", ctx)?,
+    }
+}
+
+pub fn PageNavigate.send(c: PageNavigate) -> NavigateResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageNavigate.method(), c.to_json())?
+    NavigateResult.from_json(raw)?
+}
+
+/// `Page.reload` command.
+@derive(std.Eq)
+pub struct PageReload {
+    pub ignore_cache: Option<bool> = .None,
+    pub script_to_evaluate_on_load: Option<str> = .None,
+}
+
+pub fn PageReload.method() -> str {
+    "Page.reload"
+}
+
+pub fn PageReload.to_json(c: PageReload) -> std.json.Value {
+    let b = std.json.object()
+    if c.ignore_cache is .Some(ic) {
+        b.push("ignoreCache", thirtyfour.protocol.val_bool(ic))
+    }
+    if c.script_to_evaluate_on_load is .Some(sc) {
+        b.push("scriptToEvaluateOnLoad", thirtyfour.protocol.val_str(sc))
+    }
+    b.finish()
+}
+
+pub fn PageReload.send(c: PageReload) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageReload.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Page.captureScreenshot` command.
+@derive(std.Eq)
+pub struct PageCaptureScreenshot {
+    pub format: Option<ImageFormat> = .None,
+    pub quality: Option<u32> = .None,
+    pub capture_beyond_viewport: Option<bool> = .None,
+}
+
+pub fn PageCaptureScreenshot.method() -> str {
+    "Page.captureScreenshot"
+}
+
+pub fn PageCaptureScreenshot.to_json(c: PageCaptureScreenshot) -> std.json.Value {
+    let b = std.json.object()
+    if c.format is .Some(fmt) {
+        b.push("format", fmt.to_json())
+    }
+    if c.quality is .Some(q) {
+        b.push("quality", thirtyfour.protocol.val_u64(q.to_u64()))
+    }
+    if c.capture_beyond_viewport is .Some(cbv) {
+        b.push("captureBeyondViewport", thirtyfour.protocol.val_bool(cbv))
+    }
+    b.finish()
+}
+
+/// Response for `Page.captureScreenshot`.
+@derive(std.Eq)
+pub struct ScreenshotData {
+    pub data: str,
+}
+
+pub fn ScreenshotData.from_json(v: std.json.Value) -> ScreenshotData fails { Error } {
+    let ctx: str = "Page.captureScreenshot"
+    cdp_req_obj(v, ctx)?
+    ScreenshotData { data: cdp_req_str(v, "data", ctx)? }
+}
+
+pub fn PageCaptureScreenshot.send(c: PageCaptureScreenshot) -> ScreenshotData needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageCaptureScreenshot.method(), c.to_json())?
+    ScreenshotData.from_json(raw)?
+}
+
+/// `Page.printToPDF` command.
+@derive(Copy, std.Eq)
+pub struct PagePrintToPdf {
+    pub paper_width: Option<f64> = .None,
+    pub paper_height: Option<f64> = .None,
+    pub landscape: Option<bool> = .None,
+    pub display_header_footer: Option<bool> = .None,
+    pub print_background: Option<bool> = .None,
+    pub scale: Option<f64> = .None,
+}
+
+pub fn PagePrintToPdf.method() -> str {
+    "Page.printToPDF"
+}
+
+pub fn PagePrintToPdf.to_json(c: PagePrintToPdf) -> std.json.Value {
+    let b = std.json.object()
+    if c.paper_width is .Some(pw) {
+        b.push("paperWidth", thirtyfour.protocol.val_f64(pw))
+    }
+    if c.paper_height is .Some(ph) {
+        b.push("paperHeight", thirtyfour.protocol.val_f64(ph))
+    }
+    if c.landscape is .Some(l) {
+        b.push("landscape", thirtyfour.protocol.val_bool(l))
+    }
+    if c.display_header_footer is .Some(dhf) {
+        b.push("displayHeaderFooter", thirtyfour.protocol.val_bool(dhf))
+    }
+    if c.print_background is .Some(pb) {
+        b.push("printBackground", thirtyfour.protocol.val_bool(pb))
+    }
+    if c.scale is .Some(sc) {
+        b.push("scale", thirtyfour.protocol.val_f64(sc))
+    }
+    b.finish()
+}
+
+/// Response for `Page.printToPDF`.
+@derive(std.Eq)
+pub struct PdfData {
+    pub data: str,
+}
+
+pub fn PdfData.from_json(v: std.json.Value) -> PdfData fails { Error } {
+    let ctx: str = "Page.printToPDF"
+    cdp_req_obj(v, ctx)?
+    PdfData { data: cdp_req_str(v, "data", ctx)? }
+}
+
+pub fn PagePrintToPdf.send(c: PagePrintToPdf) -> PdfData needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PagePrintToPdf.method(), c.to_json())?
+    PdfData.from_json(raw)?
+}
+
+/// `Page.addScriptToEvaluateOnNewDocument` command.
+/// Wire key for `include_command_line_api` is SCREAMING `includeCommandLineAPI`.
+@derive(std.Eq)
+pub struct PageAddScriptToEvaluateOnNewDocument {
+    pub source: str,
+    pub world_name: Option<str> = .None,
+    pub include_command_line_api: Option<bool> = .None,
+}
+
+pub fn PageAddScriptToEvaluateOnNewDocument.method() -> str {
+    "Page.addScriptToEvaluateOnNewDocument"
+}
+
+pub fn PageAddScriptToEvaluateOnNewDocument.to_json(c: PageAddScriptToEvaluateOnNewDocument) -> std.json.Value {
+    let b = std.json.object()
+    b.push("source", thirtyfour.protocol.val_str(c.source))
+    if c.world_name is .Some(wn) {
+        b.push("worldName", thirtyfour.protocol.val_str(wn))
+    }
+    if c.include_command_line_api is .Some(api) {
+        b.push("includeCommandLineAPI", thirtyfour.protocol.val_bool(api))
+    }
+    b.finish()
+}
+
+/// Response for `Page.addScriptToEvaluateOnNewDocument`.
+@derive(std.Eq)
+pub struct AddedScript {
+    pub identifier: ScriptId,
+}
+
+pub fn AddedScript.from_json(v: std.json.Value) -> AddedScript fails { Error } {
+    let ctx: str = "Page.addScriptToEvaluateOnNewDocument"
+    cdp_req_obj(v, ctx)?
+    AddedScript { identifier: ScriptId.new(cdp_req_str(v, "identifier", ctx)?) }
+}
+
+pub fn PageAddScriptToEvaluateOnNewDocument.send(
+    c: PageAddScriptToEvaluateOnNewDocument,
+) -> AddedScript needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageAddScriptToEvaluateOnNewDocument.method(), c.to_json())?
+    AddedScript.from_json(raw)?
+}
+
+/// `Page.removeScriptToEvaluateOnNewDocument` command.
+@derive(std.Eq)
+pub struct PageRemoveScriptToEvaluateOnNewDocument {
+    pub identifier: ScriptId,
+}
+
+pub fn PageRemoveScriptToEvaluateOnNewDocument.method() -> str {
+    "Page.removeScriptToEvaluateOnNewDocument"
+}
+
+pub fn PageRemoveScriptToEvaluateOnNewDocument.to_json(
+    c: PageRemoveScriptToEvaluateOnNewDocument,
+) -> std.json.Value {
+    let b = std.json.object()
+    b.push("identifier", c.identifier.to_json())
+    b.finish()
+}
+
+pub fn PageRemoveScriptToEvaluateOnNewDocument.send(
+    c: PageRemoveScriptToEvaluateOnNewDocument,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageRemoveScriptToEvaluateOnNewDocument.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Page.setLifecycleEventsEnabled` command.
+@derive(Copy, std.Eq)
+pub struct PageSetLifecycleEventsEnabled {
+    pub enabled: bool,
+}
+
+pub fn PageSetLifecycleEventsEnabled.method() -> str {
+    "Page.setLifecycleEventsEnabled"
+}
+
+pub fn PageSetLifecycleEventsEnabled.to_json(c: PageSetLifecycleEventsEnabled) -> std.json.Value {
+    let b = std.json.object()
+    b.push("enabled", thirtyfour.protocol.val_bool(c.enabled))
+    b.finish()
+}
+
+pub fn PageSetLifecycleEventsEnabled.send(
+    c: PageSetLifecycleEventsEnabled,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageSetLifecycleEventsEnabled.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Page.frameNavigated` event.
+@derive(std.Eq)
+pub struct PageFrameNavigated {
+    pub frame: std.json.Value,
+    pub kind: Option<NavigationType> = .None,
+}
+
+pub fn PageFrameNavigated.method() -> str {
+    "Page.frameNavigated"
+}
+
+pub fn PageFrameNavigated.enable_method() -> Option<str> {
+    .Some("Page.enable")
+}
+
+pub fn PageFrameNavigated.from_json(v: std.json.Value) -> PageFrameNavigated fails { Error } {
+    let ctx: str = "Page.frameNavigated"
+    cdp_req_obj(v, ctx)?
+    let kind: Option<NavigationType> = match cdp_opt_str(v, "type", ctx)? {
+        .Some(s) => .Some(NavigationType.from_str(s)),
+        .None => .None,
+    }
+    PageFrameNavigated {
+        frame: cdp_req_val(v, "frame", ctx)?,
+        kind: move kind,
+    }
+}
+
+/// `Page.lifecycleEvent` event.
+@derive(std.Eq)
+pub struct PageLifecycleEvent {
+    pub frame_id: FrameId,
+    pub loader_id: LoaderId,
+    pub name: str,
+    pub timestamp: f64,
+}
+
+pub fn PageLifecycleEvent.method() -> str {
+    "Page.lifecycleEvent"
+}
+
+pub fn PageLifecycleEvent.enable_method() -> Option<str> {
+    .Some("Page.enable")
+}
+
+pub fn PageLifecycleEvent.from_json(v: std.json.Value) -> PageLifecycleEvent fails { Error } {
+    let ctx: str = "Page.lifecycleEvent"
+    cdp_req_obj(v, ctx)?
+    PageLifecycleEvent {
+        frame_id: FrameId.new(cdp_req_str(v, "frameId", ctx)?),
+        loader_id: LoaderId.new(cdp_req_str(v, "loaderId", ctx)?),
+        name: cdp_req_str(v, "name", ctx)?,
+        timestamp: cdp_req_f64(v, "timestamp", ctx)?,
+    }
+}
+
+/// `Page.loadEventFired` event.
+@derive(Copy, std.Eq)
+pub struct PageLoadEventFired {
+    pub timestamp: f64,
+}
+
+pub fn PageLoadEventFired.method() -> str {
+    "Page.loadEventFired"
+}
+
+pub fn PageLoadEventFired.enable_method() -> Option<str> {
+    .Some("Page.enable")
+}
+
+pub fn PageLoadEventFired.from_json(v: std.json.Value) -> PageLoadEventFired fails { Error } {
+    let ctx: str = "Page.loadEventFired"
+    cdp_req_obj(v, ctx)?
+    PageLoadEventFired { timestamp: cdp_req_f64(v, "timestamp", ctx)? }
+}
+
+/// Helper: invoke `Page.enable`.
+pub fn page_enable() needs { Transport } fails { Error } {
+    let _ = (PageEnable {}).send()?
+}
+
+/// Helper: invoke `Page.disable`.
+pub fn page_disable() needs { Transport } fails { Error } {
+    let _ = (PageDisable {}).send()?
+}
+
+/// Helper: invoke `Page.navigate`.
+pub fn page_navigate(url: str) -> NavigateResult needs { Transport } fails { Error } {
+    PageNavigate.new(url).send()?
+}
+
+/// Helper: invoke `Page.reload`.
+pub fn page_reload() needs { Transport } fails { Error } {
+    let _ = (PageReload {}).send()?
+}
+
+/// Helper: invoke `Page.captureScreenshot` and return base64 string.
+pub fn page_capture_screenshot_base64() -> str needs { Transport } fails { Error } {
+    let r = (PageCaptureScreenshot {}).send()?
+    r.data
+}
+
+/// Helper: invoke `Page.printToPDF` and return base64 string.
+pub fn page_print_to_pdf_base64() -> str needs { Transport } fails { Error } {
+    let r = (PagePrintToPdf {}).send()?
+    r.data
+}
+
+/// Helper: invoke `Page.addScriptToEvaluateOnNewDocument`.
+pub fn page_add_script_to_evaluate_on_new_document(source: str) -> ScriptId needs { Transport } fails { Error } {
+    let r = (PageAddScriptToEvaluateOnNewDocument { source: source.clone() }).send()?
+    r.identifier
+}
+
+/// Helper: invoke `Page.removeScriptToEvaluateOnNewDocument`.
+pub fn page_remove_script_to_evaluate_on_new_document(identifier: ScriptId) needs { Transport } fails { Error } {
+    let _ = (PageRemoveScriptToEvaluateOnNewDocument { identifier: identifier.clone() }).send()?
+}
+
+/// Helper: invoke `Page.setLifecycleEventsEnabled`.
+pub fn page_set_lifecycle_events_enabled(enabled: bool) needs { Transport } fails { Error } {
+    let _ = (PageSetLifecycleEventsEnabled { enabled }).send()?
+}

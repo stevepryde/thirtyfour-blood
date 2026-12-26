@@ -1,3 +1,198 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 namespace thirtyfour.cdp
 
 pub const CDP_MODULE_READY: bool = true
+
+priv fn cdp_decode_err(ctx: str, detail: str) -> Error {
+    Error {
+        command: ctx.clone(),
+        code: -32603i32,
+        message: detail.clone(),
+        data: .None,
+    }
+}
+
+priv fn cdp_req_obj(v: std.json.Value, ctx: str) fails { Error } {
+    if !v.is_object() {
+        fail cdp_decode_err(ctx, "expected JSON object")
+    }
+}
+
+priv fn cdp_req_str(v: std.json.Value, key: str, ctx: str) -> str fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_str() {
+            .Some(s) => move s,
+            .None => fail cdp_decode_err(ctx, "field '$key' must be a string"),
+        },
+        .None => fail cdp_decode_err(ctx, "missing required string field '$key'"),
+    }
+}
+
+priv fn cdp_opt_str(v: std.json.Value, key: str, ctx: str) -> Option<str> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_str() is .Some(s) {
+                .Some(move s)
+            } else {
+                fail cdp_decode_err(ctx, "field '$key' must be a string")
+            }
+        },
+    }
+}
+
+priv fn cdp_str_or_empty(v: std.json.Value, key: str, ctx: str) -> str fails { Error } {
+    match cdp_opt_str(v, key, ctx)? {
+        .Some(s) => move s,
+        .None => "",
+    }
+}
+
+priv fn cdp_req_bool(v: std.json.Value, key: str, ctx: str) -> bool fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_bool() {
+            .Some(b) => b,
+            .None => fail cdp_decode_err(ctx, "field '$key' must be a boolean"),
+        },
+        .None => fail cdp_decode_err(ctx, "missing required boolean field '$key'"),
+    }
+}
+
+priv fn cdp_opt_bool(v: std.json.Value, key: str, ctx: str) -> Option<bool> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_bool() is .Some(b) {
+                .Some(b)
+            } else {
+                fail cdp_decode_err(ctx, "field '$key' must be a boolean")
+            }
+        },
+    }
+}
+
+priv fn cdp_req_f64(v: std.json.Value, key: str, ctx: str) -> f64 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_f64() {
+            .Some(n) => n,
+            .None => fail cdp_decode_err(ctx, "field '$key' must be a number"),
+        },
+        .None => fail cdp_decode_err(ctx, "missing required numeric field '$key'"),
+    }
+}
+
+priv fn cdp_req_i64(v: std.json.Value, key: str, ctx: str) -> i64 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_i64() {
+            .Some(n) => n,
+            .None => fail cdp_decode_err(ctx, "field '$key' must be an integer"),
+        },
+        .None => fail cdp_decode_err(ctx, "missing required integer field '$key'"),
+    }
+}
+
+priv fn cdp_opt_i64(v: std.json.Value, key: str, ctx: str) -> Option<i64> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else if fv.as_i64() is .Some(n) {
+                .Some(n)
+            } else {
+                fail cdp_decode_err(ctx, "field '$key' must be an integer")
+            }
+        },
+    }
+}
+
+priv fn cdp_checked_i32(n: i64, key: str, ctx: str) -> i32 fails { Error } {
+    if n < std.i32.MIN.to_i64() || n > std.i32.MAX.to_i64() {
+        fail cdp_decode_err(ctx, "field '$key' out of i32 range: $n")
+    }
+    n.to_i32()
+}
+
+priv fn cdp_req_i32(v: std.json.Value, key: str, ctx: str) -> i32 fails { Error } {
+    let n: i64 = cdp_req_i64(v, key, ctx)?
+    cdp_checked_i32(n, key, ctx)?
+}
+
+priv fn cdp_checked_u32_from_view(fv: view std.json.Value, key: str, ctx: str) -> u32 fails { Error } {
+    if fv.as_u64() is .Some(n) {
+        if n <= std.u32.MAX_U64 {
+            return n.to_u32()
+        }
+        fail cdp_decode_err(ctx, "field '$key' out of u32 range: $n")
+    }
+    fail cdp_decode_err(ctx, "field '$key' must be a non-negative 32-bit integer")
+}
+
+priv fn cdp_req_u32(v: std.json.Value, key: str, ctx: str) -> u32 fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => cdp_checked_u32_from_view(fv, key, ctx)?,
+        .None => fail cdp_decode_err(ctx, "missing required u32 field '$key'"),
+    }
+}
+
+priv fn cdp_opt_u32(v: std.json.Value, key: str, ctx: str) -> Option<u32> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else {
+                .Some(cdp_checked_u32_from_view(fv, key, ctx)?)
+            }
+        },
+    }
+}
+
+priv fn cdp_req_val(v: std.json.Value, key: str, ctx: str) -> std.json.Value fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => fv.to_owned(),
+        .None => fail cdp_decode_err(ctx, "missing required field '$key'"),
+    }
+}
+
+priv fn cdp_opt_val(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                .None
+            } else {
+                .Some(fv.to_owned())
+            }
+        },
+    }
+}
+
+priv fn cdp_opt_str_list(v: std.json.Value, key: str, ctx: str) -> Option<Vec<str>> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => {
+            if fv.is_null() {
+                return .None
+            }
+            if !fv.is_array() {
+                fail cdp_decode_err(ctx, "field '$key' must be an array of strings")
+            }
+            let out: Vec<str> = Vec.new<str>()
+            for i in 0u64..fv.len() {
+                match fv.at_view(i) {
+                    .Some(elem) => match elem.as_str() {
+                        .Some(s) => out.push(move s),
+                        .None => fail cdp_decode_err(ctx, "field '$key' element $i must be a string"),
+                    },
+                    .None => fail cdp_decode_err(ctx, "field '$key' missing element $i"),
+                }
+            }
+            .Some(move out)
+        },
+    }
+}

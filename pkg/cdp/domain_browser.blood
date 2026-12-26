@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Download policy for `Browser.setDownloadBehavior`.
+@derive(std.Eq)
+pub enum DownloadBehavior {
+    Deny,
+    Allow,
+    AllowAndName,
+    Default,
+    Unknown(str),
+}
+
+pub fn DownloadBehavior.as_str(b: DownloadBehavior) -> str {
+    match b {
+        .Deny => "deny",
+        .Allow => "allow",
+        .AllowAndName => "allowAndName",
+        .Default => "default",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn DownloadBehavior.from_str(s: str) -> DownloadBehavior {
+    match s {
+        "deny" => .Deny,
+        "allow" => .Allow,
+        "allowAndName" => .AllowAndName,
+        "default" => .Default,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn DownloadBehavior.to_json(b: DownloadBehavior) -> std.json.Value {
+    thirtyfour.protocol.val_str(b.as_str())
+}
+
+pub fn DownloadBehavior.from_json(v: std.json.Value) -> DownloadBehavior fails { Error } {
+    match v.as_str() {
+        .Some(s) => DownloadBehavior.from_str(s),
+        .None => fail cdp_decode_err("DownloadBehavior", "expected JSON string"),
+    }
+}
+
+/// `Browser.getVersion` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct BrowserGetVersion {}
+
+pub fn BrowserGetVersion.method() -> str {
+    "Browser.getVersion"
+}
+
+pub fn BrowserGetVersion.to_json(_c: BrowserGetVersion) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `Browser.getVersion`.
+@derive(std.Eq)
+pub struct VersionInfo {
+    pub protocol_version: str,
+    pub product: str,
+    pub revision: str,
+    pub user_agent: str,
+    pub js_version: str,
+}
+
+pub fn VersionInfo.from_json(v: std.json.Value) -> VersionInfo fails { Error } {
+    let ctx: str = "Browser.getVersion"
+    cdp_req_obj(v, ctx)?
+    VersionInfo {
+        protocol_version: cdp_req_str(v, "protocolVersion", ctx)?,
+        product: cdp_req_str(v, "product", ctx)?,
+        revision: cdp_req_str(v, "revision", ctx)?,
+        user_agent: cdp_req_str(v, "userAgent", ctx)?,
+        js_version: cdp_req_str(v, "jsVersion", ctx)?,
+    }
+}
+
+pub fn BrowserGetVersion.send(c: BrowserGetVersion) -> VersionInfo needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserGetVersion.method(), c.to_json())?
+    VersionInfo.from_json(raw)?
+}
+
+/// `Browser.close` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct BrowserClose {}
+
+pub fn BrowserClose.method() -> str {
+    "Browser.close"
+}
+
+pub fn BrowserClose.to_json(_c: BrowserClose) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+pub fn BrowserClose.send(c: BrowserClose) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserClose.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Browser.setDownloadBehavior` command.
+@derive(std.Eq)
+pub struct BrowserSetDownloadBehavior {
+    pub behavior: DownloadBehavior,
+    pub browser_context_id: Option<str> = .None,
+    pub download_path: Option<str> = .None,
+    pub events_enabled: Option<bool> = .None,
+}
+
+pub fn BrowserSetDownloadBehavior.method() -> str {
+    "Browser.setDownloadBehavior"
+}
+
+pub fn BrowserSetDownloadBehavior.to_json(c: BrowserSetDownloadBehavior) -> std.json.Value {
+    let b = std.json.object()
+    b.push("behavior", c.behavior.to_json())
+    if c.browser_context_id is .Some(id) {
+        b.push("browserContextId", thirtyfour.protocol.val_str(id))
+    }
+    if c.download_path is .Some(path) {
+        b.push("downloadPath", thirtyfour.protocol.val_str(path))
+    }
+    if c.events_enabled is .Some(ev) {
+        b.push("eventsEnabled", thirtyfour.protocol.val_bool(ev))
+    }
+    b.finish()
+}
+
+pub fn BrowserSetDownloadBehavior.send(c: BrowserSetDownloadBehavior) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserSetDownloadBehavior.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `Browser.getVersion` over `Transport`.
+pub fn browser_get_version() -> VersionInfo needs { Transport } fails { Error } {
+    (BrowserGetVersion {}).send()?
+}
+
+/// Helper: invoke `Browser.close` over `Transport`.
+pub fn browser_close() needs { Transport } fails { Error } {
+    let _ = (BrowserClose {}).send()?
+}
+
+/// Helper: invoke `Browser.setDownloadBehavior` over `Transport`.
+pub fn browser_set_download_behavior(
+    behavior: DownloadBehavior,
+    download_path: Option<str>,
+) needs { Transport } fails { Error } {
+    let cmd = BrowserSetDownloadBehavior {
+        behavior: behavior.clone(),
+        browser_context_id: .None,
+        download_path: download_path.clone(),
+        events_enabled: .None,
+    }
+    let _ = cmd.send()?
+}

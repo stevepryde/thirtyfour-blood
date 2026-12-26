@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// Type of synthetic keyboard event for `Input.dispatchKeyEvent`.
+@derive(std.Eq)
+pub enum KeyEventType {
+    KeyDown,
+    KeyUp,
+    RawKeyDown,
+    Char,
+    Unknown(str),
+}
+
+pub fn KeyEventType.as_str(k: KeyEventType) -> str {
+    match k {
+        .KeyDown => "keyDown",
+        .KeyUp => "keyUp",
+        .RawKeyDown => "rawKeyDown",
+        .Char => "char",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn KeyEventType.from_str(s: str) -> KeyEventType {
+    match s {
+        "keyDown" => .KeyDown,
+        "keyUp" => .KeyUp,
+        "rawKeyDown" => .RawKeyDown,
+        "char" => .Char,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn KeyEventType.to_json(k: KeyEventType) -> std.json.Value {
+    thirtyfour.protocol.val_str(k.as_str())
+}
+
+pub fn KeyEventType.from_json(v: std.json.Value) -> KeyEventType fails { Error } {
+    match v.as_str() {
+        .Some(s) => KeyEventType.from_str(s),
+        .None => fail cdp_decode_err("KeyEventType", "expected JSON string"),
+    }
+}
+
+/// Type of synthetic mouse event for `Input.dispatchMouseEvent`.
+@derive(std.Eq)
+pub enum MouseEventType {
+    MousePressed,
+    MouseReleased,
+    MouseMoved,
+    MouseWheel,
+    Unknown(str),
+}
+
+pub fn MouseEventType.as_str(m: MouseEventType) -> str {
+    match m {
+        .MousePressed => "mousePressed",
+        .MouseReleased => "mouseReleased",
+        .MouseMoved => "mouseMoved",
+        .MouseWheel => "mouseWheel",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn MouseEventType.from_str(s: str) -> MouseEventType {
+    match s {
+        "mousePressed" => .MousePressed,
+        "mouseReleased" => .MouseReleased,
+        "mouseMoved" => .MouseMoved,
+        "mouseWheel" => .MouseWheel,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn MouseEventType.to_json(m: MouseEventType) -> std.json.Value {
+    thirtyfour.protocol.val_str(m.as_str())
+}
+
+pub fn MouseEventType.from_json(v: std.json.Value) -> MouseEventType fails { Error } {
+    match v.as_str() {
+        .Some(s) => MouseEventType.from_str(s),
+        .None => fail cdp_decode_err("MouseEventType", "expected JSON string"),
+    }
+}
+
+/// Mouse button identifier for `Input.dispatchMouseEvent`.
+@derive(std.Eq)
+pub enum MouseButton {
+    None,
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+    Unknown(str),
+}
+
+pub fn MouseButton.as_str(b: MouseButton) -> str {
+    match b {
+        .None => "none",
+        .Left => "left",
+        .Middle => "middle",
+        .Right => "right",
+        .Back => "back",
+        .Forward => "forward",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn MouseButton.from_str(s: str) -> MouseButton {
+    match s {
+        "none" => .None,
+        "left" => .Left,
+        "middle" => .Middle,
+        "right" => .Right,
+        "back" => .Back,
+        "forward" => .Forward,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn MouseButton.to_json(b: MouseButton) -> std.json.Value {
+    thirtyfour.protocol.val_str(b.as_str())
+}
+
+pub fn MouseButton.from_json(v: std.json.Value) -> MouseButton fails { Error } {
+    match v.as_str() {
+        .Some(s) => MouseButton.from_str(s),
+        .None => fail cdp_decode_err("MouseButton", "expected JSON string"),
+    }
+}
+
+/// `Input.dispatchKeyEvent` command.
+@derive(std.Eq)
+pub struct InputDispatchKeyEvent {
+    pub kind: KeyEventType,
+    pub modifiers: Option<u32> = .None,
+    pub text: Option<str> = .None,
+    pub unmodified_text: Option<str> = .None,
+    pub key: Option<str> = .None,
+    pub code: Option<str> = .None,
+    pub native_virtual_key_code: Option<i32> = .None,
+    pub windows_virtual_key_code: Option<i32> = .None,
+    pub auto_repeat: Option<bool> = .None,
+    pub is_keypad: Option<bool> = .None,
+    pub is_system_key: Option<bool> = .None,
+}
+
+pub fn InputDispatchKeyEvent.method() -> str {
+    "Input.dispatchKeyEvent"
+}
+
+pub fn InputDispatchKeyEvent.to_json(c: InputDispatchKeyEvent) -> std.json.Value {
+    let b = std.json.object()
+    b.push("type", c.kind.to_json())
+    if c.modifiers is .Some(m) {
+        b.push("modifiers", thirtyfour.protocol.val_u64(m.to_u64()))
+    }
+    if c.text is .Some(t) {
+        b.push("text", thirtyfour.protocol.val_str(t))
+    }
+    if c.unmodified_text is .Some(ut) {
+        b.push("unmodifiedText", thirtyfour.protocol.val_str(ut))
+    }
+    if c.key is .Some(k) {
+        b.push("key", thirtyfour.protocol.val_str(k))
+    }
+    if c.code is .Some(cd) {
+        b.push("code", thirtyfour.protocol.val_str(cd))
+    }
+    if c.native_virtual_key_code is .Some(nvk) {
+        b.push("nativeVirtualKeyCode", thirtyfour.protocol.val_i64(nvk.to_i64()))
+    }
+    if c.windows_virtual_key_code is .Some(wvk) {
+        b.push("windowsVirtualKeyCode", thirtyfour.protocol.val_i64(wvk.to_i64()))
+    }
+    if c.auto_repeat is .Some(ar) {
+        b.push("autoRepeat", thirtyfour.protocol.val_bool(ar))
+    }
+    if c.is_keypad is .Some(kp) {
+        b.push("isKeypad", thirtyfour.protocol.val_bool(kp))
+    }
+    if c.is_system_key is .Some(sk) {
+        b.push("isSystemKey", thirtyfour.protocol.val_bool(sk))
+    }
+    b.finish()
+}
+
+pub fn InputDispatchKeyEvent.send(c: InputDispatchKeyEvent) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(InputDispatchKeyEvent.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Input.dispatchMouseEvent` command.
+@derive(std.Eq)
+pub struct InputDispatchMouseEvent {
+    pub kind: MouseEventType,
+    pub x: f64,
+    pub y: f64,
+    pub modifiers: Option<u32> = .None,
+    pub button: Option<MouseButton> = .None,
+    pub click_count: Option<u32> = .None,
+    pub delta_x: Option<f64> = .None,
+    pub delta_y: Option<f64> = .None,
+}
+
+pub fn InputDispatchMouseEvent.method() -> str {
+    "Input.dispatchMouseEvent"
+}
+
+pub fn InputDispatchMouseEvent.to_json(c: InputDispatchMouseEvent) -> std.json.Value {
+    let b = std.json.object()
+    b.push("type", c.kind.to_json())
+    b.push("x", thirtyfour.protocol.val_f64(c.x))
+    b.push("y", thirtyfour.protocol.val_f64(c.y))
+    if c.modifiers is .Some(m) {
+        b.push("modifiers", thirtyfour.protocol.val_u64(m.to_u64()))
+    }
+    if c.button is .Some(btn) {
+        b.push("button", btn.to_json())
+    }
+    if c.click_count is .Some(cc) {
+        b.push("clickCount", thirtyfour.protocol.val_u64(cc.to_u64()))
+    }
+    if c.delta_x is .Some(dx) {
+        b.push("deltaX", thirtyfour.protocol.val_f64(dx))
+    }
+    if c.delta_y is .Some(dy) {
+        b.push("deltaY", thirtyfour.protocol.val_f64(dy))
+    }
+    b.finish()
+}
+
+pub fn InputDispatchMouseEvent.send(c: InputDispatchMouseEvent) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(InputDispatchMouseEvent.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Input.insertText` command.
+@derive(std.Eq)
+pub struct InputInsertText {
+    pub text: str,
+}
+
+pub fn InputInsertText.method() -> str {
+    "Input.insertText"
+}
+
+pub fn InputInsertText.to_json(c: InputInsertText) -> std.json.Value {
+    let b = std.json.object()
+    b.push("text", thirtyfour.protocol.val_str(c.text))
+    b.finish()
+}
+
+pub fn InputInsertText.send(c: InputInsertText) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(InputInsertText.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `Input.insertText`.
+pub fn input_insert_text(text: str) needs { Transport } fails { Error } {
+    let _ = (InputInsertText { text: text.clone() }).send()?
+}
