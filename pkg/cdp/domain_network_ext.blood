@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// SameSite attribute of a browser cookie (`Network.CookieSameSite`).
+@derive(std.Eq)
+pub enum CookieSameSite {
+    Strict,
+    Lax,
+    None,
+    Unknown(str),
+}
+
+pub fn CookieSameSite.as_str(s: CookieSameSite) -> str {
+    match s {
+        .Strict => "Strict",
+        .Lax => "Lax",
+        .None => "None",
+        .Unknown(u) => u.clone(),
+    }
+}
+
+pub fn CookieSameSite.from_str(s: str) -> CookieSameSite {
+    match s {
+        "Strict" => .Strict,
+        "Lax" => .Lax,
+        "None" => .None,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn CookieSameSite.to_json(s: CookieSameSite) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+pub fn CookieSameSite.from_json(v: std.json.Value) -> CookieSameSite fails { Error } {
+    match v.as_str() {
+        .Some(s) => CookieSameSite.from_str(s),
+        .None => fail cdp_decode_err("CookieSameSite", "expected JSON string"),
+    }
+}
+
+/// Priority of a browser cookie (`Network.CookiePriority`).
+@derive(std.Eq)
+pub enum CookiePriority {
+    Low,
+    Medium,
+    High,
+    Unknown(str),
+}
+
+pub fn CookiePriority.as_str(p: CookiePriority) -> str {
+    match p {
+        .Low => "Low",
+        .Medium => "Medium",
+        .High => "High",
+        .Unknown(u) => u.clone(),
+    }
+}
+
+pub fn CookiePriority.from_str(s: str) -> CookiePriority {
+    match s {
+        "Low" => .Low,
+        "Medium" => .Medium,
+        "High" => .High,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn CookiePriority.to_json(p: CookiePriority) -> std.json.Value {
+    thirtyfour.protocol.val_str(p.as_str())
+}
+
+/// Source scheme of a browser cookie (`Network.CookieSourceScheme`).
+@derive(std.Eq)
+pub enum CookieSourceScheme {
+    Unset,
+    NonSecure,
+    Secure,
+    Unknown(str),
+}
+
+pub fn CookieSourceScheme.as_str(s: CookieSourceScheme) -> str {
+    match s {
+        .Unset => "Unset",
+        .NonSecure => "NonSecure",
+        .Secure => "Secure",
+        .Unknown(u) => u.clone(),
+    }
+}
+
+pub fn CookieSourceScheme.from_str(s: str) -> CookieSourceScheme {
+    match s {
+        "Unset" => .Unset,
+        "NonSecure" => .NonSecure,
+        "Secure" => .Secure,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn CookieSourceScheme.to_json(s: CookieSourceScheme) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+/// Browser cookie returned by `Network.getCookies` (`Network.Cookie`).
+@derive(std.Eq)
+pub struct Cookie {
+    pub name: str,
+    pub value: str,
+    pub domain: str,
+    pub path: str,
+    pub expires: f64,
+    pub size: i64,
+    pub http_only: bool,
+    pub secure: bool,
+    pub session: bool,
+    pub same_site: Option<CookieSameSite> = .None,
+    pub priority: Option<CookiePriority> = .None,
+    pub source_scheme: Option<CookieSourceScheme> = .None,
+    pub source_port: Option<i64> = .None,
+    pub partition_key: Option<std.json.Value> = .None,
+}
+
+pub fn Cookie.from_json(v: std.json.Value) -> Cookie fails { Error } {
+    let ctx: str = "Network.Cookie"
+    cdp_req_obj(v, ctx)?
+    let same_site: Option<CookieSameSite> = match cdp_opt_str(v, "sameSite", ctx)? {
+        .Some(s) => .Some(CookieSameSite.from_str(s)),
+        .None => .None,
+    }
+    let priority: Option<CookiePriority> = match cdp_opt_str(v, "priority", ctx)? {
+        .Some(p) => .Some(CookiePriority.from_str(p)),
+        .None => .None,
+    }
+    let source_scheme: Option<CookieSourceScheme> = match cdp_opt_str(v, "sourceScheme", ctx)? {
+        .Some(sc) => .Some(CookieSourceScheme.from_str(sc)),
+        .None => .None,
+    }
+    let source_port: Option<i64> = cdp_opt_i64(v, "sourcePort", ctx)?
+    let partition_key: Option<std.json.Value> = cdp_opt_val(v, "partitionKey")
+    Cookie {
+        name: cdp_req_str(v, "name", ctx)?,
+        value: cdp_req_str(v, "value", ctx)?,
+        domain: cdp_req_str(v, "domain", ctx)?,
+        path: cdp_req_str(v, "path", ctx)?,
+        expires: cdp_req_f64(v, "expires", ctx)?,
+        size: cdp_req_i64(v, "size", ctx)?,
+        http_only: cdp_req_bool(v, "httpOnly", ctx)?,
+        secure: cdp_req_bool(v, "secure", ctx)?,
+        session: cdp_req_bool(v, "session", ctx)?,
+        same_site: move same_site,
+        priority: move priority,
+        source_scheme: move source_scheme,
+        source_port,
+        partition_key: move partition_key,
+    }
+}
+
+/// `Network.getCookies` command.
+@derive(std.Eq)
+pub struct NetworkGetCookies {
+    pub urls: Option<Vec<str>> = .None,
+}
+
+pub fn NetworkGetCookies.method() -> str {
+    "Network.getCookies"
+}
+
+pub fn NetworkGetCookies.to_json(c: NetworkGetCookies) -> std.json.Value {
+    let b = std.json.object()
+    if c.urls is .Some(urls) {
+        b.push("urls", thirtyfour.protocol.val_str_list(urls))
+    }
+    b.finish()
+}
+
+/// Response for `Network.getCookies`.
+@derive(std.Eq)
+pub struct GetCookiesResult {
+    pub cookies: Vec<Cookie>,
+}
+
+pub fn GetCookiesResult.from_json(v: std.json.Value) -> GetCookiesResult fails { Error } {
+    let ctx: str = "Network.getCookies"
+    cdp_req_obj(v, ctx)?
+    let arr_view = match v.get_view("cookies") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'cookies'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'cookies' must be an array")
+    }
+    let out: Vec<Cookie> = Vec.new<Cookie>()
+    for i in 0u64..arr_view.len() {
+        match arr_view.at_view(i) {
+            .Some(elem) => out.push(Cookie.from_json(elem.to_owned())?),
+            .None => fail cdp_decode_err(ctx, "field 'cookies' missing element $i"),
+        }
+    }
+    GetCookiesResult { cookies: move out }
+}
+
+pub fn NetworkGetCookies.send(c: NetworkGetCookies) -> GetCookiesResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkGetCookies.method(), c.to_json())?
+    GetCookiesResult.from_json(raw)?
+}
+
+/// `Network.setCookie` command.
+@derive(std.Eq)
+pub struct NetworkSetCookie {
+    pub name: str,
+    pub value: str,
+    pub url: Option<str> = .None,
+    pub domain: Option<str> = .None,
+    pub path: Option<str> = .None,
+    pub secure: Option<bool> = .None,
+    pub http_only: Option<bool> = .None,
+    pub same_site: Option<CookieSameSite> = .None,
+    pub expires: Option<f64> = .None,
+    pub priority: Option<CookiePriority> = .None,
+    pub source_scheme: Option<CookieSourceScheme> = .None,
+    pub source_port: Option<i64> = .None,
+    pub partition_key: Option<std.json.Value> = .None,
+}
+
+pub fn NetworkSetCookie.method() -> str {
+    "Network.setCookie"
+}
+
+pub fn NetworkSetCookie.to_json(c: NetworkSetCookie) -> std.json.Value {
+    let b = std.json.object()
+    b.push("name", thirtyfour.protocol.val_str(c.name))
+    b.push("value", thirtyfour.protocol.val_str(c.value))
+    if c.url is .Some(u) {
+        b.push("url", thirtyfour.protocol.val_str(u))
+    }
+    if c.domain is .Some(d) {
+        b.push("domain", thirtyfour.protocol.val_str(d))
+    }
+    if c.path is .Some(p) {
+        b.push("path", thirtyfour.protocol.val_str(p))
+    }
+    if c.secure is .Some(sec) {
+        b.push("secure", thirtyfour.protocol.val_bool(sec))
+    }
+    if c.http_only is .Some(ho) {
+        b.push("httpOnly", thirtyfour.protocol.val_bool(ho))
+    }
+    if c.same_site is .Some(ss) {
+        b.push("sameSite", ss.to_json())
+    }
+    if c.expires is .Some(exp) {
+        b.push("expires", thirtyfour.protocol.val_f64(exp))
+    }
+    if c.priority is .Some(pr) {
+        b.push("priority", pr.to_json())
+    }
+    if c.source_scheme is .Some(sc) {
+        b.push("sourceScheme", sc.to_json())
+    }
+    if c.source_port is .Some(sp) {
+        b.push("sourcePort", thirtyfour.protocol.val_i64(sp))
+    }
+    if c.partition_key is .Some(pk) {
+        b.push("partitionKey", pk)
+    }
+    b.finish()
+}
+
+/// Response for `Network.setCookie`.
+@derive(Copy, std.Eq)
+pub struct SetCookieResult {
+    pub success: bool,
+}
+
+pub fn SetCookieResult.from_json(v: std.json.Value) -> SetCookieResult fails { Error } {
+    let ctx: str = "Network.setCookie"
+    cdp_req_obj(v, ctx)?
+    SetCookieResult { success: cdp_req_bool(v, "success", ctx)? }
+}
+
+pub fn NetworkSetCookie.send(c: NetworkSetCookie) -> SetCookieResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkSetCookie.method(), c.to_json())?
+    SetCookieResult.from_json(raw)?
+}
+
+/// `Network.deleteCookies` command.
+@derive(std.Eq)
+pub struct NetworkDeleteCookies {
+    pub name: str,
+    pub url: Option<str> = .None,
+    pub domain: Option<str> = .None,
+    pub path: Option<str> = .None,
+    pub partition_key: Option<std.json.Value> = .None,
+}
+
+pub fn NetworkDeleteCookies.method() -> str {
+    "Network.deleteCookies"
+}
+
+pub fn NetworkDeleteCookies.to_json(c: NetworkDeleteCookies) -> std.json.Value {
+    let b = std.json.object()
+    b.push("name", thirtyfour.protocol.val_str(c.name))
+    if c.url is .Some(u) {
+        b.push("url", thirtyfour.protocol.val_str(u))
+    }
+    if c.domain is .Some(d) {
+        b.push("domain", thirtyfour.protocol.val_str(d))
+    }
+    if c.path is .Some(p) {
+        b.push("path", thirtyfour.protocol.val_str(p))
+    }
+    if c.partition_key is .Some(pk) {
+        b.push("partitionKey", pk)
+    }
+    b.finish()
+}
+
+pub fn NetworkDeleteCookies.send(c: NetworkDeleteCookies) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(NetworkDeleteCookies.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `Network.getCookies`.
+pub fn network_get_cookies(urls: Option<Vec<str>>) -> Vec<Cookie> needs { Transport } fails { Error } {
+    let r = (NetworkGetCookies { urls: urls.clone() }).send()?
+    r.cookies
+}
+
+/// Helper: invoke `Network.setCookie`.
+pub fn network_set_cookie(cmd: NetworkSetCookie) -> bool needs { Transport } fails { Error } {
+    let r = cmd.send()?
+    r.success
+}
+
+/// Helper: invoke `Network.deleteCookies`.
+pub fn network_delete_cookies(cmd: NetworkDeleteCookies) needs { Transport } fails { Error } {
+    let _ = cmd.send()?
+}

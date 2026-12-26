@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// JavaScript dialog type (`Page.DialogType`).
+@derive(std.Eq)
+pub enum DialogType {
+    Alert,
+    Confirm,
+    Prompt,
+    Beforeunload,
+    Unknown(str),
+}
+
+pub fn DialogType.as_str(d: DialogType) -> str {
+    match d {
+        .Alert => "alert",
+        .Confirm => "confirm",
+        .Prompt => "prompt",
+        .Beforeunload => "beforeunload",
+        .Unknown(s) => s.clone(),
+    }
+}
+
+pub fn DialogType.from_str(s: str) -> DialogType {
+    match s {
+        "alert" => .Alert,
+        "confirm" => .Confirm,
+        "prompt" => .Prompt,
+        "beforeunload" => .Beforeunload,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn DialogType.to_json(d: DialogType) -> std.json.Value {
+    thirtyfour.protocol.val_str(d.as_str())
+}
+
+pub fn DialogType.from_json(v: std.json.Value) -> DialogType fails { Error } {
+    match v.as_str() {
+        .Some(s) => DialogType.from_str(s),
+        .None => fail cdp_decode_err("DialogType", "expected JSON string"),
+    }
+}
+
+/// Viewport clip rectangle for `Page.captureScreenshot` (`Page.Viewport`).
+@derive(Copy, std.Eq)
+pub struct ViewportClip {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64 = 1.0f64,
+}
+
+pub fn ViewportClip.to_json(c: ViewportClip) -> std.json.Value {
+    let b = std.json.object()
+    b.push("x", thirtyfour.protocol.val_f64(c.x))
+    b.push("y", thirtyfour.protocol.val_f64(c.y))
+    b.push("width", thirtyfour.protocol.val_f64(c.width))
+    b.push("height", thirtyfour.protocol.val_f64(c.height))
+    b.push("scale", thirtyfour.protocol.val_f64(c.scale))
+    b.finish()
+}
+
+pub fn ViewportClip.from_json(v: std.json.Value) -> ViewportClip fails { Error } {
+    let ctx: str = "Page.Viewport"
+    cdp_req_obj(v, ctx)?
+    ViewportClip {
+        x: cdp_req_f64(v, "x", ctx)?,
+        y: cdp_req_f64(v, "y", ctx)?,
+        width: cdp_req_f64(v, "width", ctx)?,
+        height: cdp_req_f64(v, "height", ctx)?,
+        scale: cdp_req_f64(v, "scale", ctx)?,
+    }
+}
+
+/// `Page.handleJavaScriptDialog` command.
+@derive(std.Eq)
+pub struct PageHandleJavaScriptDialog {
+    pub accept: bool,
+    pub prompt_text: Option<str> = .None,
+}
+
+pub fn PageHandleJavaScriptDialog.method() -> str {
+    "Page.handleJavaScriptDialog"
+}
+
+pub fn PageHandleJavaScriptDialog.to_json(c: PageHandleJavaScriptDialog) -> std.json.Value {
+    let b = std.json.object()
+    b.push("accept", thirtyfour.protocol.val_bool(c.accept))
+    if c.prompt_text is .Some(pt) {
+        b.push("promptText", thirtyfour.protocol.val_str(pt))
+    }
+    b.finish()
+}
+
+pub fn PageHandleJavaScriptDialog.send(
+    c: PageHandleJavaScriptDialog,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageHandleJavaScriptDialog.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Navigation history entry (`Page.NavigationEntry`). Preserves SCREAMING `userTypedURL`.
+@derive(std.Eq)
+pub struct NavigationEntry {
+    pub id: i64,
+    pub url: str,
+    pub user_typed_url: str,
+    pub title: str,
+    pub transition_type: TransitionType,
+}
+
+pub fn NavigationEntry.from_json(v: std.json.Value) -> NavigationEntry fails { Error } {
+    let ctx: str = "Page.NavigationEntry"
+    cdp_req_obj(v, ctx)?
+    NavigationEntry {
+        id: cdp_req_i64(v, "id", ctx)?,
+        url: cdp_req_str(v, "url", ctx)?,
+        user_typed_url: cdp_req_str(v, "userTypedURL", ctx)?,
+        title: cdp_req_str(v, "title", ctx)?,
+        transition_type: TransitionType.from_str(cdp_req_str(v, "transitionType", ctx)?),
+    }
+}
+
+/// `Page.getNavigationHistory` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct PageGetNavigationHistory {}
+
+pub fn PageGetNavigationHistory.method() -> str {
+    "Page.getNavigationHistory"
+}
+
+pub fn PageGetNavigationHistory.to_json(_c: PageGetNavigationHistory) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `Page.getNavigationHistory`.
+@derive(std.Eq)
+pub struct NavigationHistoryResult {
+    pub current_index: i64,
+    pub entries: Vec<NavigationEntry>,
+}
+
+pub fn NavigationHistoryResult.from_json(v: std.json.Value) -> NavigationHistoryResult fails { Error } {
+    let ctx: str = "Page.getNavigationHistory"
+    cdp_req_obj(v, ctx)?
+    let current_index: i64 = cdp_req_i64(v, "currentIndex", ctx)?
+    let arr_view = match v.get_view("entries") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'entries'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'entries' must be an array")
+    }
+    let out: Vec<NavigationEntry> = Vec.new<NavigationEntry>()
+    for i in 0u64..arr_view.len() {
+        match arr_view.at_view(i) {
+            .Some(elem) => out.push(NavigationEntry.from_json(elem.to_owned())?),
+            .None => fail cdp_decode_err(ctx, "field 'entries' missing element $i"),
+        }
+    }
+    NavigationHistoryResult {
+        current_index,
+        entries: move out,
+    }
+}
+
+pub fn PageGetNavigationHistory.send(
+    c: PageGetNavigationHistory,
+) -> NavigationHistoryResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageGetNavigationHistory.method(), c.to_json())?
+    NavigationHistoryResult.from_json(raw)?
+}
+
+/// `Page.navigateToHistoryEntry` command.
+@derive(Copy, std.Eq)
+pub struct PageNavigateToHistoryEntry {
+    pub entry_id: i64,
+}
+
+pub fn PageNavigateToHistoryEntry.method() -> str {
+    "Page.navigateToHistoryEntry"
+}
+
+pub fn PageNavigateToHistoryEntry.to_json(c: PageNavigateToHistoryEntry) -> std.json.Value {
+    let b = std.json.object()
+    b.push("entryId", thirtyfour.protocol.val_i64(c.entry_id))
+    b.finish()
+}
+
+pub fn PageNavigateToHistoryEntry.send(
+    c: PageNavigateToHistoryEntry,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageNavigateToHistoryEntry.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Page.getFrameTree` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct PageGetFrameTree {}
+
+pub fn PageGetFrameTree.method() -> str {
+    "Page.getFrameTree"
+}
+
+pub fn PageGetFrameTree.to_json(_c: PageGetFrameTree) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `Page.getFrameTree`.
+@derive(std.Eq)
+pub struct GetFrameTreeResult {
+    pub frame_tree: std.json.Value,
+}
+
+pub fn GetFrameTreeResult.from_json(v: std.json.Value) -> GetFrameTreeResult fails { Error } {
+    let ctx: str = "Page.getFrameTree"
+    cdp_req_obj(v, ctx)?
+    let ft: std.json.Value = cdp_req_val(v, "frameTree", ctx)?
+    if !ft.is_object() {
+        fail cdp_decode_err(ctx, "field 'frameTree' must be an object")
+    }
+    if !(ft.get_view("frame") is .Some(fv) && fv.is_object()) {
+        fail cdp_decode_err(ctx, "field 'frameTree.frame' must be an object")
+    }
+    GetFrameTreeResult { frame_tree: move ft }
+}
+
+pub fn PageGetFrameTree.send(c: PageGetFrameTree) -> GetFrameTreeResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(PageGetFrameTree.method(), c.to_json())?
+    GetFrameTreeResult.from_json(raw)?
+}
+
+/// `Page.javascriptDialogOpening` event.
+@derive(std.Eq)
+pub struct PageJavascriptDialogOpening {
+    pub url: str,
+    pub frame_id: Option<FrameId> = .None,
+    pub message: str,
+    pub dialog_type: DialogType,
+    pub has_browser_handler: bool,
+    pub default_prompt: Option<str> = .None,
+}
+
+pub fn PageJavascriptDialogOpening.method() -> str {
+    "Page.javascriptDialogOpening"
+}
+
+pub fn PageJavascriptDialogOpening.enable_method() -> Option<str> {
+    .Some("Page.enable")
+}
+
+pub fn PageJavascriptDialogOpening.from_json(
+    v: std.json.Value,
+) -> PageJavascriptDialogOpening fails { Error } {
+    let ctx: str = "Page.javascriptDialogOpening"
+    cdp_req_obj(v, ctx)?
+    let frame_id: Option<FrameId> = match cdp_opt_str(v, "frameId", ctx)? {
+        .Some(fid) => .Some(FrameId.new(fid)),
+        .None => .None,
+    }
+    PageJavascriptDialogOpening {
+        url: cdp_req_str(v, "url", ctx)?,
+        frame_id: move frame_id,
+        message: cdp_req_str(v, "message", ctx)?,
+        dialog_type: DialogType.from_str(cdp_req_str(v, "type", ctx)?),
+        has_browser_handler: cdp_req_bool(v, "hasBrowserHandler", ctx)?,
+        default_prompt: cdp_opt_str(v, "defaultPrompt", ctx)?,
+    }
+}
+
+/// `Page.javascriptDialogClosed` event.
+@derive(std.Eq)
+pub struct PageJavascriptDialogClosed {
+    pub frame_id: Option<FrameId> = .None,
+    pub result: bool,
+    pub user_input: str,
+}
+
+pub fn PageJavascriptDialogClosed.method() -> str {
+    "Page.javascriptDialogClosed"
+}
+
+pub fn PageJavascriptDialogClosed.enable_method() -> Option<str> {
+    .Some("Page.enable")
+}
+
+pub fn PageJavascriptDialogClosed.from_json(
+    v: std.json.Value,
+) -> PageJavascriptDialogClosed fails { Error } {
+    let ctx: str = "Page.javascriptDialogClosed"
+    cdp_req_obj(v, ctx)?
+    let frame_id: Option<FrameId> = match cdp_opt_str(v, "frameId", ctx)? {
+        .Some(fid) => .Some(FrameId.new(fid)),
+        .None => .None,
+    }
+    PageJavascriptDialogClosed {
+        frame_id: move frame_id,
+        result: cdp_req_bool(v, "result", ctx)?,
+        user_input: cdp_req_str(v, "userInput", ctx)?,
+    }
+}
+
+/// Helper: invoke `Page.handleJavaScriptDialog`.
+pub fn page_handle_javascript_dialog(
+    accept: bool,
+    prompt_text: Option<str>,
+) needs { Transport } fails { Error } {
+    let _ = (PageHandleJavaScriptDialog {
+        accept,
+        prompt_text: prompt_text.clone(),
+    }).send()?
+}
+
+/// Helper: invoke `Page.getNavigationHistory`.
+pub fn page_get_navigation_history() -> NavigationHistoryResult needs { Transport } fails { Error } {
+    (PageGetNavigationHistory {}).send()?
+}
+
+/// Helper: invoke `Page.navigateToHistoryEntry`.
+pub fn page_navigate_to_history_entry(entry_id: i64) needs { Transport } fails { Error } {
+    let _ = (PageNavigateToHistoryEntry { entry_id }).send()?
+}
+
+/// Helper: invoke `Page.getFrameTree`.
+pub fn page_get_frame_tree() -> std.json.Value needs { Transport } fails { Error } {
+    let r = (PageGetFrameTree {}).send()?
+    r.frame_tree
+}

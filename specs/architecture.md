@@ -9,7 +9,9 @@ thirtyfour.protocol  (caps: [], deps: [regex])
        ├── thirtyfour.bidi     (deps: [thirtyfour.protocol, http])
        ├── thirtyfour.manager  (deps: [thirtyfour.protocol, http, zip, tar])
        │
-       └── thirtyfour          (deps: [protocol, cdp, bidi, manager, http])
+       ├── thirtyfour.chrome   (deps: [thirtyfour.protocol, thirtyfour.cdp, thirtyfour.manager, http])
+       │
+       └── thirtyfour          (deps: [protocol, cdp, bidi, manager, chrome, http])
                  ▲
                  └── thirtyfour.cli  (entry: thirtyfour.cli.main)
 ```
@@ -24,7 +26,8 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 | `thirtyfour.cdp` | `pkg/cdp` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http` | Typed CDP commands & events (12 curated domains), `CdpError`, `CdpIds`, HTTP `goog/cdp/execute` helpers, WebSocket `CdpSession` |
 | `thirtyfour.bidi` | `pkg/bidi` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http` | Typed W3C WebDriver BiDi commands & events (11 modules), `BidiError`, `BidiIds`, WebSocket request/event multiplexer |
 | `thirtyfour.manager` | `pkg/manager` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `zip`, `tar` | Browser detection, driver download/extraction/cache, process lifecycle, `/status` readiness, Chromium startup retry, graceful shutdown, log ring |
-| `thirtyfour` | `pkg/thirtyfour` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | `WebDriverHttp` service, `SessionHandle`, `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `testing` runner & failure artifacts |
+| `thirtyfour.chrome` | `pkg/chrome` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | Direct Chrome/Chromium/Edge launcher (zero `chromedriver`), temp profile lifecycle, in-process W3C-to-CDP command dispatcher, multi-context `BrowserContext` support |
+| `thirtyfour` | `pkg/thirtyfour` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | `WebDriverHttp` service (`Live`, `Auto`), `Runtime`, `SessionHandle`, `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `testing` runner & failure artifacts |
 | `thirtyfour.cli` | `pkg/cli` | `[.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]` | — | CLI tooling: `driver`, `doctor`, `probe`, `component-gen` (Blood equivalent of `thirtyfour-macros`) |
 
 ## Ownership & Lifecycle (`ARCH-3`)
@@ -54,6 +57,8 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 
 `thirtyfour` defines a `service WebDriverHttp` with a single effectful operation `send(req: WireRequest) -> WireResponse fails { WebDriverError }`.
 - `layer WebDriverHttp.Live` uses Blood's `http.ClientFetch` configured with `allow_http: true, allow_private_ips: true` for WebDriver loopback/LAN endpoints.
+- `layer WebDriverHttp.Auto(runtime)` routes `direct://...` URLs in-process directly to `thirtyfour.chrome.DirectChromeSession` over a single persistent CDP WebSocket (zero `chromedriver`, zero local HTTP round-trips) and routes `http(s)://...` URLs through `http.ClientFetch`.
+- Managed local Chrome/Chromium/Edge sessions default to Direct Chrome CDP when no BiDi (`webSocketUrl`) or `force_webdriver` opt-in is requested; Firefox, Safari, BiDi, remote URLs, and `force_webdriver: true` automatically use W3C WebDriver (`chromedriver`/`geckodriver`/remote server).
 - `layer WebDriverHttp.Mock` (in tests) records outgoing requests and replays scripted responses deterministically without opening sockets.
 - `thirtyfour.manager` download HTTP calls use HTTPS-enforced `http.ClientFetchConfig` (private IPs blocked unless explicitly configured for test endpoints).
 

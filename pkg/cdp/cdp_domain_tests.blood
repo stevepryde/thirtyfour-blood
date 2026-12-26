@@ -265,3 +265,263 @@ test "Network, Page, Runtime, and Target domains SCREAMING keys, methods, and ev
     assert att_ev.session_id == SessionId.new("S-1")
     assert att_ev.target_info.kind == "page"
 }
+
+test "Target browser-context & activateTarget, and Browser window bounds wire JSON" {
+    // Target.createBrowserContext (empty and populated)
+    assert TargetCreateBrowserContext.method() == "Target.createBrowserContext"
+    assert (TargetCreateBrowserContext {}).to_json().encode() == "{}"
+    let cbc = TargetCreateBrowserContext {
+        dispose_on_detach: .Some(true),
+        proxy_server: .Some("http://127.0.0.1:8080"),
+        proxy_bypass_list: .Some("localhost,127.0.0.1"),
+        origins_with_universal_network_access: .Some(["https://app.test"]),
+    }
+    let cbc_j: std.json.Value = cbc.to_json()
+    assert cbc_j.get("disposeOnDetach")?.as_bool() == .Some(true)
+    assert cbc_j.get("proxyServer")?.as_str() == .Some("http://127.0.0.1:8080")
+    assert cbc_j.get("proxyBypassList")?.as_str() == .Some("localhost,127.0.0.1")
+    assert cbc_j.get("originsWithUniversalNetworkAccess")?.at(0u64)?.as_str() == .Some("https://app.test")
+
+    let cbc_res = CreateBrowserContextResult.from_json(
+        std.json.Value.parse(r#"{"browserContextId":"BC-42"}"#)?,
+    )?
+    assert cbc_res.browser_context_id == BrowserContextId.new("BC-42")
+
+    // Target.disposeBrowserContext
+    assert TargetDisposeBrowserContext.method() == "Target.disposeBrowserContext"
+    let dbc = TargetDisposeBrowserContext { browser_context_id: BrowserContextId.new("BC-42") }
+    assert dbc.to_json().encode() == r#"{"browserContextId":"BC-42"}"#
+
+    // Target.getBrowserContexts
+    assert TargetGetBrowserContexts.method() == "Target.getBrowserContexts"
+    assert (TargetGetBrowserContexts {}).to_json().encode() == "{}"
+    let gbc_res = GetBrowserContextsResult.from_json(
+        std.json.Value.parse(r#"{"browserContextIds":["BC-1","BC-2"]}"#)?,
+    )?
+    assert gbc_res.browser_context_ids == [BrowserContextId.new("BC-1"), BrowserContextId.new("BC-2")]
+
+    // Target.activateTarget
+    assert TargetActivateTarget.method() == "Target.activateTarget"
+    let act = TargetActivateTarget { target_id: TargetId.new("T-9") }
+    assert act.to_json().encode() == r#"{"targetId":"T-9"}"#
+
+    // Browser WindowState closed enum + Unknown
+    assert WindowState.from_str("normal") == .Normal
+    assert WindowState.from_str("minimized") == .Minimized
+    assert WindowState.from_str("maximized") == .Maximized
+    assert WindowState.from_str("fullscreen") == .Fullscreen
+    let unk_ws = WindowState.from_json(thirtyfour.protocol.val_str("pip"))?
+    assert unk_ws == .Unknown("pip")
+    assert unk_ws.to_json().as_str() == .Some("pip")
+
+    // Browser.Bounds round-trip
+    let wb = WindowBounds {
+        left: .Some(10i64),
+        top: .Some(20i64),
+        width: .Some(1280i64),
+        height: .Some(800i64),
+        window_state: .Some(.Normal),
+    }
+    let wb_j: std.json.Value = wb.to_json()
+    assert wb_j.get("left")?.as_i64() == .Some(10i64)
+    assert wb_j.get("windowState")?.as_str() == .Some("normal")
+    assert WindowBounds.from_json(wb_j)? == wb
+
+    // Browser.getWindowForTarget / getWindowBounds / setWindowBounds
+    assert BrowserGetWindowForTarget.method() == "Browser.getWindowForTarget"
+    assert (BrowserGetWindowForTarget {}).to_json().encode() == "{}"
+    assert (BrowserGetWindowForTarget { target_id: .Some(TargetId.new("T-1")) }).to_json().encode()
+        == r#"{"targetId":"T-1"}"#
+    let wft = WindowForTargetResult.from_json(std.json.Value.parse(
+        r#"{"windowId":7,"bounds":{"left":0,"top":0,"width":1024,"height":768,"windowState":"maximized"}}"#,
+    )?)?
+    assert wft.window_id == 7i64
+    assert wft.bounds.width == .Some(1024i64)
+    assert wft.bounds.window_state == .Some(.Maximized)
+
+    assert BrowserGetWindowBounds.method() == "Browser.getWindowBounds"
+    assert (BrowserGetWindowBounds { window_id: 7i64 }).to_json().encode() == r#"{"windowId":7}"#
+    let gwb = GetWindowBoundsResult.from_json(std.json.Value.parse(
+        r#"{"bounds":{"windowState":"fullscreen"}}"#,
+    )?)?
+    assert gwb.bounds.window_state == .Some(.Fullscreen)
+    assert gwb.bounds.left == .None
+
+    assert BrowserSetWindowBounds.method() == "Browser.setWindowBounds"
+    let swb = BrowserSetWindowBounds {
+        window_id: 7i64,
+        bounds: WindowBounds { width: .Some(800i64), height: .Some(600i64) },
+    }
+    let swb_j: std.json.Value = swb.to_json()
+    assert swb_j.get("windowId")?.as_i64() == .Some(7i64)
+    assert swb_j.get("bounds")?.get("width")?.as_i64() == .Some(800i64)
+    assert swb_j.get("bounds")?.get_view("windowState") is .None
+}
+
+test "DOM ext commands (getContentQuads, setFileInputFiles, getOuterHTML, focus) wire JSON" {
+    assert DomGetContentQuads.method() == "DOM.getContentQuads"
+    let gcq = DomGetContentQuads {
+        node_id: .Some(NodeId.new(5i64)),
+        backend_node_id: .Some(BackendNodeId.new(50i64)),
+        object_id: .Some(RemoteObjectId.new("obj-5")),
+    }
+    let gcq_j: std.json.Value = gcq.to_json()
+    assert gcq_j.get("nodeId")?.as_i64() == .Some(5i64)
+    assert gcq_j.get("backendNodeId")?.as_i64() == .Some(50i64)
+    assert gcq_j.get("objectId")?.as_str() == .Some("obj-5")
+
+    let quads_res = GetContentQuadsResult.from_json(std.json.Value.parse(
+        r#"{"quads":[[0,0,100.5,0,100.5,40.25,0,40.25]]}"#,
+    )?)?
+    assert quads_res.quads.len() == 1u64
+    assert quads_res.quads[0].len() == 8u64
+    assert quads_res.quads[0][2] == 100.5f64
+    assert quads_res.quads[0][5] == 40.25f64
+
+    // Reject non-numeric quad entry
+    assert (try GetContentQuadsResult.from_json(std.json.Value.parse(r#"{"quads":[["bad"]]}"#)?)) is .Err(_)
+
+    // DOM.setFileInputFiles
+    assert DomSetFileInputFiles.method() == "DOM.setFileInputFiles"
+    let sfif = DomSetFileInputFiles {
+        files: ["/tmp/a.txt", "/tmp/b.png"],
+        backend_node_id: .Some(BackendNodeId.new(99i64)),
+    }
+    let sfif_j: std.json.Value = sfif.to_json()
+    assert sfif_j.get("files")?.at(0u64)?.as_str() == .Some("/tmp/a.txt")
+    assert sfif_j.get("files")?.at(1u64)?.as_str() == .Some("/tmp/b.png")
+    assert sfif_j.get("backendNodeId")?.as_i64() == .Some(99i64)
+    assert sfif_j.get_view("nodeId") is .None
+
+    // DOM.getOuterHTML (SCREAMING HTML in method and outerHTML field)
+    assert DomGetOuterHtml.method() == "DOM.getOuterHTML"
+    let goh = DomGetOuterHtml { object_id: .Some(RemoteObjectId.new("obj-el")) }
+    assert goh.to_json().encode() == r#"{"objectId":"obj-el"}"#
+    let goh_res = GetOuterHtmlResult.from_json(std.json.Value.parse(r#"{"outerHTML":"<div>ok</div>"}"#)?)?
+    assert goh_res.outer_html == "<div>ok</div>"
+    assert (try GetOuterHtmlResult.from_json(std.json.Value.parse(r#"{"outerHtml":"<div>wrong</div>"}"#)?)) is .Err(_)
+
+    // DOM.focus
+    assert DomFocus.method() == "DOM.focus"
+    let foc = DomFocus { node_id: .Some(NodeId.new(12i64)) }
+    assert foc.to_json().encode() == r#"{"nodeId":12}"#
+}
+
+test "Page ext commands, events, ViewportClip, and Network cookie commands wire JSON" {
+    // DialogType closed enum + Unknown
+    assert DialogType.from_str("alert") == .Alert
+    assert DialogType.from_str("confirm") == .Confirm
+    assert DialogType.from_str("prompt") == .Prompt
+    assert DialogType.from_str("beforeunload") == .Beforeunload
+    assert DialogType.from_str("sheet") == .Unknown("sheet")
+
+    // Page.handleJavaScriptDialog
+    assert PageHandleJavaScriptDialog.method() == "Page.handleJavaScriptDialog"
+    let hd = PageHandleJavaScriptDialog { accept: true, prompt_text: .Some("hello") }
+    let hd_j: std.json.Value = hd.to_json()
+    assert hd_j.get("accept")?.as_bool() == .Some(true)
+    assert hd_j.get("promptText")?.as_str() == .Some("hello")
+
+    // Page.getNavigationHistory (SCREAMING userTypedURL) & Page.navigateToHistoryEntry
+    assert PageGetNavigationHistory.method() == "Page.getNavigationHistory"
+    assert (PageGetNavigationHistory {}).to_json().encode() == "{}"
+    let hist = NavigationHistoryResult.from_json(std.json.Value.parse(
+        r#"{"currentIndex":1,"entries":[{"id":10,"url":"https://a.test/","userTypedURL":"https://a.test/","title":"A","transitionType":"typed"},{"id":11,"url":"https://b.test/","userTypedURL":"https://b.test/","title":"B","transitionType":"link"}]}"#,
+    )?)?
+    assert hist.current_index == 1i64
+    assert hist.entries.len() == 2u64
+    assert hist.entries[0].id == 10i64
+    assert hist.entries[0].user_typed_url == "https://a.test/"
+    assert hist.entries[0].transition_type == .Typed
+    assert hist.entries[1].transition_type == .Link
+
+    assert PageNavigateToHistoryEntry.method() == "Page.navigateToHistoryEntry"
+    assert (PageNavigateToHistoryEntry { entry_id: 10i64 }).to_json().encode() == r#"{"entryId":10}"#
+
+    // Page.getFrameTree
+    assert PageGetFrameTree.method() == "Page.getFrameTree"
+    assert (PageGetFrameTree {}).to_json().encode() == "{}"
+    let ft = GetFrameTreeResult.from_json(std.json.Value.parse(
+        r#"{"frameTree":{"frame":{"id":"F-ROOT","url":"https://a.test/"}}}"#,
+    )?)?
+    assert ft.frame_tree.get("frame")?.get("id")?.as_str() == .Some("F-ROOT")
+
+    // ViewportClip on PageCaptureScreenshot (default .None preserves backwards compat)
+    assert (PageCaptureScreenshot {}).to_json().encode() == "{}"
+    let clip = ViewportClip { x: 10.0f64, y: 20.0f64, width: 300.0f64, height: 200.0f64 }
+    assert clip.scale == 1.0f64
+    let shot = PageCaptureScreenshot { format: .Some(.Png), clip: .Some(clip) }
+    let shot_j: std.json.Value = shot.to_json()
+    assert shot_j.get("clip")?.get("x")?.as_f64() == .Some(10.0f64)
+    assert shot_j.get("clip")?.get("width")?.as_f64() == .Some(300.0f64)
+    assert shot_j.get("clip")?.get("scale")?.as_f64() == .Some(1.0f64)
+    assert ViewportClip.from_json(shot_j.get("clip")?)? == clip
+
+    // Page dialog events
+    assert PageJavascriptDialogOpening.method() == "Page.javascriptDialogOpening"
+    assert PageJavascriptDialogOpening.enable_method() == .Some("Page.enable")
+    let dlg_open = PageJavascriptDialogOpening.from_json(std.json.Value.parse(
+        r#"{"url":"https://a.test/","message":"Your name?","type":"prompt","hasBrowserHandler":true,"defaultPrompt":"Ada"}"#,
+    )?)?
+    assert dlg_open.dialog_type == .Prompt
+    assert dlg_open.has_browser_handler
+    assert dlg_open.default_prompt == .Some("Ada")
+
+    assert PageJavascriptDialogClosed.method() == "Page.javascriptDialogClosed"
+    assert PageJavascriptDialogClosed.enable_method() == .Some("Page.enable")
+    let dlg_closed = PageJavascriptDialogClosed.from_json(std.json.Value.parse(
+        r#"{"result":true,"userInput":"Ada Lovelace"}"#,
+    )?)?
+    assert dlg_closed.result
+    assert dlg_closed.user_input == "Ada Lovelace"
+
+    // Network cookies: CookieSameSite, Cookie, getCookies, setCookie, deleteCookies
+    assert CookieSameSite.from_str("Strict") == .Strict
+    assert CookieSameSite.from_str("Lax") == .Lax
+    assert CookieSameSite.from_str("None") == .None
+    assert CookieSameSite.from_str("Extended") == .Unknown("Extended")
+
+    assert NetworkGetCookies.method() == "Network.getCookies"
+    assert (NetworkGetCookies {}).to_json().encode() == "{}"
+    let gc = NetworkGetCookies { urls: .Some(["https://example.com"]) }
+    assert gc.to_json().get("urls")?.at(0u64)?.as_str() == .Some("https://example.com")
+
+    let cookies_res = GetCookiesResult.from_json(std.json.Value.parse(
+        r#"{"cookies":[{"name":"sid","value":"abc","domain":".example.com","path":"/","expires":-1,"size":6,"httpOnly":true,"secure":true,"session":true,"sameSite":"Lax"}]}"#,
+    )?)?
+    assert cookies_res.cookies.len() == 1u64
+    let c0: Cookie = cookies_res.cookies[0].clone()
+    assert c0.name == "sid" && c0.value == "abc"
+    assert c0.expires == -1.0f64 && c0.size == 6i64
+    assert c0.http_only && c0.secure && c0.session
+    assert c0.same_site == .Some(.Lax)
+
+    assert NetworkSetCookie.method() == "Network.setCookie"
+    let sc = NetworkSetCookie {
+        name: "tok",
+        value: "xyz",
+        url: .Some("https://example.com/"),
+        domain: .Some("example.com"),
+        path: .Some("/"),
+        secure: .Some(true),
+        http_only: .Some(true),
+        same_site: .Some(.Strict),
+        expires: .Some(1900000000.0f64),
+    }
+    let sc_j: std.json.Value = sc.to_json()
+    assert sc_j.get("httpOnly")?.as_bool() == .Some(true)
+    assert sc_j.get("sameSite")?.as_str() == .Some("Strict")
+    assert sc_j.get("expires")?.as_f64() == .Some(1900000000.0f64)
+    assert SetCookieResult.from_json(std.json.Value.parse(r#"{"success":true}"#)?)?.success
+
+    assert NetworkDeleteCookies.method() == "Network.deleteCookies"
+    let dc = NetworkDeleteCookies {
+        name: "tok",
+        url: .Some("https://example.com/"),
+        domain: .Some("example.com"),
+        path: .Some("/"),
+    }
+    let dc_j: std.json.Value = dc.to_json()
+    assert dc_j.get("name")?.as_str() == .Some("tok")
+    assert dc_j.get("domain")?.as_str() == .Some("example.com")
+}

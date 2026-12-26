@@ -247,6 +247,150 @@ pub fn TargetCloseTarget.send(c: TargetCloseTarget) -> CloseTargetResult needs {
     CloseTargetResult.from_json(raw)?
 }
 
+/// `Target.createBrowserContext` command.
+@derive(std.Eq)
+pub struct TargetCreateBrowserContext {
+    pub dispose_on_detach: Option<bool> = .None,
+    pub proxy_server: Option<str> = .None,
+    pub proxy_bypass_list: Option<str> = .None,
+    pub origins_with_universal_network_access: Option<Vec<str>> = .None,
+}
+
+pub fn TargetCreateBrowserContext.method() -> str {
+    "Target.createBrowserContext"
+}
+
+pub fn TargetCreateBrowserContext.to_json(c: TargetCreateBrowserContext) -> std.json.Value {
+    let b = std.json.object()
+    if c.dispose_on_detach is .Some(dod) {
+        b.push("disposeOnDetach", thirtyfour.protocol.val_bool(dod))
+    }
+    if c.proxy_server is .Some(ps) {
+        b.push("proxyServer", thirtyfour.protocol.val_str(ps))
+    }
+    if c.proxy_bypass_list is .Some(pbl) {
+        b.push("proxyBypassList", thirtyfour.protocol.val_str(pbl))
+    }
+    if c.origins_with_universal_network_access is .Some(origins) {
+        b.push("originsWithUniversalNetworkAccess", thirtyfour.protocol.val_str_list(origins))
+    }
+    b.finish()
+}
+
+/// Response for `Target.createBrowserContext`.
+@derive(std.Eq)
+pub struct CreateBrowserContextResult {
+    pub browser_context_id: BrowserContextId,
+}
+
+pub fn CreateBrowserContextResult.from_json(
+    v: std.json.Value,
+) -> CreateBrowserContextResult fails { Error } {
+    let ctx: str = "Target.createBrowserContext"
+    cdp_req_obj(v, ctx)?
+    CreateBrowserContextResult {
+        browser_context_id: BrowserContextId.new(cdp_req_str(v, "browserContextId", ctx)?),
+    }
+}
+
+pub fn TargetCreateBrowserContext.send(
+    c: TargetCreateBrowserContext,
+) -> CreateBrowserContextResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetCreateBrowserContext.method(), c.to_json())?
+    CreateBrowserContextResult.from_json(raw)?
+}
+
+/// `Target.disposeBrowserContext` command.
+@derive(std.Eq)
+pub struct TargetDisposeBrowserContext {
+    pub browser_context_id: BrowserContextId,
+}
+
+pub fn TargetDisposeBrowserContext.method() -> str {
+    "Target.disposeBrowserContext"
+}
+
+pub fn TargetDisposeBrowserContext.to_json(c: TargetDisposeBrowserContext) -> std.json.Value {
+    let b = std.json.object()
+    b.push("browserContextId", c.browser_context_id.to_json())
+    b.finish()
+}
+
+pub fn TargetDisposeBrowserContext.send(
+    c: TargetDisposeBrowserContext,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetDisposeBrowserContext.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `Target.getBrowserContexts` command.
+@derive(Copy, std.Eq, std.Show)
+pub struct TargetGetBrowserContexts {}
+
+pub fn TargetGetBrowserContexts.method() -> str {
+    "Target.getBrowserContexts"
+}
+
+pub fn TargetGetBrowserContexts.to_json(_c: TargetGetBrowserContexts) -> std.json.Value {
+    thirtyfour.protocol.obj_empty()
+}
+
+/// Response for `Target.getBrowserContexts`.
+@derive(std.Eq)
+pub struct GetBrowserContextsResult {
+    pub browser_context_ids: Vec<BrowserContextId>,
+}
+
+pub fn GetBrowserContextsResult.from_json(
+    v: std.json.Value,
+) -> GetBrowserContextsResult fails { Error } {
+    let ctx: str = "Target.getBrowserContexts"
+    cdp_req_obj(v, ctx)?
+    let arr_view = match v.get_view("browserContextIds") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'browserContextIds'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'browserContextIds' must be an array")
+    }
+    let ids: Vec<BrowserContextId> = Vec.new<BrowserContextId>()
+    for i in 0u64..arr_view.len() {
+        match arr_view.at_view(i) {
+            .Some(elem) => ids.push(BrowserContextId.from_json(elem.to_owned())?),
+            .None => fail cdp_decode_err(ctx, "field 'browserContextIds' missing element $i"),
+        }
+    }
+    GetBrowserContextsResult { browser_context_ids: move ids }
+}
+
+pub fn TargetGetBrowserContexts.send(
+    c: TargetGetBrowserContexts,
+) -> GetBrowserContextsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetGetBrowserContexts.method(), c.to_json())?
+    GetBrowserContextsResult.from_json(raw)?
+}
+
+/// `Target.activateTarget` command.
+@derive(std.Eq)
+pub struct TargetActivateTarget {
+    pub target_id: TargetId,
+}
+
+pub fn TargetActivateTarget.method() -> str {
+    "Target.activateTarget"
+}
+
+pub fn TargetActivateTarget.to_json(c: TargetActivateTarget) -> std.json.Value {
+    let b = std.json.object()
+    b.push("targetId", c.target_id.to_json())
+    b.finish()
+}
+
+pub fn TargetActivateTarget.send(c: TargetActivateTarget) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(TargetActivateTarget.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
 /// `Target.attachedToTarget` event.
 @derive(std.Eq)
 pub struct TargetAttachedToTarget {
@@ -318,4 +462,28 @@ pub fn target_create_target(url: str) -> TargetId needs { Transport } fails { Er
 pub fn target_close_target(target_id: TargetId) -> bool needs { Transport } fails { Error } {
     let r = (TargetCloseTarget { target_id: target_id.clone() }).send()?
     r.success
+}
+
+/// Helper: invoke `Target.createBrowserContext`.
+pub fn target_create_browser_context() -> BrowserContextId needs { Transport } fails { Error } {
+    let r = (TargetCreateBrowserContext {}).send()?
+    r.browser_context_id
+}
+
+/// Helper: invoke `Target.disposeBrowserContext`.
+pub fn target_dispose_browser_context(
+    browser_context_id: BrowserContextId,
+) needs { Transport } fails { Error } {
+    let _ = (TargetDisposeBrowserContext { browser_context_id: browser_context_id.clone() }).send()?
+}
+
+/// Helper: invoke `Target.getBrowserContexts`.
+pub fn target_get_browser_contexts() -> Vec<BrowserContextId> needs { Transport } fails { Error } {
+    let r = (TargetGetBrowserContexts {}).send()?
+    r.browser_context_ids
+}
+
+/// Helper: invoke `Target.activateTarget`.
+pub fn target_activate_target(target_id: TargetId) needs { Transport } fails { Error } {
+    let _ = (TargetActivateTarget { target_id: target_id.clone() }).send()?
 }

@@ -267,6 +267,7 @@ pub fn PageReload.send(c: PageReload) -> Empty needs { Transport } fails { Error
 pub struct PageCaptureScreenshot {
     pub format: Option<ImageFormat> = .None,
     pub quality: Option<u32> = .None,
+    pub clip: Option<ViewportClip> = .None,
     pub capture_beyond_viewport: Option<bool> = .None,
 }
 
@@ -281,6 +282,9 @@ pub fn PageCaptureScreenshot.to_json(c: PageCaptureScreenshot) -> std.json.Value
     }
     if c.quality is .Some(q) {
         b.push("quality", thirtyfour.protocol.val_u64(q.to_u64()))
+    }
+    if c.clip is .Some(clip) {
+        b.push("clip", clip.to_json())
     }
     if c.capture_beyond_viewport is .Some(cbv) {
         b.push("captureBeyondViewport", thirtyfour.protocol.val_bool(cbv))

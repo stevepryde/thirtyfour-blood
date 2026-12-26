@@ -81,12 +81,31 @@ priv fn parse_raw_event_from_frame(
     })
 }
 
-priv fn maybe_invalidate_disabled_domain(mut enabled: std.Set<str>, method: str) {
+priv fn session_domain_key(sid: Option<SessionId>) -> str {
+    match sid {
+        .Some(id) => id.id.clone(),
+        .None => "",
+    }
+}
+
+priv fn maybe_invalidate_disabled_domain(
+    mut enabled: std.Map<str, std.Set<str>>,
+    sid: Option<SessionId>,
+    method: str,
+) {
     if method.ends_with(".disable") {
         let prefix_len: u64 = method.len() - 8u64
         let domain_prefix: str = method[0u64..prefix_len].clone()
         let enable_method: str = "${domain_prefix}.enable"
-        let _ = enabled.remove(enable_method)
+        let key: str = session_domain_key(sid)
+        if enabled.lookup(key) is .Some(set) {
+            let _ = set.remove(enable_method)
+            if set.len() == 0u64 {
+                let _ = enabled.remove(key)
+            } else {
+                enabled.insert(move key, move set)
+            }
+        }
     }
 }
 
@@ -98,7 +117,7 @@ pub linear struct Session {
     priv ws: http.WsConn,
     priv next_id: u64,
     priv session_id: Option<SessionId>,
-    priv enabled_domains: std.Set<str>,
+    priv enabled_domains: std.Map<str, std.Set<str>>,
     priv event_queue: Vec<RawEvent>,
     priv event_head: u64,
     priv command_timeout_ms: u64,
@@ -134,7 +153,7 @@ pub fn Session.connect_ws(
         ws: move ws,
         next_id: 1u64,
         session_id: .None,
-        enabled_domains: std.Set.new<str>(),
+        enabled_domains: std.Map.new<str, std.Set<str>>(),
         event_queue: Vec.new<RawEvent>(),
         event_head: 0u64,
         command_timeout_ms: config.command_timeout_ms,
@@ -357,21 +376,34 @@ priv fn Session.send_sessioned_raw(
                         .None => .None,
                     }
                     let resp_sid: Option<SessionId> = parse_optional_session_id(method, frame)?
-                    if resp_id == .Some(id) && resp_sid == target_session_id {
-                        if frame.get_view("error") is .Some(err_v) {
-                            if !err_v.is_null() {
-                                let err: Error = Error.from_envelope(method, err_v.to_owned())?
-                                fail err
+                    if resp_id == .Some(id) {
+                        if resp_sid == target_session_id {
+                            if frame.get_view("error") is .Some(err_v) {
+                                if !err_v.is_null() {
+                                    let err: Error = Error.from_envelope(method, err_v.to_owned())?
+                                    fail err
+                                }
                             }
-                        }
-                        if frame.get_view("result") is .Some(res_v) {
-                            return res_v.to_owned()
-                        }
-                        fail Error {
-                            command: method.clone(),
-                            code: -32700i32,
-                            message: "CDP response missing both result and error",
-                            data: .None,
+                            if frame.get_view("result") is .Some(res_v) {
+                                return res_v.to_owned()
+                            }
+                            fail Error {
+                                command: method.clone(),
+                                code: -32700i32,
+                                message: "CDP response missing both result and error",
+                                data: .None,
+                            }
+                        } else if resp_sid is .None && target_session_id is .Some(_) {
+                            // Chromium emits JSON-RPC -32001 ("Session with given id not found")
+                            // at the root level (without sessionId) when a session is detached.
+                            if frame.get_view("error") is .Some(err_v) {
+                                if !err_v.is_null() {
+                                    let err: Error = Error.from_envelope(method, err_v.to_owned())?
+                                    if err.code == -32001i32 {
+                                        fail err
+                                    }
+                                }
+                            }
                         }
                     }
                     // Stale or mismatched-session response; ignore safely.
@@ -405,6 +437,22 @@ priv fn Session.send_sessioned_raw(
     }
 }
 
+/// Send a raw CDP command routed to an explicit flat-mode `sessionId` (or browser
+/// root when `sid` is `.None`), invalidating cached domain-enable state for that
+/// session if `method` is a `<Domain>.disable` command.
+pub fn Session.send_to_session_raw(
+    mut s: Session,
+    sid: Option<SessionId>,
+    method: str,
+    params: std.json.Value,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { Error } {
+    let res: std.json.Value = s.send_sessioned_raw(method, params, sid)?
+    maybe_invalidate_disabled_domain(mut s.enabled_domains, sid, method)
+    res
+}
+
 /// Send a raw CDP command scoped to this session's attached `sessionId`.
 pub fn Session.send_raw(
     mut s: Session,
@@ -414,9 +462,7 @@ pub fn Session.send_raw(
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error } {
     let sid: Option<SessionId> = s.session_id.clone()
-    let res: std.json.Value = s.send_sessioned_raw(method, params, sid)?
-    maybe_invalidate_disabled_domain(mut s.enabled_domains, method)
-    res
+    s.send_to_session_raw(sid, method, params)?
 }
 
 /// Send a raw CDP command at the browser root level (omitting `sessionId`).
@@ -427,22 +473,18 @@ pub fn Session.send_root_raw(
 ) -> std.json.Value
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error } {
-    s.send_sessioned_raw(method, params, .None)?
+    s.send_to_session_raw(.None, method, params)?
 }
 
-/// Idempotently enable a CDP domain on this session (e.g. `"Network.enable"`).
+/// Idempotently enable a CDP domain on this session's active target (e.g. `"Network.enable"`).
 /// Subsequent calls with the same `enable_method` return immediately without a wire round-trip
-/// until the corresponding `<Domain>.disable` command succeeds.
+/// until the corresponding `<Domain>.disable` command succeeds on that target session.
 pub fn Session.enable_domain(
     mut s: Session,
     enable_method: str,
 ) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
-    if s.enabled_domains.contains_str(enable_method) {
-        return
-    }
-    let raw: std.json.Value = s.send_raw(enable_method, thirtyfour.protocol.obj_empty())?
-    let _ = Empty.from_json(raw)?
-    let _ = s.enabled_domains.insert(enable_method.clone())
+    let sid: Option<SessionId> = s.session_id.clone()
+    s.enable_domain_for(sid, enable_method)?
 }
 
 /// Wait for the next unsolicited CDP event (returning buffered FIFO events first).

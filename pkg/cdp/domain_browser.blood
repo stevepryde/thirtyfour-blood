@@ -154,3 +154,218 @@ pub fn browser_set_download_behavior(
     }
     let _ = cmd.send()?
 }
+
+/// Browser window state (`Browser.WindowState`).
+@derive(std.Eq)
+pub enum WindowState {
+    Normal,
+    Minimized,
+    Maximized,
+    Fullscreen,
+    Unknown(str),
+}
+
+pub fn WindowState.as_str(s: WindowState) -> str {
+    match s {
+        .Normal => "normal",
+        .Minimized => "minimized",
+        .Maximized => "maximized",
+        .Fullscreen => "fullscreen",
+        .Unknown(u) => u.clone(),
+    }
+}
+
+pub fn WindowState.from_str(s: str) -> WindowState {
+    match s {
+        "normal" => .Normal,
+        "minimized" => .Minimized,
+        "maximized" => .Maximized,
+        "fullscreen" => .Fullscreen,
+        _ => .Unknown(s.clone()),
+    }
+}
+
+pub fn WindowState.to_json(s: WindowState) -> std.json.Value {
+    thirtyfour.protocol.val_str(s.as_str())
+}
+
+pub fn WindowState.from_json(v: std.json.Value) -> WindowState fails { Error } {
+    match v.as_str() {
+        .Some(s) => WindowState.from_str(s),
+        .None => fail cdp_decode_err("WindowState", "expected JSON string"),
+    }
+}
+
+/// Browser window bounds (`Browser.Bounds`).
+@derive(std.Eq)
+pub struct WindowBounds {
+    pub left: Option<i64> = .None,
+    pub top: Option<i64> = .None,
+    pub width: Option<i64> = .None,
+    pub height: Option<i64> = .None,
+    pub window_state: Option<WindowState> = .None,
+}
+
+pub fn WindowBounds.to_json(w: WindowBounds) -> std.json.Value {
+    let b = std.json.object()
+    if w.left is .Some(l) {
+        b.push("left", thirtyfour.protocol.val_i64(l))
+    }
+    if w.top is .Some(t) {
+        b.push("top", thirtyfour.protocol.val_i64(t))
+    }
+    if w.width is .Some(wd) {
+        b.push("width", thirtyfour.protocol.val_i64(wd))
+    }
+    if w.height is .Some(ht) {
+        b.push("height", thirtyfour.protocol.val_i64(ht))
+    }
+    if w.window_state is .Some(ws) {
+        b.push("windowState", ws.to_json())
+    }
+    b.finish()
+}
+
+pub fn WindowBounds.from_json(v: std.json.Value) -> WindowBounds fails { Error } {
+    let ctx: str = "Browser.Bounds"
+    cdp_req_obj(v, ctx)?
+    let window_state: Option<WindowState> = match cdp_opt_str(v, "windowState", ctx)? {
+        .Some(s) => .Some(WindowState.from_str(s)),
+        .None => .None,
+    }
+    WindowBounds {
+        left: cdp_opt_i64(v, "left", ctx)?,
+        top: cdp_opt_i64(v, "top", ctx)?,
+        width: cdp_opt_i64(v, "width", ctx)?,
+        height: cdp_opt_i64(v, "height", ctx)?,
+        window_state: move window_state,
+    }
+}
+
+/// `Browser.getWindowForTarget` command.
+@derive(std.Eq)
+pub struct BrowserGetWindowForTarget {
+    pub target_id: Option<TargetId> = .None,
+}
+
+pub fn BrowserGetWindowForTarget.method() -> str {
+    "Browser.getWindowForTarget"
+}
+
+pub fn BrowserGetWindowForTarget.to_json(c: BrowserGetWindowForTarget) -> std.json.Value {
+    let b = std.json.object()
+    if c.target_id is .Some(tid) {
+        b.push("targetId", tid.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `Browser.getWindowForTarget`.
+@derive(std.Eq)
+pub struct WindowForTargetResult {
+    pub window_id: i64,
+    pub bounds: WindowBounds,
+}
+
+pub fn WindowForTargetResult.from_json(v: std.json.Value) -> WindowForTargetResult fails { Error } {
+    let ctx: str = "Browser.getWindowForTarget"
+    cdp_req_obj(v, ctx)?
+    let bounds_val: std.json.Value = cdp_req_val(v, "bounds", ctx)?
+    WindowForTargetResult {
+        window_id: cdp_req_i64(v, "windowId", ctx)?,
+        bounds: WindowBounds.from_json(bounds_val)?,
+    }
+}
+
+pub fn BrowserGetWindowForTarget.send(
+    c: BrowserGetWindowForTarget,
+) -> WindowForTargetResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserGetWindowForTarget.method(), c.to_json())?
+    WindowForTargetResult.from_json(raw)?
+}
+
+/// `Browser.getWindowBounds` command.
+@derive(Copy, std.Eq)
+pub struct BrowserGetWindowBounds {
+    pub window_id: i64,
+}
+
+pub fn BrowserGetWindowBounds.method() -> str {
+    "Browser.getWindowBounds"
+}
+
+pub fn BrowserGetWindowBounds.to_json(c: BrowserGetWindowBounds) -> std.json.Value {
+    let b = std.json.object()
+    b.push("windowId", thirtyfour.protocol.val_i64(c.window_id))
+    b.finish()
+}
+
+/// Response for `Browser.getWindowBounds`.
+@derive(std.Eq)
+pub struct GetWindowBoundsResult {
+    pub bounds: WindowBounds,
+}
+
+pub fn GetWindowBoundsResult.from_json(v: std.json.Value) -> GetWindowBoundsResult fails { Error } {
+    let ctx: str = "Browser.getWindowBounds"
+    cdp_req_obj(v, ctx)?
+    let bounds_val: std.json.Value = cdp_req_val(v, "bounds", ctx)?
+    GetWindowBoundsResult {
+        bounds: WindowBounds.from_json(bounds_val)?,
+    }
+}
+
+pub fn BrowserGetWindowBounds.send(
+    c: BrowserGetWindowBounds,
+) -> GetWindowBoundsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserGetWindowBounds.method(), c.to_json())?
+    GetWindowBoundsResult.from_json(raw)?
+}
+
+/// `Browser.setWindowBounds` command.
+@derive(std.Eq)
+pub struct BrowserSetWindowBounds {
+    pub window_id: i64,
+    pub bounds: WindowBounds,
+}
+
+pub fn BrowserSetWindowBounds.method() -> str {
+    "Browser.setWindowBounds"
+}
+
+pub fn BrowserSetWindowBounds.to_json(c: BrowserSetWindowBounds) -> std.json.Value {
+    let b = std.json.object()
+    b.push("windowId", thirtyfour.protocol.val_i64(c.window_id))
+    b.push("bounds", c.bounds.to_json())
+    b.finish()
+}
+
+pub fn BrowserSetWindowBounds.send(
+    c: BrowserSetWindowBounds,
+) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(BrowserSetWindowBounds.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `Browser.getWindowForTarget` over `Transport`.
+pub fn browser_get_window_for_target(
+    target_id: Option<TargetId>,
+) -> WindowForTargetResult needs { Transport } fails { Error } {
+    (BrowserGetWindowForTarget { target_id: target_id.clone() }).send()?
+}
+
+/// Helper: invoke `Browser.getWindowBounds` over `Transport`.
+pub fn browser_get_window_bounds(
+    window_id: i64,
+) -> WindowBounds needs { Transport } fails { Error } {
+    let r = (BrowserGetWindowBounds { window_id }).send()?
+    r.bounds
+}
+
+/// Helper: invoke `Browser.setWindowBounds` over `Transport`.
+pub fn browser_set_window_bounds(
+    window_id: i64,
+    bounds: WindowBounds,
+) needs { Transport } fails { Error } {
+    let _ = (BrowserSetWindowBounds { window_id, bounds: bounds.clone() }).send()?
+}

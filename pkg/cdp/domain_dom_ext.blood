@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.cdp
+
+/// `DOM.getContentQuads` command.
+@derive(std.Eq)
+pub struct DomGetContentQuads {
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+}
+
+pub fn DomGetContentQuads.method() -> str {
+    "DOM.getContentQuads"
+}
+
+pub fn DomGetContentQuads.to_json(c: DomGetContentQuads) -> std.json.Value {
+    let b = std.json.object()
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_id is .Some(id) {
+        b.push("objectId", id.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `DOM.getContentQuads`. Each quad is an 8-element `[x1,y1,x2,y2,x3,y3,x4,y4]` array.
+@derive(std.Eq)
+pub struct GetContentQuadsResult {
+    pub quads: Vec<Vec<f64>>,
+}
+
+pub fn GetContentQuadsResult.from_json(v: std.json.Value) -> GetContentQuadsResult fails { Error } {
+    let ctx: str = "DOM.getContentQuads"
+    cdp_req_obj(v, ctx)?
+    let arr_view = match v.get_view("quads") {
+        .Some(av) => av,
+        .None => fail cdp_decode_err(ctx, "missing required array field 'quads'"),
+    }
+    if !arr_view.is_array() {
+        fail cdp_decode_err(ctx, "field 'quads' must be an array")
+    }
+    let out: Vec<Vec<f64>> = Vec.new<Vec<f64>>()
+    for i in 0u64..arr_view.len() {
+        let qv = match arr_view.at_view(i) {
+            .Some(q) => q,
+            .None => fail cdp_decode_err(ctx, "field 'quads' missing element $i"),
+        }
+        if !qv.is_array() {
+            fail cdp_decode_err(ctx, "field 'quads' element $i must be an array")
+        }
+        if qv.len() != 8u64 {
+            fail cdp_decode_err(ctx, "field 'quads'[$i] must have 8 numbers, got ${qv.len()}")
+        }
+        let quad: Vec<f64> = Vec.new<f64>()
+        for j in 0u64..qv.len() {
+            match qv.at_view(j) {
+                .Some(nv) => match nv.as_f64() {
+                    .Some(n) => quad.push(n),
+                    .None => fail cdp_decode_err(ctx, "field 'quads'[$i][$j] must be a number"),
+                },
+                .None => fail cdp_decode_err(ctx, "field 'quads'[$i] missing element $j"),
+            }
+        }
+        out.push(move quad)
+    }
+    GetContentQuadsResult { quads: move out }
+}
+
+pub fn DomGetContentQuads.send(c: DomGetContentQuads) -> GetContentQuadsResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomGetContentQuads.method(), c.to_json())?
+    GetContentQuadsResult.from_json(raw)?
+}
+
+/// `DOM.setFileInputFiles` command.
+@derive(std.Eq)
+pub struct DomSetFileInputFiles {
+    pub files: Vec<str>,
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+}
+
+pub fn DomSetFileInputFiles.method() -> str {
+    "DOM.setFileInputFiles"
+}
+
+pub fn DomSetFileInputFiles.to_json(c: DomSetFileInputFiles) -> std.json.Value {
+    let b = std.json.object()
+    b.push("files", thirtyfour.protocol.val_str_list(c.files))
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_id is .Some(id) {
+        b.push("objectId", id.to_json())
+    }
+    b.finish()
+}
+
+pub fn DomSetFileInputFiles.send(c: DomSetFileInputFiles) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomSetFileInputFiles.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// `DOM.getOuterHTML` command. Preserves SCREAMING `HTML` in method and `outerHTML` in response.
+@derive(std.Eq)
+pub struct DomGetOuterHtml {
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+}
+
+pub fn DomGetOuterHtml.method() -> str {
+    "DOM.getOuterHTML"
+}
+
+pub fn DomGetOuterHtml.to_json(c: DomGetOuterHtml) -> std.json.Value {
+    let b = std.json.object()
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_id is .Some(id) {
+        b.push("objectId", id.to_json())
+    }
+    b.finish()
+}
+
+/// Response for `DOM.getOuterHTML`.
+@derive(std.Eq)
+pub struct GetOuterHtmlResult {
+    pub outer_html: str,
+}
+
+pub fn GetOuterHtmlResult.from_json(v: std.json.Value) -> GetOuterHtmlResult fails { Error } {
+    let ctx: str = "DOM.getOuterHTML"
+    cdp_req_obj(v, ctx)?
+    GetOuterHtmlResult { outer_html: cdp_req_str(v, "outerHTML", ctx)? }
+}
+
+pub fn DomGetOuterHtml.send(c: DomGetOuterHtml) -> GetOuterHtmlResult needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomGetOuterHtml.method(), c.to_json())?
+    GetOuterHtmlResult.from_json(raw)?
+}
+
+/// `DOM.focus` command.
+@derive(std.Eq)
+pub struct DomFocus {
+    pub node_id: Option<NodeId> = .None,
+    pub backend_node_id: Option<BackendNodeId> = .None,
+    pub object_id: Option<RemoteObjectId> = .None,
+}
+
+pub fn DomFocus.method() -> str {
+    "DOM.focus"
+}
+
+pub fn DomFocus.to_json(c: DomFocus) -> std.json.Value {
+    let b = std.json.object()
+    if c.node_id is .Some(id) {
+        b.push("nodeId", id.to_json())
+    }
+    if c.backend_node_id is .Some(id) {
+        b.push("backendNodeId", id.to_json())
+    }
+    if c.object_id is .Some(id) {
+        b.push("objectId", id.to_json())
+    }
+    b.finish()
+}
+
+pub fn DomFocus.send(c: DomFocus) -> Empty needs { Transport } fails { Error } {
+    let raw: std.json.Value = Transport.send_raw(DomFocus.method(), c.to_json())?
+    Empty.from_json(raw)?
+}
+
+/// Helper: invoke `DOM.getContentQuads`.
+pub fn dom_get_content_quads(cmd: DomGetContentQuads) -> Vec<Vec<f64>> needs { Transport } fails { Error } {
+    let r = cmd.send()?
+    r.quads
+}
+
+/// Helper: invoke `DOM.setFileInputFiles`.
+pub fn dom_set_file_input_files(cmd: DomSetFileInputFiles) needs { Transport } fails { Error } {
+    let _ = cmd.send()?
+}
+
+/// Helper: invoke `DOM.getOuterHTML`.
+pub fn dom_get_outer_html(cmd: DomGetOuterHtml) -> str needs { Transport } fails { Error } {
+    let r = cmd.send()?
+    r.outer_html
+}
+
+/// Helper: invoke `DOM.focus`.
+pub fn dom_focus(cmd: DomFocus) needs { Transport } fails { Error } {
+    let _ = cmd.send()?
+}
