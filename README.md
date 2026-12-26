@@ -4,6 +4,10 @@
 
 Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with **100% pure Blood (zero custom C FFI)**, strict package-level capability isolation, and explicit linear resource ownership.
 
+## Why is it called "thirtyfour" ?
+
+Thirty-four (34) is the atomic number for the Selenium chemical element (Se) ⚛️.
+
 > **Working with an AI coding agent?** See [`AGENTS.md`](AGENTS.md), [`docs/ai-quickstart.md`](docs/ai-quickstart.md), [`docs/reliable-tests.md`](docs/reliable-tests.md), [`docs/llms.txt`](docs/llms.txt), and [`docs/llms-full.txt`](docs/llms-full.txt).
 
 ## Quick Example
