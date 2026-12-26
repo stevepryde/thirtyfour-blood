@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+priv fn set_option_selected(
+    element: WebElement,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    if element.is_selected()? != select {
+        element.click()?
+    }
+}
+
+/// Escape `value` as an XPath string literal, using `concat(...)` when it
+/// contains both single and double quotes.
+pub fn escape_xpath_string(value: str) -> str {
+    let has_single: bool = value.contains("'")
+    let has_double: bool = value.contains("\"")
+    if has_single && has_double {
+        let b = std.text.Builder.new()
+        b.push_str("concat(")
+        let parts: Vec<str> = std.text.split(value, "\"")
+        let n: u64 = parts.len()
+        for i in 0u64..n {
+            if i != 0u64 {
+                b.push_str(", '\"', ")
+            }
+            b.push_str("\"")
+            b.push_str(parts[i])
+            b.push_str("\"")
+        }
+        b.push_str(")")
+        b.finish()
+    } else if has_double {
+        "'$value'"
+    } else {
+        "\"$value\""
+    }
+}
+
+priv fn get_longest_token(value: str) -> str {
+    let parts: Vec<str> = std.text.split(value, " ")
+    let best: str = ""
+    for part in parts {
+        if part.len() >= best.len() {
+            best = part.clone()
+        }
+    }
+    best
+}
+
+/// Convenience wrapper for HTML `<select>` elements.
+@derive(std.Eq)
+pub struct SelectElement {
+    pub element: WebElement,
+    pub multiple: bool,
+}
+
+/// Wrap a `<select>` `WebElement`, inspecting its `multiple` attribute.
+pub fn SelectElement.new(
+    element: WebElement,
+) -> SelectElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let multiple: bool = match element.attr("multiple")? {
+        .Some(v) => v != "false",
+        .None => false,
+    }
+    SelectElement {
+        element: element.clone(),
+        multiple,
+    }
+}
+
+pub fn SelectElement.is_multiple(s: SelectElement) -> bool {
+    s.multiple
+}
+
+pub fn SelectElement.base_element(s: SelectElement) -> WebElement {
+    s.element.clone()
+}
+
+/// Return all `<option>` elements inside this `<select>`.
+pub fn SelectElement.options(
+    s: SelectElement,
+) -> Vec<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    s.element.find_all(thirtyfour.protocol.By.Tag("option"))?
+}
+
+/// Return all currently selected `<option>` elements.
+pub fn SelectElement.all_selected_options(
+    s: SelectElement,
+) -> Vec<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let selected: Vec<WebElement> = Vec.new<WebElement>()
+    for opt in s.options()? {
+        if opt.is_selected()? {
+            selected.push(opt.clone())
+        }
+    }
+    selected
+}
+
+/// Return the first currently selected `<option>`, or fail with `NoSuchElement`.
+pub fn SelectElement.first_selected_option(
+    s: SelectElement,
+) -> WebElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    for opt in s.options()? {
+        if opt.is_selected()? {
+            return opt.clone()
+        }
+    }
+    fail thirtyfour.protocol.no_such_element("No options are selected")
+}
+
+priv fn require_multiple(
+    s: SelectElement,
+    msg: str,
+) fails { thirtyfour.protocol.WebDriverError } {
+    if !s.multiple {
+        fail thirtyfour.protocol.WebDriverError.UnsupportedOperation {
+            info: thirtyfour.protocol.WebDriverErrorInfo.new(msg),
+        }
+    }
+}
+
+priv fn set_selection_all(
+    s: SelectElement,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    for opt in s.options()? {
+        set_option_selected(opt, select)?
+    }
+}
+
+priv fn set_selection_by_value(
+    s: SelectElement,
+    value: str,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let escaped: str = thirtyfour.protocol.escape_css_attr_str(value)
+    let selector: str = "option[value=\"${escaped}\"]"
+    let options: Vec<WebElement> = s.element.find_all(thirtyfour.protocol.By.Css(selector))?
+    for opt in options {
+        set_option_selected(opt, select)?
+        if !s.multiple {
+            break
+        }
+    }
+}
+
+priv fn set_selection_by_index(
+    s: SelectElement,
+    index: u32,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let nth: u64 = index.to_u64() + 1u64
+    let selector: str = "option:nth-of-type($nth)"
+    let opt: WebElement = s.element.find(thirtyfour.protocol.By.Css(selector))?
+    set_option_selected(opt, select)?
+}
+
+priv fn set_selection_by_visible_text(
+    s: SelectElement,
+    text: str,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let xpath: str = ".//option[normalize-space(.) = ${escape_xpath_string(text)}]"
+    let options: Vec<WebElement> = try {
+        s.element.find_all(thirtyfour.protocol.By.XPath(xpath))?
+    } catch {
+        thirtyfour.protocol.WebDriverError.NoSuchElement { .. } => Vec.new<WebElement>(),
+        err => fail err,
+    }
+
+    let matched: bool = false
+    for opt in options {
+        set_option_selected(opt, select)?
+        if !s.multiple {
+            return
+        }
+        matched = true
+    }
+
+    if options.is_empty() && text.contains(" ") {
+        let longest: str = get_longest_token(text)
+        let candidates: Vec<WebElement> = if longest.is_empty() {
+            s.options()?
+        } else {
+            let fallback_xpath: str = ".//option[contains(.,${escape_xpath_string(longest)})]"
+            s.element.find_all(thirtyfour.protocol.By.XPath(fallback_xpath))?
+        }
+        for candidate in candidates {
+            if text == candidate.text()? {
+                set_option_selected(candidate, select)?
+                if !s.multiple {
+                    return
+                }
+                matched = true
+            }
+        }
+    }
+
+    if !matched {
+        fail thirtyfour.protocol.no_such_element(
+            "Could not locate element with visible text: $text",
+        )
+    }
+}
+
+priv fn set_selection_by_xpath_condition(
+    s: SelectElement,
+    condition: str,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let xpath: str = ".//option[$condition]"
+    let options: Vec<WebElement> = s.element.find_all(thirtyfour.protocol.By.XPath(xpath))?
+    if options.is_empty() {
+        fail thirtyfour.protocol.no_such_element(
+            "Could not locate element matching XPath condition: \"$xpath\"",
+        )
+    }
+    for opt in options {
+        set_option_selected(opt, select)?
+        if !s.multiple {
+            break
+        }
+    }
+}
+
+priv fn set_selection_by_exact_text(
+    s: SelectElement,
+    text: str,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let cond: str = "text() = ${escape_xpath_string(text)}"
+    set_selection_by_xpath_condition(s, cond, select)?
+}
+
+priv fn set_selection_by_partial_text(
+    s: SelectElement,
+    text: str,
+    select: bool,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let cond: str = "contains(text(), ${escape_xpath_string(text)})"
+    set_selection_by_xpath_condition(s, cond, select)?
+}
+
+// --- Public selection & deselection methods ---
+
+pub fn SelectElement.select_all(
+    s: SelectElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    require_multiple(s, "You may only select all options of a multi-select")?
+    set_selection_all(s, true)?
+}
+
+pub fn SelectElement.select_by_value(
+    s: SelectElement,
+    value: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    set_selection_by_value(s, value, true)?
+}
+
+pub fn SelectElement.select_by_index(
+    s: SelectElement,
+    index: u32,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    set_selection_by_index(s, index, true)?
+}
+
+pub fn SelectElement.select_by_visible_text(
+    s: SelectElement,
+    text: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    set_selection_by_visible_text(s, text, true)?
+}
+
+pub fn SelectElement.select_by_xpath_condition(
+    s: SelectElement,
+    condition: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    set_selection_by_xpath_condition(s, condition, true)?
+}
+
+pub fn SelectElement.select_by_exact_text(
+    s: SelectElement,
+    text: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    set_selection_by_exact_text(s, text, true)?
+}
+
+pub fn SelectElement.select_by_partial_text(
+    s: SelectElement,
+    text: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    set_selection_by_partial_text(s, text, true)?
+}
+
+pub fn SelectElement.deselect_all(
+    s: SelectElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    require_multiple(s, "You may only deselect all options of a multi-select")?
+    set_selection_all(s, false)?
+}
+
+pub fn SelectElement.deselect_by_value(
+    s: SelectElement,
+    value: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    require_multiple(s, "You may only deselect options of a multi-select")?
+    set_selection_by_value(s, value, false)?
+}
+
+pub fn SelectElement.deselect_by_index(
+    s: SelectElement,
+    index: u32,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    require_multiple(s, "You may only deselect options of a multi-select")?
+    set_selection_by_index(s, index, false)?
+}
+
+pub fn SelectElement.deselect_by_visible_text(
+    s: SelectElement,
+    text: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    require_multiple(s, "You may only deselect options of a multi-select")?
+    set_selection_by_visible_text(s, text, false)?
+}
+
+pub fn SelectElement.deselect_by_xpath_condition(
+    s: SelectElement,
+    condition: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    set_selection_by_xpath_condition(s, condition, false)?
+}
+
+pub fn SelectElement.deselect_by_exact_text(
+    s: SelectElement,
+    text: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    require_multiple(s, "You may only deselect options of a multi-select")?
+    set_selection_by_exact_text(s, text, false)?
+}
+
+pub fn SelectElement.deselect_by_partial_text(
+    s: SelectElement,
+    text: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    require_multiple(s, "You may only deselect options of a multi-select")?
+    set_selection_by_partial_text(s, text, false)?
+}

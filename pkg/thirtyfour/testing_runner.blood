@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Error produced while setting up, running, or cleaning up a browser test (`AI-RUN-001..004`).
+///
+/// Body and cleanup failures are retained together (`BodyAndCleanup`) so cleanup
+/// errors never mask the original test failure.
+@derive(std.Eq)
+pub enum BrowserTestError<E> {
+    Setup(thirtyfour.protocol.WebDriverError),
+    Body(E),
+    Cleanup(thirtyfour.protocol.WebDriverError),
+    BodyAndCleanup {
+        body: E,
+        cleanup: thirtyfour.protocol.WebDriverError,
+    },
+}
+
+/// Return the test-body error if the body failed.
+pub fn BrowserTestError.body_error<E: std.Clone>(e: BrowserTestError<E>) -> Option<E> {
+    match e {
+        .Body(err) => .Some(err.clone()),
+        .BodyAndCleanup { body, .. } => .Some(body.clone()),
+        .Setup(_) | .Cleanup(_) => .None,
+    }
+}
+
+/// Return the cleanup error if `WebDriver.quit` failed.
+pub fn BrowserTestError.cleanup_error<E>(
+    e: BrowserTestError<E>,
+) -> Option<thirtyfour.protocol.WebDriverError> {
+    match e {
+        .Cleanup(err) => .Some(err.clone()),
+        .BodyAndCleanup { cleanup, .. } => .Some(cleanup.clone()),
+        .Setup(_) | .Body(_) => .None,
+    }
+}
+
+impl<E: std.Show> std.Show for BrowserTestError<E> {
+    fn show(e: BrowserTestError<E>, mut s: str) {
+        match e {
+            .Setup(err) => s.push("failed to start browser session: ${std.text.show(err)}"),
+            .Body(err) => s.push("browser test failed: ${std.text.show(err)}"),
+            .Cleanup(err) => s.push("browser cleanup failed: ${std.text.show(err)}"),
+            .BodyAndCleanup { body, cleanup } => {
+                s.push(
+                    "browser test failed: ${std.text.show(body)}; browser cleanup also failed: ${std.text.show(cleanup)}",
+                )
+            },
+        }
+    }
+}
+
+/// Run a browser test with guaranteed `WebDriver.quit(move driver)` cleanup (`AI-RUN-001..004`).
+///
+/// - If `setup_fn` fails, returns `Err(BrowserTestError.Setup(e))` without invoking `test_fn`.
+/// - Otherwise runs `test_fn(mut driver)` and unconditionally runs `WebDriver.quit(move driver)`.
+/// - Distinctly reports `Body`, `Cleanup`, and `BodyAndCleanup` without discarding either error.
+@inline
+pub fn run_browser_test<T, E>(
+    setup_fn: () -> Result<WebDriver, thirtyfour.protocol.WebDriverError>,
+    test_fn: (mut WebDriver) -> Result<T, E>,
+) -> Result<T, BrowserTestError<E>>
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let driver: WebDriver = match setup_fn() {
+        .Ok(d) => move d,
+        .Err(err) => return .Err(.Setup(move err)),
+    }
+    let body_res: Result<T, E> = test_fn(mut driver)
+    let cleanup_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+        WebDriver.quit(move driver)?
+        ()
+    }
+    match move body_res {
+        .Ok(val) => match move cleanup_res {
+            .Ok(_) => .Ok(move val),
+            .Err(cleanup) => .Err(.Cleanup(move cleanup)),
+        },
+        .Err(body) => match move cleanup_res {
+            .Ok(_) => .Err(.Body(move body)),
+            .Err(cleanup) => .Err(.BodyAndCleanup { body: move body, cleanup: move cleanup }),
+        },
+    }
+}

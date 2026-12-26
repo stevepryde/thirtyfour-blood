@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+priv const DEVTOOLS_PORT_MSG_1: str = "DevToolsActivePort file doesn't exist"
+priv const DEVTOOLS_PORT_MSG_2: str = "session not created: DevToolsActivePort file doesn't exist"
+
+/// Result of `start_session`: server-assigned `SessionId` and returned `Capabilities`.
+@derive(std.Eq)
+pub struct StartedSession {
+    pub session_id: thirtyfour.protocol.SessionId,
+    pub capabilities: thirtyfour.protocol.Capabilities,
+}
+
+priv fn is_chromium_browser_name(caps: thirtyfour.protocol.Capabilities) -> bool {
+    match caps.get("browserName") {
+        .Some(v) => match v.as_str() {
+            .Some(name) => {
+                let lower: str = std.text.lower(name)
+                lower == "chrome"
+                    || lower == "chromium"
+                    || lower == "microsoftedge"
+                    || lower == "msedge"
+                    || lower == "edge"
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Exact single-retry predicate for `POST /session` matching Rust `thirtyfour`:
+/// - Legacy Selenium compatibility: `UnknownError` with HTTP status 500.
+/// - Chromium startup race: `SessionNotCreated` with HTTP status 500 and exact
+///   missing `DevToolsActivePort` message (excluding nested cleanup errors).
+priv fn should_retry_new_session(
+    err: thirtyfour.protocol.WebDriverError,
+    is_chromium: bool,
+) -> bool {
+    match err {
+        .UnknownError { info } => info.status == 500u16,
+        .SessionNotCreated { info } => {
+            if !is_chromium || info.status != 500u16 {
+                return false
+            }
+            info.value.message == DEVTOOLS_PORT_MSG_1 || info.value.message == DEVTOOLS_PORT_MSG_2
+        },
+        _ => false,
+    }
+}
+
+priv fn parse_started_session(
+    body: std.json.Value,
+) -> StartedSession fails { thirtyfour.protocol.WebDriverError } {
+    if !body.is_object() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON object for New Session response",
+        }
+    }
+    let top_sid: str = match body.get_view("sessionId") {
+        .Some(sv) => match sv.as_str() {
+            .Some(s) => move s,
+            .None => "",
+        },
+        .None => "",
+    }
+    let val_view = match body.get_view("value") {
+        .Some(v) => v,
+        .None => fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "missing 'value' in New Session response",
+        },
+    }
+    if !val_view.is_object() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON object for 'value' in New Session response",
+        }
+    }
+    let data_sid: str = match val_view.get_view("sessionId") {
+        .Some(sv) => match sv.as_str() {
+            .Some(s) => move s,
+            .None => "",
+        },
+        .None => "",
+    }
+    let sid_str: str = if top_sid.is_empty() { move data_sid } else { move top_sid }
+    let caps: thirtyfour.protocol.Capabilities = match val_view.get_view("capabilities") {
+        .Some(cv) => {
+            if cv.is_object() {
+                thirtyfour.protocol.Capabilities.from_json(cv.to_owned())?
+            } else {
+                thirtyfour.protocol.Capabilities.new()
+            }
+        },
+        .None => thirtyfour.protocol.Capabilities.new(),
+    }
+    StartedSession {
+        session_id: thirtyfour.protocol.SessionId.new(sid_str),
+        capabilities: move caps,
+    }
+}
+
+/// Start a new WebDriver session with the exact single-retry policy (`ARCH-7`),
+/// then immediately apply `TimeoutConfiguration.default()`.
+pub fn start_session(
+    server_url: str,
+    config: thirtyfour.protocol.WebDriverConfig,
+    capabilities: thirtyfour.protocol.Capabilities,
+) -> StartedSession needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let is_chromium: bool = is_chromium_browser_name(capabilities)
+    let req: thirtyfour.protocol.RequestData = thirtyfour.protocol.Command.NewSession {
+        capabilities: capabilities.to_json(),
+    }.format_request(thirtyfour.protocol.SessionId.null())?
+
+    let resp: CmdResponse = try {
+        run_webdriver_cmd(req, server_url, config)?
+    } catch {
+        err => {
+            if should_retry_new_session(err, is_chromium) {
+                run_webdriver_cmd(req, server_url, config)?
+            } else {
+                fail err
+            }
+        },
+    }
+
+    let started: StartedSession = parse_started_session(resp.body)?
+
+    let timeout_req: thirtyfour.protocol.RequestData = thirtyfour.protocol.Command.SetTimeouts {
+        timeouts: thirtyfour.protocol.TimeoutConfiguration.default(),
+    }.format_request(started.session_id)?
+    let _ = try {
+        run_webdriver_cmd(timeout_req, server_url, config)?
+    } catch {
+        err => {
+            let del_err: Option<thirtyfour.protocol.WebDriverError> = try {
+                let del_req: thirtyfour.protocol.RequestData =
+                    thirtyfour.protocol.Command.DeleteSession.format_request(started.session_id)?
+                let _ = run_webdriver_cmd(del_req, server_url, config)?
+                .None
+            } catch {
+                de => .Some(de),
+            }
+            if move del_err is .Some(de) {
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: "failed to set initial timeouts: ${std.text.show(err)}; failed to clean up session '${started.session_id.id}': ${std.text.show(de)}",
+                }
+            }
+            fail err
+        },
+    }
+
+    started
+}
+
+/// Cloneable handle to an active WebDriver session shared by `WebDriver`,
+/// `WebElement`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `CdpClient`,
+/// and `FailureArtifactCollector`.
+@derive(std.Eq)
+pub struct SessionHandle {
+    pub server_url: str,
+    pub session_id: thirtyfour.protocol.SessionId,
+    pub capabilities: thirtyfour.protocol.Capabilities,
+    pub config: thirtyfour.protocol.WebDriverConfig,
+    pub driver_id: Option<thirtyfour.manager.DriverId> = .None,
+}
+
+/// Construct a new `SessionHandle`.
+pub fn SessionHandle.new(
+    server_url: str,
+    session_id: thirtyfour.protocol.SessionId,
+    capabilities: thirtyfour.protocol.Capabilities,
+    config: thirtyfour.protocol.WebDriverConfig,
+    driver_id: Option<thirtyfour.manager.DriverId> = .None,
+) -> SessionHandle {
+    SessionHandle {
+        server_url: server_url.clone(),
+        session_id: session_id.clone(),
+        capabilities: capabilities.clone(),
+        config: config.clone(),
+        driver_id,
+    }
+}
+
+pub fn SessionHandle.session_id(h: SessionHandle) -> thirtyfour.protocol.SessionId {
+    h.session_id.clone()
+}
+
+pub fn SessionHandle.capabilities(h: SessionHandle) -> thirtyfour.protocol.Capabilities {
+    h.capabilities.clone()
+}
+
+pub fn SessionHandle.server_url(h: SessionHandle) -> str {
+    h.server_url.clone()
+}
+
+pub fn SessionHandle.config(h: SessionHandle) -> thirtyfour.protocol.WebDriverConfig {
+    h.config.clone()
+}
+
+pub fn SessionHandle.with_config(
+    h: SessionHandle,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> SessionHandle {
+    SessionHandle {
+        server_url: h.server_url.clone(),
+        session_id: h.session_id.clone(),
+        capabilities: h.capabilities.clone(),
+        config: config.clone(),
+        driver_id: h.driver_id,
+    }
+}
+
+pub fn SessionHandle.with_poller(
+    h: SessionHandle,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) -> SessionHandle {
+    let cfg: thirtyfour.protocol.WebDriverConfig = h.config.clone().with_poller(poller)
+    h.with_config(cfg)
+}
+
+pub fn SessionHandle.set_config(
+    mut h: SessionHandle,
+    config: thirtyfour.protocol.WebDriverConfig,
+) {
+    h.config = config.clone()
+}
+
+pub fn SessionHandle.set_poller(
+    mut h: SessionHandle,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) {
+    h.config.poller = poller
+}
+
+pub fn SessionHandle.driver_id(h: SessionHandle) -> Option<thirtyfour.manager.DriverId> {
+    h.driver_id
+}
+
+/// Send a pre-formatted `RequestData` using this session's server URL and config.
+pub fn SessionHandle.cmd_raw(
+    h: SessionHandle,
+    request_data: thirtyfour.protocol.RequestData,
+) -> CmdResponse needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    run_webdriver_cmd(request_data, h.server_url, h.config)?
+}
+
+/// Send a W3C `Command` on this session.
+pub fn SessionHandle.cmd(
+    h: SessionHandle,
+    command: thirtyfour.protocol.Command,
+) -> CmdResponse needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let req: thirtyfour.protocol.RequestData = command.format_request(h.session_id)?
+    h.cmd_raw(req)?
+}
+
+/// Send a vendor-specific `FirefoxCommand` on this session.
+pub fn SessionHandle.cmd_firefox(
+    h: SessionHandle,
+    command: thirtyfour.protocol.FirefoxCommand,
+) -> CmdResponse needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let req: thirtyfour.protocol.RequestData = command.format_request(h.session_id)
+    h.cmd_raw(req)?
+}
+
+/// Send a vendor-specific `ChromeCommand` on this session.
+pub fn SessionHandle.cmd_chrome(
+    h: SessionHandle,
+    command: thirtyfour.protocol.ChromeCommand,
+) -> CmdResponse needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let req: thirtyfour.protocol.RequestData = command.format_request(h.session_id)
+    h.cmd_raw(req)?
+}
+
+/// Send a raw CDP command over chromedriver's `POST /session/{id}/goog/cdp/execute`
+/// endpoint, coercing `Value.Null` params to `{}` (`ARCH-4`).
+pub fn SessionHandle.cdp_send_raw(
+    h: SessionHandle,
+    method: str,
+    params: std.json.Value,
+) -> std.json.Value needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let wire_params: std.json.Value = thirtyfour.cdp.coerce_params_object(params.clone())
+    let resp: CmdResponse = h.cmd_chrome(.ExecuteCdpCommand {
+        cmd: method.clone(),
+        params: move wire_params,
+    })?
+    resp.value_json()?
+}
+
+/// Search for a single element on the page (one-shot).
+pub fn SessionHandle.find(
+    h: SessionHandle,
+    by: thirtyfour.protocol.By,
+) -> WebElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let resp: CmdResponse = h.cmd(.FindElement { selector: by.to_selector() })?
+    resp.element(h)?
+}
+
+/// Search for all matching elements on the page (one-shot).
+pub fn SessionHandle.find_all(
+    h: SessionHandle,
+    by: thirtyfour.protocol.By,
+) -> Vec<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let resp: CmdResponse = h.cmd(.FindElements { selector: by.to_selector() })?
+    resp.elements(h)?
+}
+
+/// Start a polling `ElementQuery` rooted at this session.
+pub fn SessionHandle.query(h: SessionHandle, by: thirtyfour.protocol.By) -> ElementQuery {
+    ElementQuery.new(.Session(h.clone()), by, h.config.poller)
+}
+
+/// Execute synchronous JavaScript and return a `ScriptRet` handle.
+pub fn SessionHandle.execute(
+    h: SessionHandle,
+    script: str,
+    args: Vec<std.json.Value>,
+) -> ScriptRet needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let resp: CmdResponse = h.cmd(.ExecuteScript { script: script.clone(), args: args.clone() })?
+    ScriptRet.new(h, resp.value_json()?)
+}
+
+/// Execute asynchronous JavaScript and return a `ScriptRet` handle.
+pub fn SessionHandle.execute_async(
+    h: SessionHandle,
+    script: str,
+    args: Vec<std.json.Value>,
+) -> ScriptRet needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let resp: CmdResponse = h.cmd(.ExecuteAsyncScript { script: script.clone(), args: args.clone() })?
+    ScriptRet.new(h, resp.value_json()?)
+}
+
+/// Return the current URL string (validated as a URL).
+pub fn SessionHandle.current_url(
+    h: SessionHandle,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let url_str: str = h.cmd(.GetCurrentUrl)?.value_str()?
+    let _ = try {
+        std.url.parse_view(url_str)?
+    } catch {
+        std.Malformed { .. } => fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid url returned by webdriver",
+        },
+    }
+    url_str
+}
+
+/// Return the current page title.
+pub fn SessionHandle.title(
+    h: SessionHandle,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    h.cmd(.GetTitle)?.value_str()?
+}
+
+/// Return the current page HTML source.
+pub fn SessionHandle.source(
+    h: SessionHandle,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    h.cmd(.GetPageSource)?.value_str()?
+}
+
+/// Capture a viewport screenshot as base64-encoded PNG text.
+pub fn SessionHandle.screenshot_as_png_base64(
+    h: SessionHandle,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    h.cmd(.TakeScreenshot)?.value_str()?
+}
+
+/// Capture a viewport screenshot as decoded PNG bytes.
+pub fn SessionHandle.screenshot_as_png(
+    h: SessionHandle,
+) -> Vec<u8> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    decode_base64_str(h.screenshot_as_png_base64()?)?
+}
+
+/// Drain the named legacy log buffer (`POST /session/{id}/log`).
+pub fn SessionHandle.get_log(
+    h: SessionHandle,
+    log_type: str,
+) -> Vec<thirtyfour.protocol.BrowserLogEntry> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let val: std.json.Value = h.cmd(.GetLog { log_type: log_type.clone() })?.value_json()?
+    if !val.is_array() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON array for browser logs",
+        }
+    }
+    let out: Vec<thirtyfour.protocol.BrowserLogEntry> = Vec.with_capacity<thirtyfour.protocol.BrowserLogEntry>(val.len())
+    for i in 0u64..val.len() {
+        match val.at_view(i) {
+            .Some(item) => out.push(thirtyfour.protocol.BrowserLogEntry.from_json(item.to_owned())?),
+            .None => fail thirtyfour.protocol.WebDriverError.Json {
+                msg: "missing log entry at index $i",
+            },
+        }
+    }
+    out
+}
+
+/// Drain the `"browser"` log buffer.
+pub fn SessionHandle.browser_log(
+    h: SessionHandle,
+) -> Vec<thirtyfour.protocol.BrowserLogEntry> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    h.get_log("browser")?
+}
+
+/// Return value wrapper from `execute` / `execute_async`.
+@derive(std.Eq)
+pub struct ScriptRet {
+    pub handle: SessionHandle,
+    pub value: std.json.Value,
+}
+
+pub fn ScriptRet.new(handle: SessionHandle, move value: std.json.Value) -> ScriptRet {
+    ScriptRet {
+        handle: handle.clone(),
+        value: move value,
+    }
+}
+
+pub fn ScriptRet.json(r: ScriptRet) -> std.json.Value {
+    r.value.clone()
+}
+
+pub fn ScriptRet.element(r: ScriptRet) -> WebElement fails { thirtyfour.protocol.WebDriverError } {
+    WebElement.from_json(r.value, r.handle)?
+}
+
+pub fn ScriptRet.elements(
+    r: ScriptRet,
+) -> Vec<WebElement> fails { thirtyfour.protocol.WebDriverError } {
+    if !r.value.is_array() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON array of elements in ScriptRet",
+        }
+    }
+    let out: Vec<WebElement> = Vec.with_capacity<WebElement>(r.value.len())
+    for i in 0u64..r.value.len() {
+        match r.value.at_view(i) {
+            .Some(item) => out.push(WebElement.from_json(item.to_owned(), r.handle)?),
+            .None => fail thirtyfour.protocol.WebDriverError.Json {
+                msg: "missing element at index $i in ScriptRet",
+            },
+        }
+    }
+    out
+}
+
+pub fn ScriptRet.as_str(r: ScriptRet) -> Option<str> {
+    r.value.as_str()
+}
+
+pub fn ScriptRet.as_bool(r: ScriptRet) -> Option<bool> {
+    r.value.as_bool()
+}
+
+pub fn ScriptRet.as_i64(r: ScriptRet) -> Option<i64> {
+    r.value.as_i64()
+}
+
+pub fn ScriptRet.as_f64(r: ScriptRet) -> Option<f64> {
+    r.value.as_f64()
+}

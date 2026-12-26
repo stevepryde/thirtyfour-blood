@@ -131,9 +131,16 @@ test "All 63 Command variants format exact HTTP methods, URIs, and JSON bodies (
     let r30 = Command.FindElementFromElement { element_id: eid.clone(), selector: sel.clone() }.format_request(sid)?
     assert_req(r30, .Post, "session/s1/element/e1/element", true)
     assert r30.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
-    let r31 = Command.FindElementsFromElement { element_id: eid.clone(), selector: move sel }.format_request(sid)?
+    let r31 = Command.FindElementsFromElement { element_id: eid.clone(), selector: sel.clone() }.format_request(sid)?
     assert_req(r31, .Post, "session/s1/element/e1/elements", true)
     assert r31.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
+    let shid = ShadowRootId.new("sh1")
+    let r31_sh1 = Command.FindElementFromShadowRoot { shadow_id: shid.clone(), selector: sel.clone() }.format_request(sid)?
+    assert_req(r31_sh1, .Post, "session/s1/shadow/sh1/element", true)
+    assert r31_sh1.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
+    let r31_sh2 = Command.FindElementsFromShadowRoot { shadow_id: shid, selector: move sel }.format_request(sid)?
+    assert_req(r31_sh2, .Post, "session/s1/shadow/sh1/elements", true)
+    assert r31_sh2.body.unwrap_or(.Null).encode() == r##"{"using":"css selector","value":"#app"}"##
     assert_req(Command.IsElementSelected { element_id: eid }.format_request(sid)?, .Get, "session/s1/element/e1/selected", false)
 }
 

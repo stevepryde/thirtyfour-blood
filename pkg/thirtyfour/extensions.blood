@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Firefox-specific `geckodriver` extension commands.
+@derive(std.Eq)
+pub struct FirefoxTools {
+    pub handle: SessionHandle,
+}
+
+pub fn FirefoxTools.new(handle: SessionHandle) -> FirefoxTools {
+    FirefoxTools { handle: handle.clone() }
+}
+
+/// Install a Firefox add-on (`.xpi` or unpacked directory) at `path`.
+pub fn FirefoxTools.install_addon(
+    t: FirefoxTools,
+    path: str,
+    temporary: Option<bool> = .None,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = t.handle.cmd_firefox(.InstallAddon {
+        path: path.clone(),
+        temporary,
+    })?
+}
+
+/// Capture a full-page Firefox screenshot and return decoded PNG bytes.
+pub fn FirefoxTools.full_screenshot_as_png(
+    t: FirefoxTools,
+) -> Vec<u8> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let encoded: str = t.handle.cmd_firefox(.FullScreenshot)?.value_str()?
+    decode_base64_str(encoded)?
+}
+
+/// Capture a full-page Firefox screenshot and write PNG bytes to `path`.
+pub fn FirefoxTools.full_screenshot(
+    t: FirefoxTools,
+    path: str,
+) needs { WebDriverHttp, std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    let png: Vec<u8> = t.full_screenshot_as_png()?
+    write_file_bytes(path, png.view_of())?
+}
+
+/// Legacy Chromium vendor command wrapper (`chromium/*`, `goog/cdp/execute`, `goog/cast/*`).
+@derive(std.Eq)
+pub struct ChromeDevTools {
+    pub handle: SessionHandle,
+}
+
+pub fn ChromeDevTools.new(handle: SessionHandle) -> ChromeDevTools {
+    ChromeDevTools { handle: handle.clone() }
+}
+
+pub fn ChromeDevTools.launch_app(
+    c: ChromeDevTools,
+    app_id: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = c.handle.cmd_chrome(.LaunchApp { app_id: app_id.clone() })?
+}
+
+pub fn ChromeDevTools.get_network_conditions(
+    c: ChromeDevTools,
+) -> thirtyfour.protocol.NetworkConditions needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.protocol.NetworkConditions.from_json(
+        c.handle.cmd_chrome(.GetNetworkConditions)?.value_json()?,
+    )?
+}
+
+pub fn ChromeDevTools.set_network_conditions(
+    c: ChromeDevTools,
+    conditions: thirtyfour.protocol.NetworkConditions,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = c.handle.cmd_chrome(.SetNetworkConditions { conditions })?
+}
+
+pub fn ChromeDevTools.execute_cdp(
+    c: ChromeDevTools,
+    cmd: str,
+) -> std.json.Value needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    c.execute_cdp_with_params(cmd, thirtyfour.protocol.obj_empty())?
+}
+
+pub fn ChromeDevTools.execute_cdp_with_params(
+    c: ChromeDevTools,
+    cmd: str,
+    params: std.json.Value,
+) -> std.json.Value needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    c.handle.cdp_send_raw(cmd, params)?
+}
+
+pub fn ChromeDevTools.get_sinks(
+    c: ChromeDevTools,
+) -> std.json.Value needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    c.handle.cmd_chrome(.GetSinks)?.value_json()?
+}
+
+pub fn ChromeDevTools.get_issue_message(
+    c: ChromeDevTools,
+) -> std.json.Value needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    c.handle.cmd_chrome(.GetIssueMessage)?.value_json()?
+}
+
+pub fn ChromeDevTools.set_sink_to_use(
+    c: ChromeDevTools,
+    sink_name: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = c.handle.cmd_chrome(.SetSinkToUse { sink_name: sink_name.clone() })?
+}
+
+pub fn ChromeDevTools.start_tab_mirroring(
+    c: ChromeDevTools,
+    sink_name: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = c.handle.cmd_chrome(.StartTabMirroring { sink_name: sink_name.clone() })?
+}
+
+pub fn ChromeDevTools.stop_casting(
+    c: ChromeDevTools,
+    sink_name: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = c.handle.cmd_chrome(.StopCasting { sink_name: sink_name.clone() })?
+}
+
+/// `thirtyfour.cdp.Transport` layer backed by chromedriver's HTTP `goog/cdp/execute` endpoint.
+pub layer CdpHttpTransport(handle: SessionHandle): thirtyfour.cdp.Transport needs { WebDriverHttp } {
+    fn send_raw(method: str, params: std.json.Value) -> std.json.Value fails { thirtyfour.cdp.Error } {
+        try {
+            handle.cdp_send_raw(method, params)?
+        } catch {
+            err => fail thirtyfour.cdp.Error.new(method, -32000i32, std.text.show(err), .None),
+        }
+    }
+}
+
+/// Typed Chrome DevTools Protocol client running over HTTP `goog/cdp/execute`,
+/// with upgrade to a WebSocket `thirtyfour.cdp.Session` for event subscriptions.
+@derive(std.Eq)
+pub struct CdpClient {
+    pub handle: SessionHandle,
+}
+
+pub fn CdpClient.new(handle: SessionHandle) -> CdpClient {
+    CdpClient { handle: handle.clone() }
+}
+
+pub fn CdpClient.handle(c: CdpClient) -> SessionHandle {
+    c.handle.clone()
+}
+
+/// Send an arbitrary CDP command over HTTP `goog/cdp/execute` (coercing `Null` params to `{}`).
+pub fn CdpClient.send_raw(
+    c: CdpClient,
+    method: str,
+    params: std.json.Value,
+) -> std.json.Value needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    c.handle.cdp_send_raw(method, params)?
+}
+
+/// Upgrade this session to a WebSocket flat-mode `thirtyfour.cdp.Session`.
+pub fn CdpClient.connect(
+    c: CdpClient,
+    config: thirtyfour.cdp.SessionConfig = thirtyfour.cdp.SessionConfig.default(),
+) -> thirtyfour.cdp.Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.cdp.Session.connect(c.handle.capabilities, config)?
+}
+
+/// `Browser.getVersion` via HTTP CDP bridge.
+pub fn CdpClient.browser_get_version(
+    c: CdpClient,
+) -> thirtyfour.cdp.VersionInfo needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            thirtyfour.cdp.BrowserGetVersion {}.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `DOM.getDocument` via HTTP CDP bridge.
+pub fn CdpClient.dom_get_document(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.DomGetDocument = thirtyfour.cdp.DomGetDocument {},
+) -> thirtyfour.cdp.DomGetDocumentResult needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `DOM.describeNode` via HTTP CDP bridge.
+pub fn CdpClient.dom_describe_node(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.DomDescribeNode,
+) -> thirtyfour.cdp.DomDescribeNodeResult needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Runtime.evaluate` via HTTP CDP bridge.
+pub fn CdpClient.runtime_evaluate(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.RuntimeEvaluate,
+) -> thirtyfour.cdp.EvaluationResult needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Page.navigate` via HTTP CDP bridge.
+pub fn CdpClient.page_navigate(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.PageNavigate,
+) -> thirtyfour.cdp.NavigateResult needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Page.captureScreenshot` via HTTP CDP bridge.
+pub fn CdpClient.page_capture_screenshot(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.PageCaptureScreenshot = thirtyfour.cdp.PageCaptureScreenshot {},
+) -> thirtyfour.cdp.ScreenshotData needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Page.printToPDF` via HTTP CDP bridge.
+pub fn CdpClient.page_print_to_pdf(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.PagePrintToPdf = thirtyfour.cdp.PagePrintToPdf {},
+) -> thirtyfour.cdp.PdfData needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Network.setExtraHTTPHeaders` via HTTP CDP bridge.
+pub fn CdpClient.network_set_extra_http_headers(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.NetworkSetExtraHttpHeaders,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            let _ = cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Network.clearBrowserCache` via HTTP CDP bridge.
+pub fn CdpClient.network_clear_browser_cache(
+    c: CdpClient,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            let _ = thirtyfour.cdp.NetworkClearBrowserCache {}.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Emulation.setDeviceMetricsOverride` via HTTP CDP bridge.
+pub fn CdpClient.emulation_set_device_metrics_override(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.EmulationSetDeviceMetricsOverride,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            let _ = cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Emulation.setTimezoneOverride` via HTTP CDP bridge.
+pub fn CdpClient.emulation_set_timezone_override(
+    c: CdpClient,
+    cmd: thirtyfour.cdp.EmulationSetTimezoneOverride,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            let _ = cmd.send()?
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Performance.getMetrics` via HTTP CDP bridge.
+pub fn CdpClient.performance_get_metrics(
+    c: CdpClient,
+) -> Vec<thirtyfour.cdp.Metric> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            thirtyfour.cdp.PerformanceGetMetrics {}.send()?.metrics
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// `Target.getTargets` via HTTP CDP bridge.
+pub fn CdpClient.target_get_targets(
+    c: CdpClient,
+) -> Vec<thirtyfour.cdp.TargetInfo> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    provide { CdpHttpTransport(c.handle) } {
+        try {
+            thirtyfour.cdp.TargetGetTargets {}.send()?.target_infos
+        } catch {
+            err => fail err.to_webdriver_error(),
+        }
+    }
+}
+
+/// Read a `.crx` extension file from `path`, base64-encode it, and append it to
+/// the appropriate Chromium/Edge/Opera vendor options key in `caps`.
+pub fn add_extension_file(
+    mut caps: thirtyfour.protocol.Capabilities,
+    path: str,
+) needs { std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    let bytes: Vec<u8> = read_file_bytes(path)?
+    let encoded: str = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+    let vendor_key: str = match caps.get("browserName") {
+        .Some(v) => match v.as_str() {
+            .Some(name) => {
+                let lower: str = std.text.lower(name)
+                if lower == "microsoftedge" || lower == "msedge" || lower == "edge" {
+                    "ms:edgeOptions"
+                } else if lower == "opera" {
+                    "operaOptions"
+                } else {
+                    "goog:chromeOptions"
+                }
+            },
+            .None => "goog:chromeOptions",
+        },
+        .None => "goog:chromeOptions",
+    }
+    caps.add_browser_str_list_item(vendor_key, "extensions", encoded)
+}

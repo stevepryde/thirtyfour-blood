@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+test "ElementQuery single cardinality diagnostics and desc formatting" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // 0 matches
+    mock.push_ok_value("[]")
+    // 1 match
+    mock.push_ok_value("[${mock_elem_json("el-only")}]")
+    // 2 matches
+    mock.push_ok_value("[${mock_elem_json("el-a")},${mock_elem_json("el-b")}]")
+
+    provide { std.sys.Clock.Fixed, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+
+        let zero: Result<WebElement, thirtyfour.protocol.WebDriverError> = try {
+            handle.query(thirtyfour.protocol.By.Testid("submit"))
+                .desc("submit button")
+                .nowait()
+                .single()?
+        }
+        match zero {
+            .Err(.NoSuchElement { info }) => {
+                assert info.value.message.contains("no such element: 'submit button' element(s) not found using selectors: [Testid(submit)]")
+            },
+            _ => assert false,
+        }
+
+        let one: WebElement = handle.query(thirtyfour.protocol.By.Testid("submit"))
+            .nowait()
+            .single()?
+        assert one.element_id().id == "el-only"
+
+        let two: Result<WebElement, thirtyfour.protocol.WebDriverError> = try {
+            handle.query(thirtyfour.protocol.By.Testid("submit"))
+                .desc("submit button")
+                .nowait()
+                .single()?
+        }
+        match two {
+            .Err(.NoSuchElement { info }) => {
+                assert info.value.message.contains("too many elements received; found 2 'submit button' elements using selectors: [Testid(submit)]")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "ElementQuery or-branch deduplication and token/attribute/text filters" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // Branch 1: finds el-1 and el-2; filter with_class("active") -> el-1 has "btn active", el-2 has "btn inactive"
+    mock.push_ok_value("[${mock_elem_json("el-1")},${mock_elem_json("el-2")}]")
+    mock.push_ok_value("\"btn active primary\"")
+    mock.push_ok_value("\"btn inactive\"")
+    // Branch 2: finds el-1 (duplicate!) and el-3; filter with_attribute("role", "button") -> el-1="button", el-3=null
+    mock.push_ok_value("[${mock_elem_json("el-1")},${mock_elem_json("el-3")}]")
+    mock.push_ok_value("\"button\"")
+    mock.push_ok_null()
+
+    provide { std.sys.Clock.Fixed, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let matched: Vec<WebElement> = handle.query(thirtyfour.protocol.By.Css(".btn"))
+            .with_class(thirtyfour.protocol.StringMatch.exact("active"))
+            .or(thirtyfour.protocol.By.Css("[role]"))
+            .with_attribute("role", thirtyfour.protocol.StringMatch.exact("button"))
+            .nowait()
+            .any()?
+        // el-1 matched both branches and was deduplicated!
+        assert matched.len() == 1u64
+        assert matched[0u64].element_id().id == "el-1"
+    }
+}
+
+test "ElementQuery absence (not_exists and wait_until_gone) resets per poll (AI-INT-005)" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // wait_until_gone: Poll 1 finds [el-toast]; Poll 2 finds [] -> succeeds!
+    mock.push_ok_value("[${mock_elem_json("el-toast")}]")
+    mock.push_ok_value("[]")
+    // wait_until_gone timeout: 2 tries both find [el-stuck] -> Timeout with exact message
+    mock.push_ok_value("[${mock_elem_json("el-stuck")}]")
+    mock.push_ok_value("[${mock_elem_json("el-stuck")}]")
+    // not_exists with nowait when empty -> true
+    mock.push_ok_value("[]")
+
+    provide { std.sys.Clock.Test, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        handle.query(thirtyfour.protocol.By.Testid("toast"))
+            .desc("loading toast")
+            .with_poller(.NumTriesWithInterval { num_tries: 3u32, interval_ms: 10u64 })
+            .wait_until_gone()?
+
+        let timed_out: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            handle.query(thirtyfour.protocol.By.Testid("toast"))
+                .desc("loading toast")
+                .with_poller(.NumTriesWithInterval { num_tries: 2u32, interval_ms: 10u64 })
+                .wait_until_gone()?
+        }
+        match timed_out {
+            .Err(.Timeout { msg }) => {
+                assert msg == "timed out waiting for 'loading toast' element(s) to disappear using selectors: [Testid(toast)]"
+            },
+            _ => assert false,
+        }
+
+        let gone: bool = handle.query(thirtyfour.protocol.By.Testid("toast")).nowait().not_exists()?
+        assert gone
+    }
+}
+
+test "ElementQuery inline custom predicates first_where and all_where" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // first_where: [item-1, item-2] -> "Skip", "Target"
+    mock.push_ok_value("[${mock_elem_json("item-1")},${mock_elem_json("item-2")}]")
+    mock.push_ok_value("\"Skip\"")
+    mock.push_ok_value("\"Target\"")
+    // all_where across two .or() branches with deduplication and ignore_errors(true):
+    // Branch 1: [a-1, a-2] -> "keep-1", error (ignored!)
+    mock.push_ok_value("[${mock_elem_json("a-1")},${mock_elem_json("a-2")}]")
+    mock.push_ok_value("\"keep-1\"")
+    mock.push_w3c_err(500u16, "unknown error", "transient")
+    // Branch 2: [a-1 (duplicate!), a-3] -> "keep-1", "keep-3"
+    mock.push_ok_value("[${mock_elem_json("a-1")},${mock_elem_json("a-3")}]")
+    mock.push_ok_value("\"keep-1\"")
+    mock.push_ok_value("\"keep-3\"")
+
+    provide { std.sys.Clock.Fixed, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let picked: WebElement = handle.query(thirtyfour.protocol.By.Css("li"))
+            .nowait()
+            .first_where(|e: WebElement| -> Result<bool, thirtyfour.protocol.WebDriverError> {
+                try { e.text()? == "Target" }
+            })?
+        assert picked.element_id().id == "item-2"
+
+        let all_matched: Vec<WebElement> = handle.query(thirtyfour.protocol.By.Css(".a"))
+            .or(thirtyfour.protocol.By.Css(".b"))
+            .ignore_errors(true)
+            .nowait()
+            .all_where(|e: WebElement| -> Result<bool, thirtyfour.protocol.WebDriverError> {
+                try { e.text()?.starts_with("keep-") }
+            })?
+        assert all_matched.len() == 2u64
+        assert all_matched[0u64].element_id().id == "a-1"
+        assert all_matched[1u64].element_id().id == "a-3"
+    }
+}
+
+test "ElementQuery multi-branch .or() absence with changing filter results across polls" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // Poll 1: Branch 1 (.spinner + Displayed) -> [sp-1], displayed=true; Branch 2 (.banner + HasText("Loading")) -> [bn-1], text="Loading..."
+    mock.push_ok_value("[${mock_elem_json("sp-1")}]")
+    mock.push_ok_value("true")
+    mock.push_ok_value("[${mock_elem_json("bn-1")}]")
+    mock.push_ok_value("\"Loading...\"")
+    // Poll 2: Branch 1 -> [sp-1], displayed=false (gone!); Branch 2 -> [bn-1], text="Loading..." (still matching!)
+    mock.push_ok_value("[${mock_elem_json("sp-1")}]")
+    mock.push_ok_value("false")
+    mock.push_ok_value("[${mock_elem_json("bn-1")}]")
+    mock.push_ok_value("\"Loading...\"")
+    // Poll 3: Branch 1 -> [sp-1], displayed=false; Branch 2 -> [bn-1], text="Ready" (filter now fails -> both empty!)
+    mock.push_ok_value("[${mock_elem_json("sp-1")}]")
+    mock.push_ok_value("false")
+    mock.push_ok_value("[${mock_elem_json("bn-1")}]")
+    mock.push_ok_value("\"Ready\"")
+    // not_exists with 2 polls: Poll 1 branch 2 matches, Poll 2 both fail filters -> returns true!
+    mock.push_ok_value("[]")
+    mock.push_ok_value("[${mock_elem_json("bn-2")}]")
+    mock.push_ok_value("\"Loading...\"")
+    mock.push_ok_value("[]")
+    mock.push_ok_value("[${mock_elem_json("bn-2")}]")
+    mock.push_ok_value("\"Done\"")
+
+    provide { std.sys.Clock.Test, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        handle.query(thirtyfour.protocol.By.Css(".spinner"))
+            .and_displayed()
+            .or(thirtyfour.protocol.By.Css(".banner"))
+            .with_text(thirtyfour.protocol.StringMatch.contains("Loading"))
+            .with_poller(.NumTriesWithInterval { num_tries: 4u32, interval_ms: 5u64 })
+            .wait_until_gone()?
+
+        let gone: bool = handle.query(thirtyfour.protocol.By.Css(".spinner"))
+            .and_displayed()
+            .or(thirtyfour.protocol.By.Css(".banner"))
+            .with_text(thirtyfour.protocol.StringMatch.contains("Loading"))
+            .with_poller(.NumTriesWithInterval { num_tries: 3u32, interval_ms: 5u64 })
+            .not_exists()?
+        assert gone
+    }
+}
+
+test "ElementWaiter default ignore_errors, stale, clickable, inline condition, and timeout message" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // Poll 1: clickable -> is_displayed raises transient error (ignored by default!)
+    mock.push_w3c_err(500u16, "unknown error", "transient")
+    // Poll 2: clickable -> is_displayed true, is_enabled true
+    mock.push_ok_value("true")
+    mock.push_ok_value("true")
+    // stale: Poll 1 tag_name succeeds (still present), Poll 2 tag_name raises StaleElementReference -> done!
+    mock.push_ok_value("\"div\"")
+    mock.push_w3c_err(404u16, "stale element reference", "gone")
+    // ignore_errors(false) propagates error immediately
+    mock.push_w3c_err(500u16, "unknown error", "fatal")
+    // timeout message check via inline condition returning false
+    mock.push_ok_value("\"loading\"")
+
+    provide { std.sys.Clock.Test, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let elem = WebElement.new(thirtyfour.protocol.ElementId.new("el-w"), handle)
+
+        elem.wait_until()
+            .with_poller(.NumTriesWithInterval { num_tries: 3u32, interval_ms: 5u64 })
+            .clickable()?
+
+        elem.wait_until()
+            .with_poller(.NumTriesWithInterval { num_tries: 3u32, interval_ms: 5u64 })
+            .stale()?
+
+        let strict_err: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            elem.wait_until()
+                .ignore_errors(false)
+                .nowait()
+                .displayed()?
+        }
+        assert strict_err is .Err(.UnknownError { .. })
+
+        let to_err: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            elem.wait_until()
+                .nowait()
+                .error("status never settled")
+                .condition(|e: WebElement| -> Result<bool, thirtyfour.protocol.WebDriverError> {
+                    try { e.text()? == "ready" }
+                })?
+        }
+        match to_err {
+            .Err(.Timeout { msg }) => assert msg == "element condition timed out: status never settled",
+            _ => assert false,
+        }
+    }
+}
+
+test "SelectElement escape_xpath_string, value/index/visible-text fallback, and multi-select guard" {
+    assert escape_xpath_string("plain") == "\"plain\""
+    assert escape_xpath_string("it's") == "\"it's\""
+    assert escape_xpath_string("say \"hi\"") == "'say \"hi\"'"
+    assert escape_xpath_string("a'b\"c") == "concat(\"a'b\", '\"', \"c\")"
+    assert escape_xpath_string("a'\"") == "concat(\"a'\", '\"', \"\")"
+    assert escape_xpath_string("a'b\"c\"") == "concat(\"a'b\", '\"', \"c\", '\"', \"\")"
+
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // SelectElement.new -> attr("multiple") = null (single select)
+    mock.push_ok_null()
+    // select_by_value("a'b\"c\\d"): find_all with valid CSS escaping -> [opt-1], is_selected -> false, click -> null
+    mock.push_ok_value("[${mock_elem_json("opt-1")}]")
+    mock.push_ok_value("false")
+    mock.push_ok_null()
+    // select_by_index(2): find(option:nth-of-type(3)) -> opt-3, is_selected -> false, click -> null
+    mock.push_ok_value(mock_elem_json("opt-3"))
+    mock.push_ok_value("false")
+    mock.push_ok_null()
+    // select_by_visible_text("Hello   World"): normalize-space misses -> [], fallback contains("Hello") -> [opt-hw], text -> "Hello   World", is_selected -> false, click -> null
+    mock.push_ok_value("[]")
+    mock.push_ok_value("[${mock_elem_json("opt-hw")}]")
+    mock.push_ok_value("\"Hello   World\"")
+    mock.push_ok_value("false")
+    mock.push_ok_null()
+
+    provide { MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let select_el = WebElement.new(thirtyfour.protocol.ElementId.new("sel-1"), handle)
+        let sel: SelectElement = SelectElement.new(select_el)?
+        assert !sel.is_multiple()
+
+        sel.select_by_value("a'b\"c\\d")?
+        sel.select_by_index(2u32)?
+        sel.select_by_visible_text("Hello   World")?
+
+        // Single-select rejects deselect_all cleanly
+        let deselect_err: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            sel.deselect_all()?
+        }
+        assert deselect_err is .Err(.UnsupportedOperation { .. })
+    }
+
+    // Verify select_by_value emitted valid CSS attribute escaping (NOT XPath concat(...))
+    let reqs: Vec<WireRequest> = mock.requests()
+    let val_body: str = reqs[1u64].body ?? ""
+    assert val_body.contains("\"using\":\"css selector\"")
+    assert !val_body.contains("concat(")
+    let parsed: std.json.Value = std.json.Value.parse(val_body)?
+    let css_val: Option<str> = match parsed.get_view("value") {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+    assert css_val == .Some("option[value=\"a'b\\\"c\\\\d\"]")
+}
+
+test "ElementResolverSingle & ElementResolverMulti cache, invalidate, and re-query on stale" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // First resolve(): find_all -> [el-1]
+    mock.push_ok_value("[${mock_elem_json("el-1")}]")
+    // Second resolve(): cached (0 HTTP calls!)
+    // resolve_present(): tag_name on el-1 -> StaleElementReference, then re-queries -> [el-2]
+    mock.push_w3c_err(404u16, "stale element reference", "stale")
+    mock.push_ok_value("[${mock_elem_json("el-2")}]")
+    // convenience .text(): tag_name on el-2 -> "span" (present!), then GetElementText -> "Fresh"
+    mock.push_ok_value("\"span\"")
+    mock.push_ok_value("\"Fresh\"")
+    // Multi resolver: allow_empty_options -> [m-1, m-2], then invalidate + resolve -> [m-3]
+    mock.push_ok_value("[${mock_elem_json("m-1")},${mock_elem_json("m-2")}]")
+    mock.push_ok_value("[${mock_elem_json("m-3")}]")
+
+    provide { std.sys.Clock.Fixed, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let base = WebElement.new(thirtyfour.protocol.ElementId.new("root"), handle)
+        let opts: ElementQueryOptions = ElementQueryOptions.new().wait(.NoWait)
+        let resolver: ElementResolverSingle = ElementResolverSingle.new_single_options(
+            base,
+            thirtyfour.protocol.By.Testid("label"),
+            opts,
+        )
+        defer resolver.release()
+
+        let first: WebElement = resolver.resolve()?
+        assert first.element_id().id == "el-1"
+        assert mock.request_count() == 1u64
+
+        // Cached hit issues zero additional HTTP requests
+        let cached: WebElement = resolver.resolve()?
+        assert cached.element_id().id == "el-1"
+        assert mock.request_count() == 1u64
+
+        // Stale cached element triggers re-query automatically
+        let refreshed: WebElement = resolver.resolve_present()?
+        assert refreshed.element_id().id == "el-2"
+
+        // Convenience .text() uses the live cached el-2
+        assert resolver.text()? == "Fresh"
+
+        let multi: ElementResolverMulti = ElementResolverMulti.new_allow_empty_options(
+            base,
+            thirtyfour.protocol.By.Css("li"),
+            opts,
+        )
+        defer multi.release()
+        let list1: Vec<WebElement> = multi.resolve()?
+        assert list1.len() == 2u64
+        multi.invalidate()
+        let list2: Vec<WebElement> = multi.resolve()?
+        assert list2.len() == 1u64
+        assert list2[0u64].element_id().id == "m-3"
+    }
+}
+
+test "ElementResolverSingle & ElementResolverMulti apply stored filters across initial and stale re-resolution" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // Single resolver with HasText("Save") + Enabled:
+    // Initial resolve: find_all -> [btn-1, btn-2]; HasText -> "Cancel", "Save"; Enabled on btn-2 -> true => picks btn-2!
+    mock.push_ok_value("[${mock_elem_json("btn-1")},${mock_elem_json("btn-2")}]")
+    mock.push_ok_value("\"Cancel\"")
+    mock.push_ok_value("\"Save\"")
+    mock.push_ok_value("true")
+    // Stale re-resolution via resolve_present(): tag_name(btn-2) -> Stale; re-query -> [btn-3, btn-4];
+    // HasText -> "Other", "Save"; Enabled on btn-4 -> true => picks btn-4!
+    mock.push_w3c_err(404u16, "stale element reference", "stale")
+    mock.push_ok_value("[${mock_elem_json("btn-3")},${mock_elem_json("btn-4")}]")
+    mock.push_ok_value("\"Other\"")
+    mock.push_ok_value("\"Save\"")
+    mock.push_ok_value("true")
+
+    // Multi resolver with Displayed filter:
+    // Initial resolve: [row-1, row-2] -> displayed: false, true => [row-2]
+    mock.push_ok_value("[${mock_elem_json("row-1")},${mock_elem_json("row-2")}]")
+    mock.push_ok_value("false")
+    mock.push_ok_value("true")
+    // Stale re-resolution: tag_name(row-2) -> Stale; re-query -> [row-3, row-4] -> displayed: true, false => [row-3]
+    mock.push_w3c_err(404u16, "stale element reference", "stale")
+    mock.push_ok_value("[${mock_elem_json("row-3")},${mock_elem_json("row-4")}]")
+    mock.push_ok_value("true")
+    mock.push_ok_value("false")
+
+    provide { std.sys.Clock.Fixed, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let base = WebElement.new(thirtyfour.protocol.ElementId.new("form"), handle)
+        let opts: ElementQueryOptions = ElementQueryOptions.new().wait(.NoWait)
+
+        let extra_filters: Vec<ElementCondition> = Vec.new<ElementCondition>()
+        extra_filters.push(.Enabled)
+        let single_res: ElementResolverSingle = ElementResolverSingle.new_single_options(
+            base,
+            thirtyfour.protocol.By.Tag("button"),
+            opts,
+        )
+            .with_filter(.HasText { matcher: thirtyfour.protocol.StringMatch.exact("Save") })
+            .with_filters(extra_filters)
+        defer single_res.release()
+
+        let initial: WebElement = single_res.resolve()?
+        assert initial.element_id().id == "btn-2"
+        let refreshed: WebElement = single_res.resolve_present()?
+        assert refreshed.element_id().id == "btn-4"
+
+        let multi_res: ElementResolverMulti = ElementResolverMulti.new_not_empty_options(
+            base,
+            thirtyfour.protocol.By.Css(".row"),
+            opts,
+        ).with_filter(.Displayed)
+        defer multi_res.release()
+
+        let rows1: Vec<WebElement> = multi_res.resolve()?
+        assert rows1.len() == 1u64
+        assert rows1[0u64].element_id().id == "row-2"
+
+        let rows2: Vec<WebElement> = multi_res.resolve_present()?
+        assert rows2.len() == 1u64
+        assert rows2[0u64].element_id().id == "row-3"
+    }
+}
+
+test "ElementCondition None semantics (without_class vs without_attribute) and Clock.Test polling" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // without_class on element with class=null -> matches (true)!
+    mock.push_ok_value("[${mock_elem_json("no-cls")}]")
+    mock.push_ok_null()
+    // without_attribute on element with attr=null -> does NOT match (false, matching Rust conditions.rs)!
+    mock.push_ok_value("[${mock_elem_json("no-attr")}]")
+    mock.push_ok_null()
+    // TimeoutWithInterval polling via std.sys.Clock.Test: Poll 1 empty, Poll 2 returns el-later
+    mock.push_ok_value("[]")
+    mock.push_ok_value("[${mock_elem_json("el-later")}]")
+
+    provide { std.sys.Clock.Test, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+
+        let no_cls: Vec<WebElement> = handle.query(thirtyfour.protocol.By.Tag("div"))
+            .without_class(thirtyfour.protocol.StringMatch.exact("hidden"))
+            .nowait()
+            .any()?
+        assert no_cls.len() == 1u64
+
+        let no_attr: Vec<WebElement> = handle.query(thirtyfour.protocol.By.Tag("div"))
+            .without_attribute("data-state", thirtyfour.protocol.StringMatch.exact("busy"))
+            .nowait()
+            .any()?
+        assert no_attr.is_empty()
+
+        let later: WebElement = handle.query(thirtyfour.protocol.By.Testid("delayed"))
+            .wait(100u64, 25u64)
+            .first()?
+        assert later.element_id().id == "el-later"
+        // Clock.Test advanced by at least 25ms during the single retry sleep
+        assert std.sys.Clock.Test.reading() >= 25_000_000u64
+
+        // Fixed-interval polling sleep MUST be clamped to remaining timeout budget (50ms, not 200ms)
+        let before_ns: u64 = std.sys.Clock.Test.reading()
+        let p_clamp: PollerState = PollerState.start(
+            .TimeoutWithInterval { timeout_ms: 50u64, interval_ms: 200u64 },
+        )
+        assert p_clamp.tick()
+        let after_first_ns: u64 = std.sys.Clock.Test.reading()
+        assert (after_first_ns - before_ns) == 50_000_000u64
+        assert !p_clamp.tick()
+
+        // NumTriesWithInterval with num_tries == 0 executes zero retry sleeps
+        let before_zero: u64 = std.sys.Clock.Test.reading()
+        let p_zero: PollerState = PollerState.start(
+            .NumTriesWithInterval { num_tries: 0u32, interval_ms: 100u64 },
+        )
+        assert !p_zero.tick()
+        assert std.sys.Clock.Test.reading() == before_zero
+    }
+}
+

@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Fluent builder for synchronized multi-device W3C WebDriver input actions
+/// (`key` + `pointer` sources with aligned tick pauses).
+@derive(std.Eq)
+pub struct ActionChain {
+    pub handle: SessionHandle,
+    pub key_actions: thirtyfour.protocol.KeyActionSource,
+    pub pointer_actions: thirtyfour.protocol.PointerActionSource,
+}
+
+/// Create a new `ActionChain` with default device delays.
+pub fn ActionChain.new(handle: SessionHandle) -> ActionChain {
+    ActionChain {
+        handle: handle.clone(),
+        key_actions: thirtyfour.protocol.KeyActionSource.new("key", .None),
+        pointer_actions: thirtyfour.protocol.PointerActionSource.new(
+            "pointer",
+            .Mouse,
+            .None,
+        ),
+    }
+}
+
+/// Create a new `ActionChain` with custom key and pointer delays (in milliseconds).
+pub fn ActionChain.new_with_delay(
+    handle: SessionHandle,
+    key_ms: Option<u64>,
+    pointer_ms: Option<u64>,
+) -> ActionChain {
+    ActionChain {
+        handle: handle.clone(),
+        key_actions: thirtyfour.protocol.KeyActionSource.new("key", key_ms),
+        pointer_actions: thirtyfour.protocol.PointerActionSource.new(
+            "pointer",
+            .Mouse,
+            pointer_ms,
+        ),
+    }
+}
+
+/// Build the W3C `Actions` payload without dispatching it.
+pub fn ActionChain.build_actions(c: ActionChain) -> thirtyfour.protocol.Actions {
+    let actions = thirtyfour.protocol.Actions.new()
+    actions.push_key_source(c.key_actions)
+    actions.push_pointer_source(c.pointer_actions)
+    actions
+}
+
+/// Reset all input devices to their default states (`DELETE /session/{id}/actions`).
+pub fn ActionChain.reset_actions(
+    c: ActionChain,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = c.handle.cmd(.ReleaseActions)?
+}
+
+/// Execute all queued actions (`POST /session/{id}/actions`).
+pub fn ActionChain.perform(
+    c: ActionChain,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let actions: thirtyfour.protocol.Actions = c.build_actions()
+    let _ = c.handle.cmd(.PerformActions { actions })?
+}
+
+/// Click and release the left mouse button (2 ticks).
+pub fn ActionChain.click(move c: ActionChain) -> ActionChain {
+    c.pointer_actions.click()
+    c.key_actions.pause()
+    c.key_actions.pause()
+    c
+}
+
+/// Move to the center of `element` and left-click.
+pub fn ActionChain.click_element(move c: ActionChain, element: WebElement) -> ActionChain {
+    c.move_to_element_center(element).click()
+}
+
+/// Press and hold the left mouse button (1 tick).
+pub fn ActionChain.click_and_hold(move c: ActionChain) -> ActionChain {
+    c.pointer_actions.click_and_hold()
+    c.key_actions.pause()
+    c
+}
+
+/// Move to the center of `element` and press-and-hold the left mouse button.
+pub fn ActionChain.click_and_hold_element(move c: ActionChain, element: WebElement) -> ActionChain {
+    c.move_to_element_center(element).click_and_hold()
+}
+
+/// Click and release the right mouse button (2 ticks).
+pub fn ActionChain.context_click(move c: ActionChain) -> ActionChain {
+    c.pointer_actions.context_click()
+    c.key_actions.pause()
+    c.key_actions.pause()
+    c
+}
+
+/// Move to the center of `element` and right-click.
+pub fn ActionChain.context_click_element(move c: ActionChain, element: WebElement) -> ActionChain {
+    c.move_to_element_center(element).context_click()
+}
+
+/// Double-click the left mouse button (4 ticks).
+pub fn ActionChain.double_click(move c: ActionChain) -> ActionChain {
+    c.pointer_actions.double_click()
+    for _ in 0..4 {
+        c.key_actions.pause()
+    }
+    c
+}
+
+/// Move to the center of `element` and double-click.
+pub fn ActionChain.double_click_element(move c: ActionChain, element: WebElement) -> ActionChain {
+    c.move_to_element_center(element).double_click()
+}
+
+/// Drag from the center of `source` and release on the center of `target`.
+pub fn ActionChain.drag_and_drop_element(
+    move c: ActionChain,
+    source: WebElement,
+    target: WebElement,
+) -> ActionChain {
+    c.click_and_hold_element(source).release_on_element(target)
+}
+
+/// Press and hold the left mouse button and move by `(x_offset, y_offset)`.
+pub fn ActionChain.drag_and_drop_by_offset(
+    move c: ActionChain,
+    x_offset: i64,
+    y_offset: i64,
+) -> ActionChain {
+    c.click_and_hold().move_by_offset(x_offset, y_offset)
+}
+
+/// Click-and-hold on `element` and move by `(x_offset, y_offset)`.
+pub fn ActionChain.drag_and_drop_element_by_offset(
+    move c: ActionChain,
+    element: WebElement,
+    x_offset: i64,
+    y_offset: i64,
+) -> ActionChain {
+    c.click_and_hold_element(element).move_by_offset(x_offset, y_offset)
+}
+
+/// Press a single-character key string down (1 tick).
+pub fn ActionChain.key_down(
+    move c: ActionChain,
+    value: str,
+) -> ActionChain fails { thirtyfour.protocol.WebDriverError } {
+    c.key_actions.key_down(value)?
+    c.pointer_actions.pause()
+    c
+}
+
+/// Press a W3C special `Key` down (1 tick).
+pub fn ActionChain.key_down_key(
+    move c: ActionChain,
+    key: thirtyfour.protocol.Key,
+) -> ActionChain {
+    c.key_actions.key_down_key(key)
+    c.pointer_actions.pause()
+    c
+}
+
+/// Click `element` then press a single-character key string down.
+pub fn ActionChain.key_down_on_element(
+    move c: ActionChain,
+    element: WebElement,
+    value: str,
+) -> ActionChain fails { thirtyfour.protocol.WebDriverError } {
+    c.click_element(element).key_down(value)?
+}
+
+/// Click `element` then press a W3C special `Key` down.
+pub fn ActionChain.key_down_key_on_element(
+    move c: ActionChain,
+    element: WebElement,
+    key: thirtyfour.protocol.Key,
+) -> ActionChain {
+    c.click_element(element).key_down_key(key)
+}
+
+/// Release a single-character key string (1 tick).
+pub fn ActionChain.key_up(
+    move c: ActionChain,
+    value: str,
+) -> ActionChain fails { thirtyfour.protocol.WebDriverError } {
+    c.key_actions.key_up(value)?
+    c.pointer_actions.pause()
+    c
+}
+
+/// Release a W3C special `Key` (1 tick).
+pub fn ActionChain.key_up_key(
+    move c: ActionChain,
+    key: thirtyfour.protocol.Key,
+) -> ActionChain {
+    c.key_actions.key_up_key(key)
+    c.pointer_actions.pause()
+    c
+}
+
+/// Click `element` then release a single-character key string.
+pub fn ActionChain.key_up_on_element(
+    move c: ActionChain,
+    element: WebElement,
+    value: str,
+) -> ActionChain fails { thirtyfour.protocol.WebDriverError } {
+    c.click_element(element).key_up(value)?
+}
+
+/// Click `element` then release a W3C special `Key`.
+pub fn ActionChain.key_up_key_on_element(
+    move c: ActionChain,
+    element: WebElement,
+    key: thirtyfour.protocol.Key,
+) -> ActionChain {
+    c.click_element(element).key_up_key(key)
+}
+
+/// Move pointer to viewport coordinates `(x, y)` (1 tick).
+pub fn ActionChain.move_to(move c: ActionChain, x: i64, y: i64) -> ActionChain {
+    c.pointer_actions.move_to(x, y)
+    c.key_actions.pause()
+    c
+}
+
+/// Move pointer by relative offset `(x_offset, y_offset)` (1 tick).
+pub fn ActionChain.move_by_offset(
+    move c: ActionChain,
+    x_offset: i64,
+    y_offset: i64,
+) -> ActionChain {
+    c.pointer_actions.move_by(x_offset, y_offset)
+    c.key_actions.pause()
+    c
+}
+
+/// Move pointer to the center of `element` (1 tick).
+pub fn ActionChain.move_to_element_center(
+    move c: ActionChain,
+    element: WebElement,
+) -> ActionChain {
+    c.pointer_actions.move_to_element_center(element.element_id)
+    c.key_actions.pause()
+    c
+}
+
+/// Move pointer to `(x_offset, y_offset)` relative to `element`'s center (1 tick).
+pub fn ActionChain.move_to_element_with_offset(
+    move c: ActionChain,
+    element: WebElement,
+    x_offset: i64,
+    y_offset: i64,
+) -> ActionChain {
+    c.pointer_actions.move_to_element(element.element_id, x_offset, y_offset)
+    c.key_actions.pause()
+    c
+}
+
+/// Release the left mouse button (1 tick).
+pub fn ActionChain.release(move c: ActionChain) -> ActionChain {
+    c.pointer_actions.release()
+    c.key_actions.pause()
+    c
+}
+
+/// Move to the center of `element` and release the left mouse button.
+pub fn ActionChain.release_on_element(move c: ActionChain, element: WebElement) -> ActionChain {
+    c.move_to_element_center(element).release()
+}
+
+/// Send keystrokes (`key_down` + `key_up` per scalar with synchronized pointer pauses).
+pub fn ActionChain.send_keys(
+    move c: ActionChain,
+    data: thirtyfour.protocol.TypingData,
+) -> ActionChain fails { thirtyfour.protocol.WebDriverError } {
+    let cur: ActionChain = move c
+    for ch in data.to_char_strings() {
+        cur = cur.key_down(ch)?.key_up(ch)?
+    }
+    cur
+}
+
+/// Click `element` then send keystrokes.
+pub fn ActionChain.send_keys_to_element(
+    move c: ActionChain,
+    element: WebElement,
+    data: thirtyfour.protocol.TypingData,
+) -> ActionChain fails { thirtyfour.protocol.WebDriverError } {
+    c.click_element(element).send_keys(data)?
+}

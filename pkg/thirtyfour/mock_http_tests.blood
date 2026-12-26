@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+pub enum MockHttpReply {
+    Raw { status: u16, body: Vec<u8> },
+    Err(thirtyfour.protocol.WebDriverError),
+}
+
+pub struct MockHttpState {
+    pub requests: Vec<WireRequest>,
+    pub replies: Vec<MockHttpReply>,
+    pub next_idx: u64,
+}
+
+pub struct MockHttp {
+    pub state: std.sync.Shared<std.sync.Mutex<MockHttpState>>,
+}
+
+pub fn MockHttp.new() -> MockHttp {
+    MockHttp {
+        state: std.sync.Shared.new_mutex<MockHttpState>(MockHttpState {
+            requests: Vec.new<WireRequest>(),
+            replies: Vec.new<MockHttpReply>(),
+            next_idx: 0u64,
+        }),
+    }
+}
+
+pub fn MockHttp.push_json(m: MockHttp, status: u16, json_body: str) {
+    let bytes: Vec<u8> = std.bytes.of_str(json_body)
+    std.sync.Shared.with_mutex<MockHttpState, ()>(m.state, |mut st: MockHttpState| {
+        st.replies.push(.Raw { status, body: move bytes })
+    })
+}
+
+pub fn MockHttp.push_ok_value(m: MockHttp, value_json: str) {
+    m.push_json(200u16, "{\"value\":${value_json}}")
+}
+
+pub fn MockHttp.push_ok_null(m: MockHttp) {
+    m.push_json(200u16, "{\"value\":null}")
+}
+
+pub fn MockHttp.push_w3c_err(m: MockHttp, status: u16, code: str, message: str) {
+    let body: str = "{\"value\":{\"error\":\"${code}\",\"message\":\"${message}\",\"stacktrace\":\"original driver stack\"}}"
+    m.push_json(status, body)
+}
+
+pub fn MockHttp.push_err(m: MockHttp, err: thirtyfour.protocol.WebDriverError) {
+    std.sync.Shared.with_mutex<MockHttpState, ()>(m.state, |mut st: MockHttpState| {
+        st.replies.push(.Err(err.clone()))
+    })
+}
+
+pub fn MockHttp.requests(m: MockHttp) -> Vec<WireRequest> {
+    std.sync.Shared.with_mutex<MockHttpState, Vec<WireRequest>>(
+        m.state,
+        |mut st: MockHttpState| -> Vec<WireRequest> { st.requests.clone() },
+    )
+}
+
+pub fn MockHttp.request_count(m: MockHttp) -> u64 {
+    std.sync.Shared.with_mutex<MockHttpState, u64>(
+        m.state,
+        |mut st: MockHttpState| -> u64 { st.requests.len() },
+    )
+}
+
+pub fn MockHttp.release(move m: MockHttp) {
+    let MockHttp { state } = move m
+    std.sync.Shared.release_mutex<MockHttpState>(move state)
+}
+
+pub layer MockWebDriverHttp(
+    state: std.sync.Shared<std.sync.Mutex<MockHttpState>>,
+): WebDriverHttp {
+    fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
+        let reply: Option<MockHttpReply> =
+            std.sync.Shared.with_mutex<MockHttpState, Option<MockHttpReply>>(
+                state,
+                |mut st: MockHttpState| -> Option<MockHttpReply> {
+                    st.requests.push(req.clone())
+                    if st.next_idx < st.replies.len() {
+                        let idx: u64 = st.next_idx
+                        st.next_idx += 1u64
+                        .Some(st.replies[idx].clone())
+                    } else {
+                        .None
+                    }
+                },
+            )
+        match move reply {
+            .Some(.Raw { status, body }) => WireResponse { status, body: move body },
+            .Some(.Err(err)) => fail move err,
+            .None => fail thirtyfour.protocol.WebDriverError.RequestFailed {
+                msg: "unexpected extra HTTP request: ${req.method} ${req.url}",
+            },
+        }
+    }
+}
+
+pub fn mock_elem_json(id: str) -> str {
+    "{\"element-6066-11e4-a52e-4f735466cecf\":\"${id}\"}"
+}
+
+pub fn mock_session_handle(server_url: str, session_id: str) -> SessionHandle {
+    SessionHandle.new(
+        server_url,
+        thirtyfour.protocol.SessionId.new(session_id),
+        thirtyfour.protocol.Capabilities.new(),
+        thirtyfour.protocol.WebDriverConfig.default(),
+        .None,
+    )
+}
+
+pub fn mock_driver(session_id: str) -> WebDriver {
+    WebDriver.from_handle(mock_session_handle("http://localhost:4444", session_id))
+}

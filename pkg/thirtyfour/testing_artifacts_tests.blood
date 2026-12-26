@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+test "run_browser_test matrix: success, setup error, body error, cleanup error, and body+cleanup (AC-021)" {
+    // 1. Success -> Ok(42) and DELETE /session/s1 sent once
+    let m_ok: MockHttp = MockHttp.new()
+    m_ok.push_ok_null()
+    provide { std.sys.Host, MockWebDriverHttp(m_ok.state) } {
+        let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
+            || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s1")) },
+            |mut _d: WebDriver| -> Result<u64, str> { .Ok(42u64) },
+        )
+        assert res == .Ok(42u64)
+    }
+    assert m_ok.request_count() == 1u64
+    assert m_ok.requests()[0u64].method == .Delete
+    m_ok.release()
+
+    // 2. Setup failure -> Setup(e) and test body NEVER invoked
+    let m_setup: MockHttp = MockHttp.new()
+    let body_called: bool = false
+    provide { std.sys.Host, MockWebDriverHttp(m_setup.state) } {
+        let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
+            || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> {
+                .Err(.SessionCreateError { msg: "no chrome" })
+            },
+            |mut _d: WebDriver| -> Result<u64, str> {
+                body_called = true
+                .Ok(1u64)
+            },
+        )
+        assert res is .Err(.Setup(.SessionCreateError { .. }))
+    }
+    assert !body_called
+    assert m_setup.request_count() == 0u64
+    m_setup.release()
+
+    // 3. Body failure + clean quit -> Body(e), DELETE still sent
+    let m_body: MockHttp = MockHttp.new()
+    m_body.push_ok_null()
+    provide { std.sys.Host, MockWebDriverHttp(m_body.state) } {
+        let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
+            || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s2")) },
+            |mut _d: WebDriver| -> Result<u64, str> { .Err("assertion failed") },
+        )
+        match res {
+            .Err(err) => {
+                assert err is .Body(_)
+                assert err.body_error() == .Some("assertion failed")
+                assert err.cleanup_error() is .None
+            },
+            .Ok(_) => assert false,
+        }
+    }
+    assert m_body.request_count() == 1u64
+    m_body.release()
+
+    // 4. Clean body + quit failure -> Cleanup(e)
+    let m_clean: MockHttp = MockHttp.new()
+    m_clean.push_err(.RequestFailed { msg: "quit refused" })
+    provide { std.sys.Host, MockWebDriverHttp(m_clean.state) } {
+        let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
+            || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s3")) },
+            |mut _d: WebDriver| -> Result<u64, str> { .Ok(7u64) },
+        )
+        match res {
+            .Err(err) => {
+                assert err is .Cleanup(.RequestFailed { .. })
+                assert err.body_error() is .None
+                assert err.cleanup_error() is .Some(.RequestFailed { .. })
+            },
+            .Ok(_) => assert false,
+        }
+    }
+    m_clean.release()
+
+    // 5. Body failure + quit failure -> BodyAndCleanup retaining BOTH
+    let m_both: MockHttp = MockHttp.new()
+    m_both.push_err(.RequestFailed { msg: "driver died" })
+    provide { std.sys.Host, MockWebDriverHttp(m_both.state) } {
+        let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
+            || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s4")) },
+            |mut _d: WebDriver| -> Result<u64, str> { .Err("checkout button missing") },
+        )
+        match res {
+            .Err(err) => {
+                assert err is .BodyAndCleanup { .. }
+                assert err.body_error() == .Some("checkout button missing")
+                assert err.cleanup_error() is .Some(.RequestFailed { .. })
+                let shown: str = std.text.show(err)
+                assert shown.contains("checkout button missing")
+                assert shown.contains("driver died")
+            },
+            .Ok(_) => assert false,
+        }
+    }
+    m_both.release()
+}
+
+test "FailureArtifactCollector captures independently, never dumps screenshot bytes, and disables with zero HTTP" {
+    // 1. Disabled config issues ZERO HTTP calls
+    let m_disabled: MockHttp = MockHttp.new()
+    let disabled_cfg = FailureArtifactConfig {
+        capture_url: false,
+        capture_title: false,
+        capture_screenshot: false,
+        source_max_bytes: .None,
+        browser_logs: .None,
+        driver_process_logs: .None,
+    }
+    provide { MockWebDriverHttp(m_disabled.state) } {
+        let collector: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            disabled_cfg,
+            .None,
+        )
+        let arts: FailureArtifacts = collector.capture()
+        assert arts.url is .Disabled
+        assert arts.title is .Disabled
+        assert arts.screenshot is .Disabled
+        assert arts.source is .Disabled
+        assert arts.browser_logs is .Disabled
+        assert arts.driver_process_logs is .Disabled
+        collector.release()
+    }
+    assert m_disabled.request_count() == 0u64
+    m_disabled.release()
+
+    // 2. Partial failure: screenshot succeeds, browser_log fails -> other fields still captured, report hides bytes/base64!
+    let m_part: MockHttp = MockHttp.new()
+    // url
+    m_part.push_ok_value("\"https://app.example/checkout\"")
+    // title
+    m_part.push_ok_value("\"Checkout\"")
+    // screenshot ("SECRET_PNG_BYTES_123" = U0VDUkVUX1BOR19CWVRFU18xMjM=)
+    let secret_b64: str = "U0VDUkVUX1BOR19CWVRFU18xMjM="
+    m_part.push_ok_value("\"${secret_b64}\"")
+    // source
+    m_part.push_ok_value("\"<html><body>Checkout</body></html>\"")
+    // browser_log fails (e.g. geckodriver unsupported)
+    m_part.push_w3c_err(404u16, "unknown command", "unsupported on geckodriver")
+
+    let sink: thirtyfour.manager.DriverLogSink = thirtyfour.manager.DriverLogSink.new()
+    sink.push(thirtyfour.manager.DriverLogLine {
+        driver_id: thirtyfour.manager.DriverId.new(1u64),
+        browser: .Chrome,
+        version: "126.0",
+        port: 9515u16,
+        stream: .Stderr,
+        line: "chromedriver started",
+    })
+
+    provide { MockWebDriverHttp(m_part.state) } {
+        let collector: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            FailureArtifactConfig.default(),
+            .Some(sink.share()),
+        )
+        let arts: FailureArtifacts = collector.capture()
+        assert arts.url == .Captured("https://app.example/checkout")
+        assert arts.title == .Captured("Checkout")
+        match arts.screenshot {
+            .Captured(bytes) => assert bytes.len() == 20u64,
+            _ => assert false,
+        }
+        assert arts.source is .Captured(_)
+        assert arts.browser_logs is .Unavailable(_)
+        match arts.driver_process_logs {
+            .Captured(lines) => {
+                assert lines.len() == 1u64
+                assert lines[0u64].stream == "stderr"
+                assert lines[0u64].line == "chromedriver started"
+            },
+            _ => assert false,
+        }
+
+        let report: str = arts.format_report()
+        assert report.contains("url: https://app.example/checkout")
+        assert report.contains("title: Checkout")
+        assert report.contains("screenshot: captured (20 PNG bytes)")
+        assert report.contains("browser logs: unavailable")
+        assert report.contains("[stderr] chromedriver started")
+        // Report MUST NEVER contain raw screenshot bytes or base64 data!
+        assert !report.contains("SECRET_PNG_BYTES_123")
+        assert !report.contains(secret_b64)
+        collector.release()
+    }
+    sink.release()
+    m_part.release()
+}
+
+test "FailureArtifactCollector UTF-8-safe truncation and newest-entry log retention (AC-023)" {
+    // Multi-byte UTF-8: emoji (4 bytes each) and CJK (3 bytes each)
+    let unicode_src: str = "🚀🎉🔥日本語テスト文字列🚀🎉🔥日本語テスト文字列"
+    let excerpt: SourceExcerpt = SourceExcerpt.new(unicode_src, 30u64)
+    assert excerpt.truncated
+    assert excerpt.original_bytes == unicode_src.len()
+    assert excerpt.text.len() <= 30u64
+    assert excerpt.text.contains("omitted")
+    // Verify the truncated text is valid UTF-8 by decoding all code points cleanly
+    let pos: u64 = 0u64
+    while pos < excerpt.text.len() {
+        let dec = std.text.decode_char(excerpt.text, pos)
+        assert dec.len > 0u64
+        pos += dec.len
+    }
+    assert pos == excerpt.text.len()
+
+    // Very small limit (smaller than omission marker) retains safe UTF-8 prefix
+    let tiny: str = truncate_utf8_middle("🚀日本語", 5u64)
+    assert tiny.len() <= 5u64
+    assert tiny == "🚀"
+
+    // Newest-entry retention for browser logs under max_entries & max_total_text_bytes
+    let m_logs: MockHttp = MockHttp.new()
+    m_logs.push_ok_value(
+        "[{\"level\":\"INFO\",\"message\":\"old-1\",\"timestamp\":1},{\"level\":\"WARN\",\"message\":\"mid-2\",\"timestamp\":2},{\"level\":\"SEVERE\",\"message\":\"new-3\",\"timestamp\":3}]",
+    )
+
+    let sink: thirtyfour.manager.DriverLogSink = thirtyfour.manager.DriverLogSink.new()
+    let lines_in: [str; 4] = ["line-1", "line-2", "line-3", "line-4-very-long-payload"]
+    for line in lines_in {
+        sink.push(thirtyfour.manager.DriverLogLine {
+            driver_id: thirtyfour.manager.DriverId.new(1u64),
+            browser: .Chrome,
+            version: "126.0",
+            port: 9515u16,
+            stream: .Stdout,
+            line: line.clone(),
+        })
+    }
+
+    let cfg = FailureArtifactConfig {
+        capture_url: false,
+        capture_title: false,
+        capture_screenshot: false,
+        source_max_bytes: .None,
+        browser_logs: .Some(LogLimits {
+            max_entries: 2u64,
+            max_entry_text_bytes: 64u64,
+            max_total_text_bytes: 128u64,
+        }),
+        driver_process_logs: .Some(LogLimits {
+            max_entries: 2u64,
+            max_entry_text_bytes: 10u64,
+            max_total_text_bytes: 18u64,
+        }),
+    }
+
+    provide { MockWebDriverHttp(m_logs.state) } {
+        let collector: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            cfg,
+            .Some(sink.share()),
+        )
+        let arts: FailureArtifacts = collector.capture()
+        match arts.browser_logs {
+            .Captured(entries) => {
+                assert entries.len() == 2u64
+                assert entries[0u64].message == "mid-2"
+                assert entries[1u64].message == "new-3"
+            },
+            _ => assert false,
+        }
+        match arts.driver_process_logs {
+            .Captured(lines) => {
+                assert lines.len() == 2u64
+                assert lines[0u64].line == "line-3"
+                assert !lines[0u64].truncated
+                assert lines[1u64].line == "line-4-ver"
+                assert lines[1u64].truncated
+            },
+            _ => assert false,
+        }
+        collector.release()
+    }
+    sink.release()
+    m_logs.release()
+}
+
+test "WebDriver.run_and_quit preserves BodyAndCleanup and Cleanup errors" {
+    let m: MockHttp = MockHttp.new()
+    defer m.release()
+    m.push_err(.RequestFailed { msg: "quit boom" })
+    provide { std.sys.Host, MockWebDriverHttp(m.state) } {
+        let d: WebDriver = mock_driver("s9")
+        let res: Result<u64, WebDriverRunError<str>> = WebDriver.run_and_quit<u64, str>(
+            move d,
+            |mut _drv: WebDriver| -> Result<u64, str> { .Err("op boom") },
+        )
+        match res {
+            .Err(err) => {
+                assert err is .BodyAndCleanup { .. }
+                assert err.body_error() == .Some("op boom")
+                assert err.cleanup_error() is .Some(.RequestFailed { .. })
+                let text: str = std.text.show(err)
+                assert text.contains("op boom")
+                assert text.contains("quit boom")
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "FailureArtifactCollector redacts screenshot failure payloads (AI-ART-004)" {
+    // 1. UnknownResponse { status: 500, body: "SECRET_PNG_BASE64_PAYLOAD" } via transport error
+    let m1: MockHttp = MockHttp.new()
+    defer m1.release()
+    m1.push_err(.UnknownResponse { status: 500u16, body: "SECRET_PNG_BASE64_PAYLOAD" })
+
+    let cfg = FailureArtifactConfig {
+        capture_url: false,
+        capture_title: false,
+        capture_screenshot: true,
+        source_max_bytes: .None,
+        browser_logs: .None,
+        driver_process_logs: .None,
+    }
+
+    provide { MockWebDriverHttp(m1.state) } {
+        let collector: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            cfg,
+            .None,
+        )
+        let arts: FailureArtifacts = collector.capture()
+        assert arts.screenshot is .Unavailable(_)
+        let report: str = arts.format_report()
+        assert report.contains("screenshot: unavailable")
+        assert report.contains("500")
+        assert !report.contains("SECRET_PNG_BASE64_PAYLOAD")
+        collector.release()
+    }
+
+    // 2. Non-JSON 500 response body AND W3C error message containing sensitive payload are BOTH redacted
+    let m2: MockHttp = MockHttp.new()
+    defer m2.release()
+    m2.push_json(500u16, "RAW_SECRET_PNG_DATA")
+    m2.push_w3c_err(500u16, "unable to capture screen", "SECRET_W3C_ERR_PAYLOAD")
+
+    provide { MockWebDriverHttp(m2.state) } {
+        let collector: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            cfg,
+            .None,
+        )
+        let arts1: FailureArtifacts = collector.capture()
+        let rep1: str = arts1.format_report()
+        assert rep1.contains("500")
+        assert !rep1.contains("RAW_SECRET_PNG_DATA")
+
+        let arts2: FailureArtifacts = collector.capture()
+        let rep2: str = arts2.format_report()
+        assert rep2.contains("unable to capture screen (HTTP 500)")
+        assert !rep2.contains("SECRET_W3C_ERR_PAYLOAD")
+        collector.release()
+    }
+}
+
+test "FailureArtifactCollector enforces aggregate max_total_text_bytes and zero limits independently" {
+    // 1. Aggregate max_total_text_bytes exhaustion with generous max_entries
+    let m_agg: MockHttp = MockHttp.new()
+    defer m_agg.release()
+    m_agg.push_ok_value(
+        "[{\"level\":\"\",\"message\":\"aaaa\",\"timestamp\":1},{\"level\":\"\",\"message\":\"bbbb\",\"timestamp\":2},{\"level\":\"\",\"message\":\"cccc\",\"timestamp\":3},{\"level\":\"\",\"message\":\"dddd\",\"timestamp\":4}]",
+    )
+
+    let sink: thirtyfour.manager.DriverLogSink = thirtyfour.manager.DriverLogSink.new()
+    defer sink.release()
+    let drv_lines: [str; 4] = ["11111", "22222", "33333", "44444"]
+    for line in drv_lines {
+        sink.push(thirtyfour.manager.DriverLogLine {
+            driver_id: thirtyfour.manager.DriverId.new(1u64),
+            browser: .Chrome,
+            version: "126.0",
+            port: 9515u16,
+            stream: .Stderr,
+            line: line.clone(),
+        })
+    }
+
+    let agg_cfg = FailureArtifactConfig {
+        capture_url: false,
+        capture_title: false,
+        capture_screenshot: false,
+        source_max_bytes: .None,
+        browser_logs: .Some(LogLimits {
+            max_entries: 100u64,
+            max_entry_text_bytes: 64u64,
+            max_total_text_bytes: 10u64,
+        }),
+        driver_process_logs: .Some(LogLimits {
+            max_entries: 100u64,
+            max_entry_text_bytes: 64u64,
+            max_total_text_bytes: 10u64,
+        }),
+    }
+
+    provide { MockWebDriverHttp(m_agg.state) } {
+        let collector: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            agg_cfg,
+            .Some(sink.share()),
+        )
+        let arts: FailureArtifacts = collector.capture()
+        match arts.browser_logs {
+            .Captured(entries) => {
+                // Newest kept first: dddd (4), cccc (4), bb (2, truncated); aaaa dropped!
+                assert entries.len() == 3u64
+                assert entries[0u64].message == "bb"
+                assert entries[0u64].truncated
+                assert entries[1u64].message == "cccc"
+                assert !entries[1u64].truncated
+                assert entries[2u64].message == "dddd"
+                assert !entries[2u64].truncated
+            },
+            _ => assert false,
+        }
+        match arts.driver_process_logs {
+            .Captured(lines) => {
+                // Each line is 5 bytes; max_total_text_bytes=10 retains only the 2 newest ("33333", "44444")
+                assert lines.len() == 2u64
+                assert lines[0u64].line == "33333"
+                assert lines[1u64].line == "44444"
+            },
+            _ => assert false,
+        }
+        collector.release()
+    }
+
+    // 2. Zero limits (max_entries: 0 and max_total_text_bytes: 0)
+    let m_zero: MockHttp = MockHttp.new()
+    defer m_zero.release()
+    m_zero.push_ok_value("[{\"level\":\"INFO\",\"message\":\"hello\",\"timestamp\":1}]")
+    m_zero.push_ok_value("[{\"level\":\"INFO\",\"message\":\"hello\",\"timestamp\":1}]")
+
+    let zero_entries_cfg = FailureArtifactConfig {
+        capture_url: false,
+        capture_title: false,
+        capture_screenshot: false,
+        source_max_bytes: .None,
+        browser_logs: .Some(LogLimits {
+            max_entries: 0u64,
+            max_entry_text_bytes: 64u64,
+            max_total_text_bytes: 64u64,
+        }),
+        driver_process_logs: .Some(LogLimits {
+            max_entries: 0u64,
+            max_entry_text_bytes: 64u64,
+            max_total_text_bytes: 64u64,
+        }),
+    }
+    let zero_bytes_cfg = FailureArtifactConfig {
+        capture_url: false,
+        capture_title: false,
+        capture_screenshot: false,
+        source_max_bytes: .None,
+        browser_logs: .Some(LogLimits {
+            max_entries: 10u64,
+            max_entry_text_bytes: 64u64,
+            max_total_text_bytes: 0u64,
+        }),
+        driver_process_logs: .Some(LogLimits {
+            max_entries: 10u64,
+            max_entry_text_bytes: 64u64,
+            max_total_text_bytes: 0u64,
+        }),
+    }
+
+    provide { MockWebDriverHttp(m_zero.state) } {
+        let c1: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            zero_entries_cfg,
+            .Some(sink.share()),
+        )
+        let a1: FailureArtifacts = c1.capture()
+        assert a1.browser_logs is .Captured(bl1) && bl1.is_empty()
+        assert a1.driver_process_logs is .Captured(dl1) && dl1.is_empty()
+        c1.release()
+
+        let c2: FailureArtifactCollector = FailureArtifactCollector.from_handle(
+            mock_session_handle("http://localhost:4444", "s1"),
+            zero_bytes_cfg,
+            .Some(sink.share()),
+        )
+        let a2: FailureArtifacts = c2.capture()
+        assert a2.browser_logs is .Captured(bl2) && bl2.is_empty()
+        assert a2.driver_process_logs is .Captured(dl2) && dl2.is_empty()
+        c2.release()
+    }
+}
+

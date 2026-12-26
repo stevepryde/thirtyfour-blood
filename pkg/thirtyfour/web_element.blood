@@ -1,0 +1,556 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Encapsulates a single DOM element (or shadow root) on a page.
+///
+/// Equality (`std.Eq`) compares `element_id` and `is_shadow_root` only, matching
+/// Rust `thirtyfour::WebElement` while distinguishing shadow roots from elements.
+pub struct WebElement {
+    pub element_id: thirtyfour.protocol.ElementId,
+    pub handle: SessionHandle,
+    pub is_shadow_root: bool = false,
+}
+
+impl std.Eq for WebElement {
+    fn eq(a: WebElement, b: WebElement) -> bool {
+        a.element_id == b.element_id && a.is_shadow_root == b.is_shadow_root
+    }
+}
+
+impl std.Show for WebElement {
+    fn show(e: WebElement, mut s: str) {
+        if e.is_shadow_root {
+            s.push("ShadowRoot(${e.element_id.id})")
+        } else {
+            s.push("WebElement(${e.element_id.id})")
+        }
+    }
+}
+
+/// Construct a `WebElement` from an `ElementId` and `SessionHandle`.
+pub fn WebElement.new(
+    element_id: thirtyfour.protocol.ElementId,
+    handle: SessionHandle,
+) -> WebElement {
+    WebElement {
+        element_id: element_id.clone(),
+        handle: handle.clone(),
+        is_shadow_root: false,
+    }
+}
+
+/// Construct a shadow-root `WebElement` from a `ShadowRootId` and `SessionHandle`.
+pub fn WebElement.new_shadow_root(
+    shadow_id: thirtyfour.protocol.ShadowRootId,
+    handle: SessionHandle,
+) -> WebElement {
+    WebElement {
+        element_id: thirtyfour.protocol.ElementId.new(shadow_id.id),
+        handle: handle.clone(),
+        is_shadow_root: true,
+    }
+}
+
+/// Construct a `WebElement` from a decoded W3C `ElementRef`, preserving shadow-root identity.
+pub fn WebElement.from_ref(
+    elem_ref: thirtyfour.protocol.ElementRef,
+    handle: SessionHandle,
+) -> WebElement {
+    WebElement {
+        element_id: thirtyfour.protocol.ElementId.new(elem_ref.id().to_owned()),
+        handle: handle.clone(),
+        is_shadow_root: elem_ref.is_shadow(),
+    }
+}
+
+/// Construct a `WebElement` from a W3C element or shadow-root reference JSON object and session handle.
+pub fn WebElement.from_json(
+    value: std.json.Value,
+    handle: SessionHandle,
+) -> WebElement fails { thirtyfour.protocol.WebDriverError } {
+    let elem_ref: thirtyfour.protocol.ElementRef = thirtyfour.protocol.ElementRef.from_json(value)?
+    WebElement.from_ref(elem_ref, handle)
+}
+
+/// Serialize this `WebElement` to a W3C element or shadow-root reference JSON object
+/// (preserving the `shadow-6066-11e4-a52e-4f735466cecf` key when `is_shadow_root` is true).
+pub fn WebElement.to_json(e: WebElement) -> std.json.Value {
+    if e.is_shadow_root {
+        thirtyfour.protocol.ElementRef.ShadowElement { id: e.element_id.id.clone() }.to_json()
+    } else {
+        thirtyfour.protocol.ElementRef.Element { id: e.element_id.id.clone() }.to_json()
+    }
+}
+
+/// Return true if this handle represents a W3C shadow root rather than a regular DOM element.
+pub fn WebElement.is_shadow_root(e: WebElement) -> bool {
+    e.is_shadow_root
+}
+
+/// Return the internal WebDriver `ElementId` for this element.
+pub fn WebElement.element_id(e: WebElement) -> thirtyfour.protocol.ElementId {
+    e.element_id.clone()
+}
+
+/// Return a clone of the underlying `SessionHandle`.
+pub fn WebElement.handle(e: WebElement) -> SessionHandle {
+    e.handle.clone()
+}
+
+/// Return a copy of this element using an updated `WebDriverConfig` (`D-13`).
+pub fn WebElement.with_config(
+    e: WebElement,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> WebElement {
+    WebElement {
+        element_id: e.element_id.clone(),
+        handle: e.handle.with_config(config),
+        is_shadow_root: e.is_shadow_root,
+    }
+}
+
+/// Return a copy of this element using an updated `ElementPollerConfig` (`D-13`).
+pub fn WebElement.with_poller(
+    e: WebElement,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) -> WebElement {
+    WebElement {
+        element_id: e.element_id.clone(),
+        handle: e.handle.with_poller(poller),
+        is_shadow_root: e.is_shadow_root,
+    }
+}
+
+/// Get the bounding rectangle of this element.
+pub fn WebElement.rect(
+    e: WebElement,
+) -> thirtyfour.protocol.ElementRect needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.protocol.ElementRect.from_json(
+        e.handle.cmd(.GetElementRect { element_id: e.element_id.clone() })?.value_json()?,
+    )?
+}
+
+/// Get the tag name of this element.
+pub fn WebElement.tag_name(
+    e: WebElement,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.GetElementTagName { element_id: e.element_id.clone() })?.value_str()?
+}
+
+/// Get the `class` attribute of this element, if present.
+pub fn WebElement.class_name(
+    e: WebElement,
+) -> Option<str> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.attr("class")?
+}
+
+/// Get the `id` attribute of this element, if present.
+pub fn WebElement.id(
+    e: WebElement,
+) -> Option<str> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.attr("id")?
+}
+
+/// Get the rendered text contents of this element.
+pub fn WebElement.text(
+    e: WebElement,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.GetElementText { element_id: e.element_id.clone() })?.value_str()?
+}
+
+/// Convenience method for reading the `value` DOM property.
+pub fn WebElement.value(
+    e: WebElement,
+) -> Option<str> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.prop("value")?
+}
+
+/// Click this element.
+pub fn WebElement.click(
+    e: WebElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = e.handle.cmd(.ElementClick { element_id: e.element_id.clone() })?
+}
+
+/// Wait until this element is clickable (displayed and enabled), then click it once.
+/// Does not re-resolve stale elements or retry a failed click.
+pub fn WebElement.click_when_ready(
+    e: WebElement,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    e.wait_until().clickable()?
+    e.click()?
+}
+
+/// Clear the contents of this editable element.
+pub fn WebElement.clear(
+    e: WebElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = e.handle.cmd(.ElementClear { element_id: e.element_id.clone() })?
+}
+
+/// Get a DOM property value, converting booleans and numbers to strings (and `null` to `.None`).
+pub fn WebElement.prop(
+    e: WebElement,
+    name: str,
+) -> Option<str> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let val: std.json.Value = e.handle.cmd(.GetElementProperty {
+        element_id: e.element_id.clone(),
+        name: name.clone(),
+    })?.value_json()?
+    if val.is_null() {
+        return .None
+    }
+    if val.as_str() is .Some(s) {
+        return .Some(move s)
+    }
+    if val.as_bool() is .Some(b) {
+        return .Some(if b { "true" } else { "false" })
+    }
+    if val.is_number() {
+        return .Some(val.encode())
+    }
+    fail thirtyfour.protocol.WebDriverError.Json {
+        msg: "Unexpected value for property '$name': ${val.encode()}",
+    }
+}
+
+/// Get an HTML attribute value, or `.None` if absent.
+pub fn WebElement.attr(
+    e: WebElement,
+    name: str,
+) -> Option<str> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.GetElementAttribute {
+        element_id: e.element_id.clone(),
+        name: name.clone(),
+    })?.value_opt_str()?
+}
+
+/// Get the computed value of a CSS property.
+pub fn WebElement.css_value(
+    e: WebElement,
+    name: str,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.GetElementCssValue {
+        element_id: e.element_id.clone(),
+        name: name.clone(),
+    })?.value_str()?
+}
+
+/// Return true if this element is currently selected.
+pub fn WebElement.is_selected(
+    e: WebElement,
+) -> bool needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.IsElementSelected { element_id: e.element_id.clone() })?.value_bool()?
+}
+
+/// Return true if this element is currently displayed.
+pub fn WebElement.is_displayed(
+    e: WebElement,
+) -> bool needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.IsElementDisplayed { element_id: e.element_id.clone() })?.value_bool()?
+}
+
+/// Return true if this element is currently enabled.
+pub fn WebElement.is_enabled(
+    e: WebElement,
+) -> bool needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.IsElementEnabled { element_id: e.element_id.clone() })?.value_bool()?
+}
+
+/// Return true if this element is both displayed and enabled.
+pub fn WebElement.is_clickable(
+    e: WebElement,
+) -> bool needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.is_displayed()? && e.is_enabled()?
+}
+
+/// Return true if this element is still attached to the DOM (not stale).
+pub fn WebElement.is_present(
+    e: WebElement,
+) -> bool needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    try {
+        let _ = e.tag_name()?
+        true
+    } catch {
+        thirtyfour.protocol.WebDriverError.StaleElementReference { .. } => false,
+        err => fail err,
+    }
+}
+
+/// Find a single child element of this element or shadow root (one-shot).
+pub fn WebElement.find(
+    e: WebElement,
+    by: thirtyfour.protocol.By,
+) -> WebElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let resp: CmdResponse = if e.is_shadow_root {
+        e.handle.cmd(.FindElementFromShadowRoot {
+            shadow_id: thirtyfour.protocol.ShadowRootId.new(e.element_id.id),
+            selector: by.to_selector(),
+        })?
+    } else {
+        e.handle.cmd(.FindElementFromElement {
+            element_id: e.element_id.clone(),
+            selector: by.to_selector(),
+        })?
+    }
+    resp.element(e.handle)?
+}
+
+/// Find all matching child elements of this element or shadow root (one-shot).
+pub fn WebElement.find_all(
+    e: WebElement,
+    by: thirtyfour.protocol.By,
+) -> Vec<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let resp: CmdResponse = if e.is_shadow_root {
+        e.handle.cmd(.FindElementsFromShadowRoot {
+            shadow_id: thirtyfour.protocol.ShadowRootId.new(e.element_id.id),
+            selector: by.to_selector(),
+        })?
+    } else {
+        e.handle.cmd(.FindElementsFromElement {
+            element_id: e.element_id.clone(),
+            selector: by.to_selector(),
+        })?
+    }
+    resp.elements(e.handle)?
+}
+
+/// Build a polling `ElementQuery` rooted at this element.
+pub fn WebElement.query(e: WebElement, by: thirtyfour.protocol.By) -> ElementQuery {
+    ElementQuery.new(.Element(e.clone()), by, e.handle.config.poller)
+}
+
+/// Build a polling `ElementQuery` rooted at this element using an explicit `WebDriverConfig` (`D-13`).
+pub fn WebElement.query_with(
+    e: WebElement,
+    by: thirtyfour.protocol.By,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> ElementQuery {
+    e.with_config(config).query(by)
+}
+
+/// Build an explicit `ElementWaiter` for this element.
+pub fn WebElement.wait_until(e: WebElement) -> ElementWaiter {
+    ElementWaiter.new(e, e.handle.config.poller)
+}
+
+/// Build an explicit `ElementWaiter` for this element using an explicit `WebDriverConfig` (`D-13`).
+pub fn WebElement.wait_until_with(
+    e: WebElement,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> ElementWaiter {
+    e.with_config(config).wait_until()
+}
+
+/// Send typing data (text and/or special keys) to this element.
+pub fn WebElement.send_keys(
+    e: WebElement,
+    keys: thirtyfour.protocol.TypingData,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = e.handle.cmd(.ElementSendKeys {
+        element_id: e.element_id.clone(),
+        data: keys.clone(),
+    })?
+}
+
+/// Send a plain UTF-8 string to this element.
+pub fn WebElement.send_keys_str(
+    e: WebElement,
+    text: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.send_keys(thirtyfour.protocol.TypingData.from_str(text))?
+}
+
+/// Capture an element screenshot as base64-encoded PNG text.
+pub fn WebElement.screenshot_as_png_base64(
+    e: WebElement,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.handle.cmd(.TakeElementScreenshot { element_id: e.element_id.clone() })?.value_str()?
+}
+
+/// Capture an element screenshot as decoded PNG bytes.
+pub fn WebElement.screenshot_as_png(
+    e: WebElement,
+) -> Vec<u8> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    decode_base64_str(e.screenshot_as_png_base64()?)?
+}
+
+/// Capture an element screenshot and write PNG bytes to `path`.
+pub fn WebElement.screenshot(
+    e: WebElement,
+    path: str,
+) needs { WebDriverHttp, std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    let png: Vec<u8> = e.screenshot_as_png()?
+    write_file_bytes(path, png.view_of())?
+}
+
+/// Focus this element using JavaScript.
+pub fn WebElement.focus(
+    e: WebElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(e.to_json())
+    let _ = e.handle.execute(thirtyfour.protocol.FOCUS_ELEMENT, args)?
+}
+
+/// Scroll this element into the center of the viewport using JavaScript.
+pub fn WebElement.scroll_into_view(
+    e: WebElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(e.to_json())
+    let _ = e.handle.execute(thirtyfour.protocol.SCROLL_INTO_VIEW, args)?
+}
+
+/// Return the `innerHTML` property of this element (or `""` if null).
+pub fn WebElement.inner_html(
+    e: WebElement,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    match e.prop("innerHTML")? {
+        .Some(s) => move s,
+        .None => "",
+    }
+}
+
+/// Return the `outerHTML` property of this element (or `""` if null).
+pub fn WebElement.outer_html(
+    e: WebElement,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    match e.prop("outerHTML")? {
+        .Some(s) => move s,
+        .None => "",
+    }
+}
+
+/// Return the `#shadowRoot` node of this element as a `WebElement`.
+pub fn WebElement.get_shadow_root(
+    e: WebElement,
+) -> WebElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(e.to_json())
+    let ret: ScriptRet = e.handle.execute(thirtyfour.protocol.GET_SHADOW_ROOT, args)?
+    ret.element()?
+}
+
+/// Switch the browsing context into this iframe element.
+pub fn WebElement.enter_frame(
+    e: WebElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = e.handle.cmd(.SwitchToFrameElement { element_id: e.element_id.clone() })?
+}
+
+/// Simulate HTML5 drag-and-drop from this element to `target` using JavaScript.
+pub fn WebElement.js_drag_to(
+    e: WebElement,
+    target: WebElement,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(e.to_json())
+    args.push(target.to_json())
+    let _ = e.handle.execute(thirtyfour.protocol.SIMULATE_DRAG_AND_DROP, args)?
+}
+
+/// Return the parent DOM element of this element (`./..`).
+pub fn WebElement.parent(
+    e: WebElement,
+) -> WebElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    e.find(thirtyfour.protocol.By.XPath("./.."))?
+}
+
+priv fn cleanup_cdp_stash_key(
+    handle: SessionHandle,
+    key: str,
+) -> Option<thirtyfour.protocol.WebDriverError> needs { WebDriverHttp } {
+    let cleanup_script: str = "delete window['$key'];"
+    try {
+        let _ = handle.execute(cleanup_script, Vec.new<std.json.Value>())?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+}
+
+priv fn cdp_cleanup_error(
+    handle: SessionHandle,
+    key: str,
+    move primary_err: thirtyfour.protocol.WebDriverError,
+) -> thirtyfour.protocol.WebDriverError needs { WebDriverHttp } {
+    match cleanup_cdp_stash_key(handle, key) {
+        .None => move primary_err,
+        .Some(cleanup_err) => thirtyfour.protocol.WebDriverError.FatalError {
+            msg: "${std.text.show(primary_err)}; CDP stash cleanup also failed: ${std.text.show(cleanup_err)}",
+        },
+    }
+}
+
+/// Resolve this `WebElement` to a CDP `RemoteObjectId` by stashing it on a
+/// unique temporary `window['__thirtyfour_cdp_<seq>']` property via `executeScript`
+/// and reading-and-deleting it via CDP `Runtime.evaluate`.
+///
+/// Always checks `exception_details` before inspecting `result.object_id`, and
+/// attempts `delete window['...']` cleanup via `executeScript` on failure while
+/// preserving the original error (and any cleanup error if cleanup also fails).
+pub fn WebElement.cdp_remote_object_id(
+    e: WebElement,
+) -> thirtyfour.cdp.RemoteObjectId needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let seq: u64 = std.sync.next_unique_id()
+    let key: str = "__thirtyfour_cdp_${seq}"
+    let stash: str = "window['$key'] = arguments[0];"
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(e.to_json())
+    try {
+        let _ = e.handle.execute(stash, args)?
+    } catch {
+        err => fail cdp_cleanup_error(e.handle, key, move err),
+    }
+
+    let take: str = "(function(){var e=window['$key'];delete window['$key'];return e;})()"
+    let cdp = CdpClient.new(e.handle)
+    let eval_res: thirtyfour.cdp.EvaluationResult = try {
+        cdp.runtime_evaluate(thirtyfour.cdp.RuntimeEvaluate.new(take))?
+    } catch {
+        err => fail cdp_cleanup_error(e.handle, key, move err),
+    }
+    if eval_res.exception_details is .Some(ex) {
+        let detail: str = match ex.exception {
+            .Some(obj) => match obj.description {
+                .Some(desc) => "${ex.text}: $desc",
+                .None => ex.text.clone(),
+            },
+            .None => ex.text.clone(),
+        }
+        fail cdp_cleanup_error(
+            e.handle,
+            key,
+            thirtyfour.protocol.WebDriverError.JavascriptError {
+                info: thirtyfour.protocol.WebDriverErrorInfo.new(
+                    "CDP Runtime.evaluate threw an exception: $detail",
+                ),
+            },
+        )
+    }
+    match eval_res.result.object_id {
+        .Some(obj_id) => move obj_id,
+        .None => fail cdp_cleanup_error(
+            e.handle,
+            key,
+            thirtyfour.protocol.WebDriverError.NotFound {
+                item: "RemoteObjectId",
+                detail: "CDP Runtime.evaluate did not return an object handle",
+            },
+        ),
+    }
+}
+
+/// Resolve this `WebElement` to a stable CDP `BackendNodeId` via
+/// `cdp_remote_object_id()` followed by `DOM.describeNode`.
+pub fn WebElement.cdp_backend_node_id(
+    e: WebElement,
+) -> thirtyfour.cdp.BackendNodeId needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let object_id: thirtyfour.cdp.RemoteObjectId = e.cdp_remote_object_id()?
+    let cdp = CdpClient.new(e.handle)
+    let described: thirtyfour.cdp.DomDescribeNodeResult = cdp.dom_describe_node(
+        thirtyfour.cdp.DomDescribeNode { object_id: .Some(move object_id) },
+    )?
+    described.node.backend_node_id
+}

@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Error returned by `WebDriver.run_and_quit`, preserving both body and cleanup failures.
+@derive(std.Eq)
+pub enum WebDriverRunError<E> {
+    Body(E),
+    Cleanup(thirtyfour.protocol.WebDriverError),
+    BodyAndCleanup {
+        body: E,
+        cleanup: thirtyfour.protocol.WebDriverError,
+    },
+}
+
+pub fn WebDriverRunError.body_error<E: std.Clone>(e: WebDriverRunError<E>) -> Option<E> {
+    match e {
+        .Body(err) => .Some(err.clone()),
+        .BodyAndCleanup { body, .. } => .Some(body.clone()),
+        .Cleanup(_) => .None,
+    }
+}
+
+pub fn WebDriverRunError.cleanup_error<E>(
+    e: WebDriverRunError<E>,
+) -> Option<thirtyfour.protocol.WebDriverError> {
+    match e {
+        .Cleanup(err) => .Some(err.clone()),
+        .BodyAndCleanup { cleanup, .. } => .Some(cleanup.clone()),
+        .Body(_) => .None,
+    }
+}
+
+impl<E: std.Show> std.Show for WebDriverRunError<E> {
+    fn show(e: WebDriverRunError<E>, mut s: str) {
+        match e {
+            .Body(err) => s.push("browser operation failed: ${std.text.show(err)}"),
+            .Cleanup(err) => s.push("browser cleanup failed: ${std.text.show(err)}"),
+            .BodyAndCleanup { body, cleanup } => {
+                s.push(
+                    "browser operation failed: ${std.text.show(body)}; browser cleanup also failed: ${std.text.show(cleanup)}",
+                )
+            },
+        }
+    }
+}
+
+/// Linear WebDriver browser session handle (`ARCH-3`, `D-4`).
+///
+/// Must be explicitly consumed via `WebDriver.quit(move d)`, `WebDriver.leak(move d)`,
+/// or `WebDriver.run_and_quit(move d, ...)`.
+pub linear struct WebDriver {
+    pub handle: SessionHandle,
+    priv lease: Option<thirtyfour.manager.DriverLease>,
+    priv owned_manager: Option<thirtyfour.manager.WebDriverManager>,
+    priv cleanup_profile: Option<str>,
+    priv already_quit: bool,
+}
+
+/// Fluent builder for connecting a `WebDriver` to an external WebDriver server.
+@derive(std.Eq)
+pub struct WebDriverBuilder {
+    pub server_url: str,
+    pub capabilities: thirtyfour.protocol.Capabilities,
+    pub config: thirtyfour.protocol.WebDriverConfig,
+}
+
+pub fn WebDriverBuilder.new(
+    server_url: str,
+    capabilities: thirtyfour.protocol.Capabilities,
+) -> WebDriverBuilder {
+    WebDriverBuilder {
+        server_url: server_url.clone(),
+        capabilities: capabilities.clone(),
+        config: thirtyfour.protocol.WebDriverConfig.default(),
+    }
+}
+
+pub fn WebDriverBuilder.keep_alive(move b: WebDriverBuilder, keep_alive: bool) -> WebDriverBuilder {
+    let cfg: thirtyfour.protocol.WebDriverConfig = b.config.with_keep_alive(keep_alive)
+    WebDriverBuilder { config: move cfg, ..b }
+}
+
+pub fn WebDriverBuilder.poller(
+    move b: WebDriverBuilder,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) -> WebDriverBuilder {
+    let cfg: thirtyfour.protocol.WebDriverConfig = b.config.with_poller(poller)
+    WebDriverBuilder { config: move cfg, ..b }
+}
+
+pub fn WebDriverBuilder.user_agent(move b: WebDriverBuilder, user_agent: str) -> WebDriverBuilder {
+    let cfg: thirtyfour.protocol.WebDriverConfig = b.config.with_user_agent(user_agent)
+    WebDriverBuilder { config: move cfg, ..b }
+}
+
+pub fn WebDriverBuilder.request_timeout_ms(
+    move b: WebDriverBuilder,
+    timeout_ms: u64,
+) -> WebDriverBuilder {
+    let cfg: thirtyfour.protocol.WebDriverConfig = b.config.with_request_timeout_ms(timeout_ms)
+    WebDriverBuilder { config: move cfg, ..b }
+}
+
+/// Open the WebDriver session configured by this builder.
+pub fn WebDriverBuilder.connect(
+    move b: WebDriverBuilder,
+) -> WebDriver needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    WebDriver.new_with_config(b.server_url, b.capabilities, b.config)?
+}
+
+/// Construct a `WebDriver` wrapping an existing `SessionHandle` (unmanaged).
+pub fn WebDriver.from_handle(handle: SessionHandle) -> WebDriver {
+    WebDriver {
+        handle: handle.clone(),
+        lease: .None,
+        owned_manager: .None,
+        cleanup_profile: .None,
+        already_quit: false,
+    }
+}
+
+/// Start a new `WebDriver` session against `server_url` using default configuration.
+pub fn WebDriver.new(
+    server_url: str,
+    capabilities: thirtyfour.protocol.Capabilities,
+) -> WebDriver needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    WebDriver.new_with_config(
+        server_url,
+        capabilities,
+        thirtyfour.protocol.WebDriverConfig.default(),
+    )?
+}
+
+/// Start a new `WebDriver` session against `server_url` with explicit `WebDriverConfig`.
+pub fn WebDriver.new_with_config(
+    server_url: str,
+    capabilities: thirtyfour.protocol.Capabilities,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> WebDriver needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let started: StartedSession = start_session(server_url, config, capabilities)?
+    let handle = SessionHandle.new(
+        server_url,
+        started.session_id,
+        started.capabilities,
+        config,
+        .None,
+    )
+    WebDriver {
+        handle: move handle,
+        lease: .None,
+        owned_manager: .None,
+        cleanup_profile: .None,
+        already_quit: false,
+    }
+}
+
+/// Start configuring a `WebDriver` via `WebDriverBuilder`.
+pub fn WebDriver.builder(
+    server_url: str,
+    capabilities: thirtyfour.protocol.Capabilities,
+) -> WebDriverBuilder {
+    WebDriverBuilder.new(server_url, capabilities)
+}
+
+/// Launch a managed browser session using an existing `WebDriverManager` and the
+/// ambient `WebDriverHttp` transport. Always releases the `DriverLease` if
+/// session creation fails.
+pub fn WebDriver.managed_with_manager(
+    mgr: thirtyfour.manager.WebDriverManager,
+    capabilities: thirtyfour.protocol.Capabilities,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> WebDriver
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let lease: thirtyfour.manager.DriverLease = try {
+        mgr.acquire_driver(capabilities)?
+    } catch {
+        err => fail err.to_webdriver_error(),
+    }
+    let req_caps: thirtyfour.protocol.Capabilities = capabilities.clone()
+    thirtyfour.manager.prefer_graceful_browser_quit(lease.browser, lease.version, mut req_caps)
+    let driver_url: str = lease.url.clone()
+    let driver_id: thirtyfour.manager.DriverId = lease.driver_id
+    let browser: thirtyfour.manager.BrowserKind = lease.browser
+    let started: StartedSession = try {
+        start_session(driver_url, config, req_caps)?
+    } catch {
+        err => {
+            let rel_err: Option<thirtyfour.manager.Error> = try {
+                lease.release(.None, .None)?
+                .None
+            } catch {
+                re => .Some(re),
+            }
+            if move rel_err is .Some(re) {
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: "${std.text.show(err)}; driver lease release also failed: ${std.text.show(re)}",
+                }
+            }
+            fail err
+        },
+    }
+    let cleanup_profile: Option<str> = thirtyfour.manager.cleanup_profile_for_session(
+        browser,
+        req_caps,
+        started.capabilities,
+    )
+    let handle = SessionHandle.new(
+        driver_url,
+        started.session_id,
+        started.capabilities,
+        config,
+        .Some(driver_id),
+    )
+    WebDriver {
+        handle: move handle,
+        lease: .Some(move lease),
+        owned_manager: .None,
+        cleanup_profile: move cleanup_profile,
+        already_quit: false,
+    }
+}
+
+/// Launch a managed browser session using a dedicated single-session
+/// `WebDriverManager` built from `builder` and live HTTP transport.
+pub fn WebDriver.managed_live_with_builder(
+    move builder: thirtyfour.manager.WebDriverManagerBuilder,
+    capabilities: thirtyfour.protocol.Capabilities,
+) -> WebDriver
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    let mgr: thirtyfour.manager.WebDriverManager = builder.build()
+    let config = thirtyfour.protocol.WebDriverConfig.default()
+    let lease: thirtyfour.manager.DriverLease = try {
+        mgr.acquire_driver(capabilities)?
+    } catch {
+        err => {
+            let sd_err: Option<thirtyfour.manager.Error> = try {
+                mgr.shutdown_all()?
+                .None
+            } catch {
+                se => .Some(se),
+            }
+            if move sd_err is .Some(se) {
+                fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                    msg: "${std.text.show(err)}; manager shutdown also failed: ${std.text.show(se)}",
+                }
+            }
+            fail err.to_webdriver_error()
+        },
+    }
+    let req_caps: thirtyfour.protocol.Capabilities = capabilities.clone()
+    thirtyfour.manager.prefer_graceful_browser_quit(lease.browser, lease.version, mut req_caps)
+    let driver_url: str = lease.url.clone()
+    let driver_id: thirtyfour.manager.DriverId = lease.driver_id
+    let browser: thirtyfour.manager.BrowserKind = lease.browser
+    let started: StartedSession = provide { WebDriverHttp.Live } {
+        try {
+            start_session(driver_url, config, req_caps)?
+        } catch {
+            err => {
+                let rel_err: Option<thirtyfour.protocol.WebDriverError> =
+                    release_managed_resources(.Some(move lease), .Some(move mgr), .None, .None)
+                if move rel_err is .Some(re) {
+                    fail thirtyfour.protocol.WebDriverError.SessionCreateError {
+                        msg: "${std.text.show(err)}; cleanup also failed: ${std.text.show(re)}",
+                    }
+                }
+                fail err
+            },
+        }
+    }
+    let cleanup_profile: Option<str> = thirtyfour.manager.cleanup_profile_for_session(
+        browser,
+        req_caps,
+        started.capabilities,
+    )
+    let handle = SessionHandle.new(
+        driver_url,
+        started.session_id,
+        started.capabilities,
+        config,
+        .Some(driver_id),
+    )
+    WebDriver {
+        handle: move handle,
+        lease: .Some(move lease),
+        owned_manager: .Some(move mgr),
+        cleanup_profile: move cleanup_profile,
+        already_quit: false,
+    }
+}
+
+/// Plug-and-play managed browser session using default `WebDriverManagerBuilder`
+/// and live HTTP transport (`AI-AUTO-001`).
+pub fn WebDriver.managed_live(
+    capabilities: thirtyfour.protocol.Capabilities,
+) -> WebDriver
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    WebDriver.managed_live_with_builder(
+        thirtyfour.manager.WebDriverManager.builder(),
+        capabilities,
+    )?
+}
+
+pub fn WebDriver.handle(d: WebDriver) -> SessionHandle {
+    d.handle.clone()
+}
+
+pub fn WebDriver.session_id(d: WebDriver) -> thirtyfour.protocol.SessionId {
+    d.handle.session_id()
+}
+
+pub fn WebDriver.capabilities(d: WebDriver) -> thirtyfour.protocol.Capabilities {
+    d.handle.capabilities()
+}
+
+pub fn WebDriver.server_url(d: WebDriver) -> str {
+    d.handle.server_url()
+}
+
+pub fn WebDriver.config(d: WebDriver) -> thirtyfour.protocol.WebDriverConfig {
+    d.handle.config()
+}
+
+pub fn WebDriver.set_config(mut d: WebDriver, config: thirtyfour.protocol.WebDriverConfig) {
+    d.handle.set_config(config)
+}
+
+pub fn WebDriver.set_poller(
+    mut d: WebDriver,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) {
+    d.handle.set_poller(poller)
+}
+
+/// Return a copy of `elem` synchronized with this driver's current `WebDriverConfig` (`D-13`).
+pub fn WebDriver.sync_element(d: WebDriver, elem: WebElement) -> WebElement {
+    elem.with_config(d.config())
+}
+
+/// Build a polling `ElementQuery` rooted at `elem` using this driver's current `WebDriverConfig` (`D-13`).
+pub fn WebDriver.query_from(
+    d: WebDriver,
+    elem: WebElement,
+    by: thirtyfour.protocol.By,
+) -> ElementQuery {
+    d.sync_element(elem).query(by)
+}
+
+/// Build an explicit `ElementWaiter` for `elem` using this driver's current `WebDriverConfig` (`D-13`).
+pub fn WebDriver.wait_for(d: WebDriver, elem: WebElement) -> ElementWaiter {
+    d.sync_element(elem).wait_until()
+}
+
+/// Return `true` if `DELETE /session/{id}` has already been sent on this driver.
+pub fn WebDriver.is_quit(d: WebDriver) -> bool {
+    d.already_quit
+}
+
+/// Send `DELETE /session/{id}` if not already sent, marking `already_quit = true`
+/// so a subsequent `WebDriver.quit(move d)` skips duplicate session deletion while
+/// still releasing any managed driver lease cleanly.
+pub fn WebDriver.close_session(
+    mut d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    if d.already_quit {
+        return
+    }
+    let _ = d.handle.cmd(.DeleteSession)?
+    d.already_quit = true
+}
+
+pub fn WebDriver.driver_id(d: WebDriver) -> Option<thirtyfour.manager.DriverId> {
+    d.handle.driver_id()
+}
+
+/// Drain newly emitted stdout/stderr lines from the managed driver subprocess
+/// into its `DriverLogSink` (no-op for externally managed sessions).
+pub fn WebDriver.drain_driver_logs(d: WebDriver) needs { std.sys.Fs } {
+    if d.lease is .Some(lease) {
+        lease.drain_logs()
+    }
+}
+
+/// Return a shared handle to this managed driver's `DriverLogSink`, or `.None`
+/// for externally managed sessions. Callers must release the returned sink.
+pub fn WebDriver.driver_log_sink(d: WebDriver) -> Option<thirtyfour.manager.DriverLogSink> {
+    match d.lease {
+        .Some(lease) => .Some(lease.log_sink.share()),
+        .None => .None,
+    }
+}
+
+priv fn release_managed_resources(
+    move lease: Option<thirtyfour.manager.DriverLease>,
+    move owned_manager: Option<thirtyfour.manager.WebDriverManager>,
+    session_id: Option<str>,
+    cleanup_profile: Option<str>,
+) -> Option<thirtyfour.protocol.WebDriverError>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let lease_err: Option<thirtyfour.protocol.WebDriverError> = if move lease is .Some(l) {
+        try {
+            l.release(session_id, cleanup_profile)?
+            .None
+        } catch {
+            err => .Some(err.to_webdriver_error()),
+        }
+    } else {
+        .None
+    }
+    let mgr_err: Option<thirtyfour.protocol.WebDriverError> = if move owned_manager is .Some(mgr) {
+        try {
+            mgr.shutdown_all()?
+            .None
+        } catch {
+            err => .Some(err.to_webdriver_error()),
+        }
+    } else {
+        .None
+    }
+    match move lease_err {
+        .None => move mgr_err,
+        .Some(le) => match move mgr_err {
+            .None => .Some(move le),
+            .Some(me) => .Some(thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "driver lease release failed: ${std.text.show(le)}; manager shutdown also failed: ${std.text.show(me)}",
+            }),
+        },
+    }
+}
+
+/// Close the browser session (`DELETE /session/{id}`) and release any managed
+/// driver lease cleanly (`ARCH-3`, `D-4`).
+///
+/// Even if `DELETE /session/{id}` fails, any managed driver lease is still
+/// released so no subprocess leaks, and the combined error is propagated.
+pub fn WebDriver.quit(
+    move d: WebDriver,
+) needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let WebDriver { handle, lease, owned_manager, cleanup_profile, already_quit } = move d
+    let session_closed: bool = already_quit
+    let delete_err: Option<thirtyfour.protocol.WebDriverError> = if !session_closed {
+        try {
+            let _ = handle.cmd(.DeleteSession)?
+            session_closed = true
+            .None
+        } catch {
+            err => .Some(err),
+        }
+    } else {
+        .None
+    }
+    let release_err: Option<thirtyfour.protocol.WebDriverError> = if session_closed {
+        release_managed_resources(
+            move lease,
+            move owned_manager,
+            .Some(handle.session_id.id.clone()),
+            cleanup_profile,
+        )
+    } else {
+        release_managed_resources(move lease, move owned_manager, .None, .None)
+    }
+    match move delete_err {
+        .Some(de) => match move release_err {
+            .Some(re) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "${std.text.show(de)}; driver lease release also failed: ${std.text.show(re)}",
+            },
+            .None => fail de,
+        },
+        .None => match move release_err {
+            .Some(re) => fail re,
+            .None => (),
+        },
+    }
+}
+
+/// Drop the `WebDriver` without sending `DELETE /session/{id}`, while still
+/// releasing any managed driver lease handle (`ARCH-3`, `D-4`).
+pub fn WebDriver.leak(
+    move d: WebDriver,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+  fails { thirtyfour.protocol.WebDriverError } {
+    let WebDriver { handle: _, lease, owned_manager, cleanup_profile: _, already_quit: _ } = move d
+    let release_err: Option<thirtyfour.protocol.WebDriverError> =
+        release_managed_resources(move lease, move owned_manager, .None, .None)
+    if move release_err is .Some(re) {
+        fail re
+    }
+}
+
+/// Execute `op` with `d`, then unconditionally call `WebDriver.quit(move d)`,
+/// preserving both body and cleanup failures (`WebDriverRunError`).
+@inline
+pub fn WebDriver.run_and_quit<T, E>(
+    move d: WebDriver,
+    op: (mut WebDriver) -> Result<T, E>,
+) -> Result<T, WebDriverRunError<E>>
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let body_res: Result<T, E> = op(mut d)
+    let cleanup_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+        WebDriver.quit(move d)?
+        ()
+    }
+    match move body_res {
+        .Ok(val) => match move cleanup_res {
+            .Ok(_) => .Ok(move val),
+            .Err(cleanup) => .Err(.Cleanup(move cleanup)),
+        },
+        .Err(body) => match move cleanup_res {
+            .Ok(_) => .Err(.Body(move body)),
+            .Err(cleanup) => .Err(.BodyAndCleanup { body: move body, cleanup: move cleanup }),
+        },
+    }
+}

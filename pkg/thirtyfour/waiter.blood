@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Fluent explicit waiter for conditions on a concrete `WebElement`.
+///
+/// Defaults to `ignore_errors = true`, matching Rust `thirtyfour::ElementWaiter`.
+@derive(std.Eq)
+pub struct ElementWaiter {
+    pub element: WebElement,
+    pub poller: thirtyfour.protocol.ElementPollerConfig,
+    pub message: str = "",
+    pub ignore_errors: bool = true,
+}
+
+/// Create a new `ElementWaiter` for `element` with `ignore_errors = true`.
+pub fn ElementWaiter.new(
+    element: WebElement,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) -> ElementWaiter {
+    ElementWaiter {
+        element: element.clone(),
+        poller,
+        message: "",
+        ignore_errors: true,
+    }
+}
+
+/// Override the polling strategy for this waiter only.
+pub fn ElementWaiter.with_poller(
+    move w: ElementWaiter,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) -> ElementWaiter {
+    ElementWaiter { poller, ..w }
+}
+
+/// Provide a human-readable message included in the timeout error (`element condition timed out: <msg>`).
+pub fn ElementWaiter.error(move w: ElementWaiter, message: str) -> ElementWaiter {
+    ElementWaiter { message: message.clone(), ..w }
+}
+
+/// Control whether transient WebDriver errors are ignored while polling (default `true`).
+pub fn ElementWaiter.ignore_errors(move w: ElementWaiter, ignore: bool) -> ElementWaiter {
+    ElementWaiter { ignore_errors: ignore, ..w }
+}
+
+/// Wait with explicit `timeout_ms` and `interval_ms`.
+pub fn ElementWaiter.wait(
+    move w: ElementWaiter,
+    timeout_ms: u64,
+    interval_ms: u64,
+) -> ElementWaiter {
+    w.with_poller(.TimeoutWithInterval { timeout_ms, interval_ms })
+}
+
+/// Evaluate once without waiting.
+pub fn ElementWaiter.nowait(move w: ElementWaiter) -> ElementWaiter {
+    w.with_poller(.NoWait)
+}
+
+priv fn waiter_timeout_error(message: str) -> thirtyfour.protocol.WebDriverError {
+    thirtyfour.protocol.WebDriverError.Timeout {
+        msg: "element condition timed out: $message",
+    }
+}
+
+/// Wait until all supplied `ElementCondition`s hold simultaneously on the element.
+pub fn ElementWaiter.conditions(
+    w: ElementWaiter,
+    conds: Vec<ElementCondition>,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let poller: PollerState = PollerState.start(w.poller)
+    loop {
+        let all_met: bool = for cond in conds {
+            if !eval_condition(cond, w.element, w.ignore_errors)? {
+                break false
+            }
+        } else {
+            true
+        }
+        if all_met {
+            return
+        }
+        if !poller.tick() {
+            fail waiter_timeout_error(w.message)
+        }
+    }
+}
+
+priv fn wait_single_condition(
+    w: ElementWaiter,
+    cond: ElementCondition,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let conds: Vec<ElementCondition> = Vec.new<ElementCondition>()
+    conds.push(cond.clone())
+    w.conditions(conds)?
+}
+
+/// Wait until a custom inline predicate returns `Ok(true)` (`D-6`).
+@inline
+pub fn ElementWaiter.condition(
+    w: ElementWaiter,
+    pred: (WebElement) -> Result<bool, thirtyfour.protocol.WebDriverError>,
+) needs { std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let poller: PollerState = PollerState.start(w.poller)
+    loop {
+        let met: bool = match pred(w.element) {
+            .Ok(b) => b,
+            .Err(err) => {
+                if w.ignore_errors {
+                    false
+                } else {
+                    fail err
+                }
+            },
+        }
+        if met {
+            return
+        }
+        if !poller.tick() {
+            fail waiter_timeout_error(w.message)
+        }
+    }
+}
+
+// --- Built-in condition terminal methods ---
+
+pub fn ElementWaiter.stale(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .Stale)?
+}
+
+pub fn ElementWaiter.displayed(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .Displayed)?
+}
+
+pub fn ElementWaiter.not_displayed(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .NotDisplayed)?
+}
+
+pub fn ElementWaiter.selected(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .Selected)?
+}
+
+pub fn ElementWaiter.not_selected(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .NotSelected)?
+}
+
+pub fn ElementWaiter.enabled(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .Enabled)?
+}
+
+pub fn ElementWaiter.not_enabled(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .NotEnabled)?
+}
+
+pub fn ElementWaiter.clickable(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .Clickable)?
+}
+
+pub fn ElementWaiter.not_clickable(w: ElementWaiter) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .NotClickable)?
+}
+
+pub fn ElementWaiter.has_class(
+    w: ElementWaiter,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasClass { matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.lacks_class(
+    w: ElementWaiter,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksClass { matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.has_text(
+    w: ElementWaiter,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasText { matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.lacks_text(
+    w: ElementWaiter,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksText { matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.has_value(
+    w: ElementWaiter,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasValue { matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.lacks_value(
+    w: ElementWaiter,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksValue { matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.has_attribute(
+    w: ElementWaiter,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasAttribute { name: name.clone(), matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.lacks_attribute(
+    w: ElementWaiter,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksAttribute { name: name.clone(), matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.has_attributes(
+    w: ElementWaiter,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasAttributes { pairs: pairs.clone() })?
+}
+
+pub fn ElementWaiter.lacks_attributes(
+    w: ElementWaiter,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksAttributes { pairs: pairs.clone() })?
+}
+
+pub fn ElementWaiter.has_property(
+    w: ElementWaiter,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasProperty { name: name.clone(), matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.lacks_property(
+    w: ElementWaiter,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksProperty { name: name.clone(), matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.has_properties(
+    w: ElementWaiter,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasProperties { pairs: pairs.clone() })?
+}
+
+pub fn ElementWaiter.lacks_properties(
+    w: ElementWaiter,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksProperties { pairs: pairs.clone() })?
+}
+
+pub fn ElementWaiter.has_css_property(
+    w: ElementWaiter,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasCssProperty { name: name.clone(), matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.lacks_css_property(
+    w: ElementWaiter,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksCssProperty { name: name.clone(), matcher: matcher.clone() })?
+}
+
+pub fn ElementWaiter.has_css_properties(
+    w: ElementWaiter,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .HasCssProperties { pairs: pairs.clone() })?
+}
+
+pub fn ElementWaiter.lacks_css_properties(
+    w: ElementWaiter,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    wait_single_condition(w, .LacksCssProperties { pairs: pairs.clone() })?
+}

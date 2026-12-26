@@ -1,0 +1,846 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+test "join_server_url handles prefixes, slashes, and strips Basic Auth credentials" {
+    assert join_server_url("http://localhost:4444", "session")? == "http://localhost:4444/session"
+    assert join_server_url("http://localhost:4444/", "/status")? == "http://localhost:4444/status"
+    assert join_server_url("http://localhost:4444/wd/hub", "session")?
+        == "http://localhost:4444/wd/hub/session"
+    assert join_server_url("http://localhost:4444/wd/hub/", "/session/abc/print")?
+        == "http://localhost:4444/wd/hub/session/abc/print"
+    assert join_server_url("http://alice:secret@localhost:4444/wd/hub", "session")?
+        == "http://localhost:4444/wd/hub/session"
+
+    let auth: Option<str> = extract_basic_auth_header("http://alice:secret@localhost:4444/wd/hub")?
+    let expected_b64: str = std.enc.base64_str(
+        std.bytes.of_str("alice:secret").view_of(),
+        std.enc.Base64.Standard,
+    )
+    assert auth == .Some("Basic ${expected_b64}")
+
+    let user_only: Option<str> = extract_basic_auth_header("http://alice@localhost:4444")?
+    let expected_user_only: str = std.enc.base64_str(
+        std.bytes.of_str("alice:").view_of(),
+        std.enc.Base64.Standard,
+    )
+    assert user_only == .Some("Basic ${expected_user_only}")
+    assert extract_basic_auth_header("http://localhost:4444")? is .None
+
+    // Percent-encoded credentials, literal '+', and multiple colons in password
+    let enc_auth: Option<str> =
+        extract_basic_auth_header("http://user%3A1:p%40ss%3A1+2%203@localhost:4444/wd/hub")?
+    let expected_enc: str = std.enc.base64_str(
+        std.bytes.of_str("user:1:p@ss:1+2 3").view_of(),
+        std.enc.Base64.Standard,
+    )
+    assert enc_auth == .Some("Basic ${expected_enc}")
+
+    let multi_colon_auth: Option<str> =
+        extract_basic_auth_header("http://alice:a:b+c:d@localhost:4444")?
+    let expected_multi_colon: str = std.enc.base64_str(
+        std.bytes.of_str("alice:a:b+c:d").view_of(),
+        std.enc.Base64.Standard,
+    )
+    assert multi_colon_auth == .Some("Basic ${expected_multi_colon}")
+
+    // Parse errors MUST NEVER echo raw credential-bearing URLs
+    let bad_url: Result<str, thirtyfour.protocol.WebDriverError> = try {
+        join_server_url("http://alice:TOP_SECRET_PW@bad host:99999/wd/hub", "session")?
+    }
+    match bad_url {
+        .Err(err) => {
+            assert err is .ParseError { .. }
+            let shown: str = std.text.show(err)
+            assert !shown.contains("TOP_SECRET_PW")
+            assert !shown.contains("alice")
+        },
+        .Ok(_) => assert false,
+    }
+
+    let bad_auth: Result<Option<str>, thirtyfour.protocol.WebDriverError> = try {
+        extract_basic_auth_header("http://alice:TOP_SECRET_PW@bad host:99999")?
+    }
+    match bad_auth {
+        .Err(err) => {
+            assert err is .ParseError { .. }
+            let shown: str = std.text.show(err)
+            assert !shown.contains("TOP_SECRET_PW")
+            assert !shown.contains("alice")
+        },
+        .Ok(_) => assert false,
+    }
+
+    let bad_scheme: Result<str, thirtyfour.protocol.WebDriverError> = try {
+        join_server_url("alice:TOP_SECRET_PW@localhost:4444", "session")?
+    }
+    match bad_scheme {
+        .Err(err) => {
+            assert err is .ParseError { .. }
+            let shown: str = std.text.show(err)
+            assert !shown.contains("TOP_SECRET_PW")
+            assert !shown.contains("alice")
+        },
+        .Ok(_) => assert false,
+    }
+}
+
+test "start_session cleans up created session via DELETE if SetTimeouts fails" {
+    // Case 1: SetTimeouts fails, DELETE succeeds -> sends DELETE /session/{id} and returns SetTimeouts error
+    let m1: MockHttp = MockHttp.new()
+    defer m1.release()
+    m1.push_json(200u16, "{\"value\":{\"sessionId\":\"leak-1\",\"capabilities\":{}}}")
+    m1.push_w3c_err(500u16, "unknown error", "timeouts rejected")
+    m1.push_ok_null()
+
+    let caps = thirtyfour.protocol.Capabilities.new()
+    provide { MockWebDriverHttp(m1.state) } {
+        let res: Result<StartedSession, thirtyfour.protocol.WebDriverError> = try {
+            start_session("http://localhost:4444", thirtyfour.protocol.WebDriverConfig.default(), caps)?
+        }
+        match res {
+            .Err(.UnknownError { info }) => assert info.value.message == "timeouts rejected",
+            _ => assert false,
+        }
+    }
+    let reqs1: Vec<WireRequest> = m1.requests()
+    assert reqs1.len() == 3u64
+    assert reqs1[0u64].method == .Post && reqs1[0u64].url == "http://localhost:4444/session"
+    assert reqs1[1u64].method == .Post && reqs1[1u64].url == "http://localhost:4444/session/leak-1/timeouts"
+    assert reqs1[2u64].method == .Delete && reqs1[2u64].url == "http://localhost:4444/session/leak-1"
+
+    // Case 2: Both SetTimeouts and DELETE cleanup fail -> preserves BOTH failure messages
+    let m2: MockHttp = MockHttp.new()
+    defer m2.release()
+    m2.push_json(200u16, "{\"value\":{\"sessionId\":\"leak-2\",\"capabilities\":{}}}")
+    m2.push_w3c_err(500u16, "unknown error", "timeouts boom")
+    m2.push_err(.RequestFailed { msg: "delete boom" })
+
+    provide { MockWebDriverHttp(m2.state) } {
+        let res: Result<StartedSession, thirtyfour.protocol.WebDriverError> = try {
+            start_session("http://localhost:4444", thirtyfour.protocol.WebDriverConfig.default(), caps)?
+        }
+        match res {
+            .Err(.SessionCreateError { msg }) => {
+                assert msg.contains("timeouts boom")
+                assert msg.contains("delete boom")
+            },
+            _ => assert false,
+        }
+    }
+    let reqs2: Vec<WireRequest> = m2.requests()
+    assert reqs2.len() == 3u64
+    assert reqs2[2u64].method == .Delete && reqs2[2u64].url == "http://localhost:4444/session/leak-2"
+}
+
+test "run_webdriver_cmd sets headers, Basic Auth, keep-alive, and parses W3C errors" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    mock.push_ok_value("\"hello\"")
+    mock.push_w3c_err(404u16, "no such element", "missing button")
+
+    let cfg: thirtyfour.protocol.WebDriverConfig = thirtyfour.protocol.WebDriverConfig.default()
+        .with_user_agent("custom-agent/1.0")
+        .with_keep_alive(true)
+        .with_request_timeout_ms(15_000u64)
+
+    provide { MockWebDriverHttp(mock.state) } {
+        let req = thirtyfour.protocol.RequestData.new(.Get, "session/s1/title")
+        let resp: CmdResponse = run_webdriver_cmd(
+            req,
+            "http://bob:pw@localhost:4444/wd/hub",
+            cfg,
+        )?
+        assert resp.status == 200u16
+        assert resp.value_str()? == "hello"
+
+        let err_res: Result<CmdResponse, thirtyfour.protocol.WebDriverError> = try {
+            run_webdriver_cmd(req, "http://localhost:4444", cfg.with_keep_alive(false))?
+        }
+        assert err_res is .Err(.NoSuchElement { .. })
+    }
+
+    let reqs: Vec<WireRequest> = mock.requests()
+    assert reqs.len() == 2u64
+    assert reqs[0u64].url == "http://localhost:4444/wd/hub/session/s1/title"
+    assert !reqs[0u64].url.contains("bob")
+    assert !reqs[0u64].url.contains("pw")
+    assert reqs[0u64].timeout_ms == 15_000u64
+    let has_auth: bool = for h in reqs[0u64].headers {
+        if h.0 == "Authorization" && h.1.starts_with("Basic ") {
+            break true
+        }
+    } else {
+        false
+    }
+    let has_keep_alive: bool = for h in reqs[0u64].headers {
+        if h.0 == "Connection" && h.1 == "keep-alive" {
+            break true
+        }
+    } else {
+        false
+    }
+    assert has_auth
+    assert has_keep_alive
+
+    let second_has_keep_alive: bool = for h in reqs[1u64].headers {
+        if h.0 == "Connection" {
+            break true
+        }
+    } else {
+        false
+    }
+    assert !second_has_keep_alive
+}
+
+test "start_session retries once on Selenium HTTP 500 UnknownError and sets default timeouts" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    mock.push_w3c_err(500u16, "unknown error", "transient selenium error")
+    mock.push_json(200u16, "{\"value\":{\"sessionId\":\"sess-1\",\"capabilities\":{\"browserName\":\"firefox\"}}}")
+    mock.push_ok_null()
+
+    let caps = thirtyfour.protocol.Capabilities.new()
+    caps.set("browserName", thirtyfour.protocol.val_str("firefox"))
+    provide { MockWebDriverHttp(mock.state) } {
+        let started: StartedSession = start_session(
+            "http://localhost:4444",
+            thirtyfour.protocol.WebDriverConfig.default(),
+            caps,
+        )?
+        assert started.session_id.id == "sess-1"
+        assert started.capabilities.get("browserName") is .Some(_)
+    }
+    let reqs: Vec<WireRequest> = mock.requests()
+    assert reqs.len() == 3u64
+    assert reqs[0u64].url == "http://localhost:4444/session"
+    assert reqs[1u64].url == "http://localhost:4444/session"
+    assert reqs[2u64].url == "http://localhost:4444/session/sess-1/timeouts"
+}
+
+test "start_session retries once on exact Chromium DevToolsActivePort HTTP 500 and bounds retries" {
+    let browsers: [str; 5] = ["chrome", "chromium", "MicrosoftEdge", "msedge", "CHROME"]
+    let msgs: [str; 2] = [
+        "DevToolsActivePort file doesn't exist",
+        "session not created: DevToolsActivePort file doesn't exist",
+    ]
+    for browser in browsers {
+        for msg in msgs {
+            let mock: MockHttp = MockHttp.new()
+            defer mock.release()
+            mock.push_w3c_err(500u16, "session not created", msg)
+            mock.push_json(200u16, "{\"value\":{\"sessionId\":\"new-s\",\"capabilities\":{}}}")
+            mock.push_ok_null()
+
+            let caps = thirtyfour.protocol.Capabilities.new()
+            caps.set("browserName", thirtyfour.protocol.val_str(browser))
+            provide { MockWebDriverHttp(mock.state) } {
+                let started: StartedSession = start_session(
+                    "http://localhost:4444",
+                    thirtyfour.protocol.WebDriverConfig.default(),
+                    caps,
+                )?
+                assert started.session_id.id == "new-s"
+            }
+            assert mock.request_count() == 3u64
+        }
+    }
+
+    // Repeated failure is bounded at 2 attempts and preserves final error
+    let mock2: MockHttp = MockHttp.new()
+    defer mock2.release()
+    mock2.push_w3c_err(500u16, "session not created", "DevToolsActivePort file doesn't exist")
+    mock2.push_w3c_err(500u16, "session not created", "session not created: DevToolsActivePort file doesn't exist")
+    let caps2 = thirtyfour.protocol.Capabilities.new()
+    caps2.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    provide { MockWebDriverHttp(mock2.state) } {
+        let res: Result<StartedSession, thirtyfour.protocol.WebDriverError> = try {
+            start_session("http://localhost:4444", thirtyfour.protocol.WebDriverConfig.default(), caps2)?
+        }
+        assert res is .Err(.SessionNotCreated { .. })
+    }
+    assert mock2.request_count() == 2u64
+}
+
+test "start_session does NOT retry nested DevToolsActivePort, Firefox, HTTP 400, or transport errors" {
+    // Nested cleanup error on Chrome
+    let m1: MockHttp = MockHttp.new()
+    m1.push_w3c_err(
+        500u16,
+        "session not created",
+        "cannot kill Chrome: DevToolsActivePort file doesn't exist",
+    )
+    let c1 = thirtyfour.protocol.Capabilities.new()
+    c1.set("browserName", thirtyfour.protocol.val_str("chrome"))
+    provide { MockWebDriverHttp(m1.state) } {
+        let r: Result<StartedSession, thirtyfour.protocol.WebDriverError> = try {
+            start_session("http://localhost:4444", thirtyfour.protocol.WebDriverConfig.default(), c1)?
+        }
+        assert r is .Err(.SessionNotCreated { .. })
+    }
+    assert m1.request_count() == 1u64
+    m1.release()
+
+    // Firefox with DevToolsActivePort message
+    let m2: MockHttp = MockHttp.new()
+    m2.push_w3c_err(500u16, "session not created", "DevToolsActivePort file doesn't exist")
+    let c2 = thirtyfour.protocol.Capabilities.new()
+    c2.set("browserName", thirtyfour.protocol.val_str("firefox"))
+    provide { MockWebDriverHttp(m2.state) } {
+        let r: Result<StartedSession, thirtyfour.protocol.WebDriverError> = try {
+            start_session("http://localhost:4444", thirtyfour.protocol.WebDriverConfig.default(), c2)?
+        }
+        assert r is .Err(.SessionNotCreated { .. })
+    }
+    assert m2.request_count() == 1u64
+    m2.release()
+
+    // Non-500 status (400)
+    let m3: MockHttp = MockHttp.new()
+    m3.push_w3c_err(400u16, "session not created", "DevToolsActivePort file doesn't exist")
+    provide { MockWebDriverHttp(m3.state) } {
+        let r: Result<StartedSession, thirtyfour.protocol.WebDriverError> = try {
+            start_session("http://localhost:4444", thirtyfour.protocol.WebDriverConfig.default(), c1)?
+        }
+        assert r is .Err(.SessionNotCreated { .. })
+    }
+    assert m3.request_count() == 1u64
+    m3.release()
+
+    // Transport error
+    let m4: MockHttp = MockHttp.new()
+    m4.push_err(.RequestFailed { msg: "connection reset" })
+    provide { MockWebDriverHttp(m4.state) } {
+        let r: Result<StartedSession, thirtyfour.protocol.WebDriverError> = try {
+            start_session("http://localhost:4444", thirtyfour.protocol.WebDriverConfig.default(), c1)?
+        }
+        assert r is .Err(.RequestFailed { .. })
+    }
+    assert m4.request_count() == 1u64
+    m4.release()
+}
+
+test "WebDriver navigation, windows, named window restore, in_new_tab, alerts, cookies, screenshots" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // goto("example.com") -> auto-prepends https://
+    mock.push_ok_null()
+    // current_url, title, source
+    mock.push_ok_value("\"https://example.com/\"")
+    mock.push_ok_value("\"Example Domain\"")
+    mock.push_ok_value("\"<html></html>\"")
+    // switch_to_named_window("missing"): window, windows, switch(h1), eval->a, switch(h2), eval->b, restore(h1)
+    mock.push_ok_value("\"win-1\"")
+    mock.push_ok_value("[\"win-1\",\"win-2\"]")
+    mock.push_ok_null()
+    mock.push_ok_value("\"alpha\"")
+    mock.push_ok_null()
+    mock.push_ok_value("\"beta\"")
+    mock.push_ok_null()
+    // in_new_tab: window, new_tab, switch_to(tab2), title, switch_to(tab2), close_window, switch_to(win-1)
+    mock.push_ok_value("\"win-1\"")
+    mock.push_ok_value("{\"handle\":\"tab-2\",\"type\":\"tab\"}")
+    mock.push_ok_null()
+    mock.push_ok_value("\"New Tab Title\"")
+    mock.push_ok_null()
+    mock.push_ok_null()
+    mock.push_ok_null()
+    // alert: get_alert_text, send_alert_text, accept_alert
+    mock.push_ok_value("\"Are you sure?\"")
+    mock.push_ok_null()
+    mock.push_ok_null()
+    // cookies: add_cookie, get_named_cookie
+    mock.push_ok_null()
+    mock.push_ok_value("{\"name\":\"sid\",\"value\":\"xyz\",\"sameSite\":\"Lax\"}")
+    // screenshot_as_png ("PNG!" = UE5HIQ==) + print_page ("%PDF" = JVBERg==)
+    mock.push_ok_value("\"UE5HIQ==\"")
+    mock.push_ok_value("\"JVBERg==\"")
+    // execute returning element + ScriptRet
+    mock.push_ok_value(mock_elem_json("el-99"))
+    // quit -> DELETE /session/s1
+    mock.push_ok_null()
+
+    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+        let driver: WebDriver = mock_driver("s1")
+        let run_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            driver.goto("example.com")?
+            let bad_goto: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                driver.goto("http://")?
+            }
+            assert bad_goto is .Err(.InvalidUrl { .. })
+            assert driver.current_url()? == "https://example.com/"
+            assert driver.title()? == "Example Domain"
+            assert driver.source()? == "<html></html>"
+
+            let miss: Result<(), thirtyfour.protocol.WebDriverError> = try {
+                driver.switch_to_named_window("missing")?
+            }
+            assert miss is .Err(.NoSuchWindow { .. })
+
+            let tab_title: str = driver.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                try driver.title()
+            })?
+            assert tab_title == "New Tab Title"
+
+            assert driver.get_alert_text()? == "Are you sure?"
+            driver.send_alert_text(thirtyfour.protocol.TypingData.from_str("yes"))?
+            driver.accept_alert()?
+
+            let c = thirtyfour.protocol.Cookie.new("sid", "xyz")
+            driver.add_cookie(c)?
+            let got_c: thirtyfour.protocol.Cookie = driver.get_named_cookie("sid")?
+            assert got_c.value == "xyz"
+
+            let png: Vec<u8> = driver.screenshot_as_png()?
+            assert std.text.from_utf8_lossy(png.view_of()) == "PNG!"
+            let pdf: Vec<u8> = driver.print_page(thirtyfour.protocol.PrintParameters.default())?
+            assert std.text.from_utf8_lossy(pdf.view_of()) == "%PDF"
+
+            let ret: ScriptRet = driver.execute("return document.body;", Vec.new<std.json.Value>())?
+            let body_el: WebElement = ret.element()?
+            assert body_el.element_id().id == "el-99"
+            ()
+        }
+        WebDriver.quit(move driver)?
+        if move run_res is .Err(e) {
+            fail move e
+        }
+    }
+
+    let reqs: Vec<WireRequest> = mock.requests()
+    assert reqs[0u64].body == .Some("{\"url\":\"https://example.com\"}")
+    // Verify switch_to_named_window restored original handle "win-1" at index 10
+    assert reqs[10u64].body == .Some("{\"handle\":\"win-1\"}")
+    // Verify last request was DELETE /session/s1
+    let last_idx: u64 = reqs.len() - 1u64
+    assert reqs[last_idx].method == .Delete
+    assert reqs[last_idx].url == "http://localhost:4444/session/s1"
+}
+
+test "WebElement props, click_when_ready, is_present, shadow_root, and CDP element bridges" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // prop("checked") -> true, prop("tabIndex") -> 3, prop("missing") -> null
+    mock.push_ok_value("true")
+    mock.push_ok_value("3")
+    mock.push_ok_null()
+    // click_when_ready -> is_displayed (true), is_enabled (true), click
+    mock.push_ok_value("true")
+    mock.push_ok_value("true")
+    mock.push_ok_null()
+    // is_present -> StaleElementReference => false
+    mock.push_w3c_err(404u16, "stale element reference", "stale")
+    // get_shadow_root -> execute returning shadow-6066-...
+    mock.push_ok_value("{\"shadow-6066-11e4-a52e-4f735466cecf\":\"sh-1\"}")
+    // shadow.find(By.Css(".inner")) -> POST /session/s1/shadow/sh-1/element
+    mock.push_ok_value(mock_elem_json("inner-1"))
+    // shadow.find_all(By.Css(".item")) -> POST /session/s1/shadow/sh-1/elements
+    mock.push_ok_value("[${mock_elem_json("item-a")},${mock_elem_json("item-b")}]")
+    // cdp_backend_node_id -> executeScript stash, Runtime.evaluate, DOM.describeNode
+    mock.push_ok_null()
+    mock.push_ok_value("{\"result\":{\"type\":\"object\",\"objectId\":\"obj-42\"}}")
+    mock.push_ok_value("{\"node\":{\"nodeId\":1,\"backendNodeId\":777,\"nodeType\":1,\"nodeName\":\"BUTTON\",\"localName\":\"button\"}}")
+
+    provide { std.sys.Clock.Fixed, MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let elem = WebElement.new(thirtyfour.protocol.ElementId.new("el-1"), handle)
+        let same_elem = WebElement.new(
+            thirtyfour.protocol.ElementId.new("el-1"),
+            mock_session_handle("http://other:9999", "s2"),
+        )
+        assert elem == same_elem
+
+        assert elem.prop("checked")? == .Some("true")
+        assert elem.prop("tabIndex")? == .Some("3")
+        assert elem.prop("missing")? is .None
+
+        elem.click_when_ready()?
+        assert !elem.is_present()?
+
+        let shadow: WebElement = elem.get_shadow_root()?
+        assert shadow.element_id().id == "sh-1"
+        assert shadow.is_shadow_root()
+        assert shadow.to_json().encode() == "{\"shadow-6066-11e4-a52e-4f735466cecf\":\"sh-1\"}"
+
+        let inner: WebElement = shadow.find(thirtyfour.protocol.By.Css(".inner"))?
+        assert inner.element_id().id == "inner-1"
+        assert !inner.is_shadow_root()
+        let items: Vec<WebElement> = shadow.find_all(thirtyfour.protocol.By.Css(".item"))?
+        assert items.len() == 2u64
+
+        let backend_id: thirtyfour.cdp.BackendNodeId = elem.cdp_backend_node_id()?
+        assert backend_id.value() == 777i64
+    }
+
+    let reqs: Vec<WireRequest> = mock.requests()
+    // Verify shadow root endpoints were used
+    assert reqs[8u64].method == .Post
+    assert reqs[8u64].url == "http://localhost:4444/session/s1/shadow/sh-1/element"
+    assert reqs[9u64].method == .Post
+    assert reqs[9u64].url == "http://localhost:4444/session/s1/shadow/sh-1/elements"
+    // Check CDP execute endpoints were hit for Runtime.evaluate and DOM.describeNode
+    let eval_req: WireRequest = reqs[11u64].clone()
+    assert eval_req.url == "http://localhost:4444/session/s1/goog/cdp/execute"
+    assert (eval_req.body ?? "").contains("\"cmd\":\"Runtime.evaluate\"")
+    assert (eval_req.body ?? "").contains("delete window['__thirtyfour_cdp_")
+    let desc_req: WireRequest = reqs[12u64].clone()
+    assert (desc_req.body ?? "").contains("\"cmd\":\"DOM.describeNode\"")
+    assert (desc_req.body ?? "").contains("\"objectId\":\"obj-42\"")
+}
+
+test "WebElement CDP bridge uses unique keys, checks exceptionDetails, and cleans up on failure" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // Call 1: stash + eval -> obj-1
+    mock.push_ok_null()
+    mock.push_ok_value("{\"result\":{\"type\":\"object\",\"objectId\":\"obj-1\"}}")
+    // Call 2 on SAME element: stash + eval -> obj-2 (must use a DIFFERENT stash key!)
+    mock.push_ok_null()
+    mock.push_ok_value("{\"result\":{\"type\":\"object\",\"objectId\":\"obj-2\"}}")
+    // Call 3: stash succeeds, Runtime.evaluate fails -> cleanup delete runs, original error returned!
+    mock.push_ok_null()
+    mock.push_err(.RequestFailed { msg: "cdp pipe broken" })
+    mock.push_ok_null()
+    // Call 4: stash succeeds, Runtime.evaluate returns exceptionDetails WITH objectId -> rejects & cleans up!
+    mock.push_ok_null()
+    mock.push_ok_value("{\"result\":{\"type\":\"object\",\"subtype\":\"error\",\"objectId\":\"err-obj-9\"},\"exceptionDetails\":{\"exceptionId\":1,\"text\":\"Uncaught\",\"lineNumber\":0,\"columnNumber\":0,\"exception\":{\"type\":\"object\",\"description\":\"ReferenceError: boom\"}}}")
+    mock.push_ok_null()
+
+    provide { MockWebDriverHttp(mock.state) } {
+        let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+        let elem = WebElement.new(thirtyfour.protocol.ElementId.new("el-same"), handle)
+
+        let id1: thirtyfour.cdp.RemoteObjectId = elem.cdp_remote_object_id()?
+        assert id1.as_str() == "obj-1"
+        let id2: thirtyfour.cdp.RemoteObjectId = elem.cdp_remote_object_id()?
+        assert id2.as_str() == "obj-2"
+
+        let eval_fail: Result<thirtyfour.cdp.RemoteObjectId, thirtyfour.protocol.WebDriverError> = try {
+            elem.cdp_remote_object_id()?
+        }
+        match eval_fail {
+            .Err(err) => assert std.text.show(err).contains("cdp pipe broken"),
+            .Ok(_) => assert false,
+        }
+
+        let ex_fail: Result<thirtyfour.cdp.RemoteObjectId, thirtyfour.protocol.WebDriverError> = try {
+            elem.cdp_remote_object_id()?
+        }
+        match ex_fail {
+            .Err(.JavascriptError { info }) => assert info.value.message.contains("ReferenceError: boom"),
+            _ => assert false,
+        }
+    }
+
+    let reqs: Vec<WireRequest> = mock.requests()
+    assert reqs.len() == 10u64
+    // Call 1 stash vs Call 2 stash MUST differ (unique monotonic keys!)
+    assert reqs[0u64].body != reqs[2u64].body
+    // Call 3 cleanup at index 6 deleted the exact key stashed at index 4
+    assert reqs[6u64].url == "http://localhost:4444/session/s1/execute/sync"
+    assert (reqs[6u64].body ?? "").contains("delete window['__thirtyfour_cdp_")
+    // Call 4 cleanup at index 9 deleted the stashed key after exceptionDetails rejection
+    assert reqs[9u64].url == "http://localhost:4444/session/s1/execute/sync"
+    assert (reqs[9u64].body ?? "").contains("delete window['__thirtyfour_cdp_")
+}
+
+test "WebDriver.in_new_tab refocuses created tab before close, restores original, and preserves errors" {
+    // Case 1: Callback switches focus to another window -> in_new_tab switches back to tab-2 before close, then restores win-1
+    let m1: MockHttp = MockHttp.new()
+    defer m1.release()
+    m1.push_ok_value("\"win-1\"")
+    m1.push_ok_value("{\"handle\":\"tab-2\",\"type\":\"tab\"}")
+    m1.push_ok_null() // switch_to(tab-2)
+    m1.push_ok_null() // op switches to win-other
+    m1.push_ok_null() // cleanup switch_to(tab-2)
+    m1.push_ok_null() // cleanup close_window
+    m1.push_ok_null() // cleanup switch_to(win-1)
+
+    provide { std.sys.Host, MockWebDriverHttp(m1.state) } {
+        let d: WebDriver = mock_driver("s1")
+        let op_res: Result<str, thirtyfour.protocol.WebDriverError> = try {
+            d.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                try {
+                    d.switch_to_window(thirtyfour.protocol.WindowHandle.new("win-other"))?
+                    "switched"
+                }
+            })?
+        }
+        WebDriver.leak(move d)?
+        assert op_res == .Ok("switched")
+    }
+    let reqs1: Vec<WireRequest> = m1.requests()
+    assert reqs1.len() == 7u64
+    assert reqs1[3u64].body == .Some("{\"handle\":\"win-other\"}")
+    assert reqs1[4u64].body == .Some("{\"handle\":\"tab-2\"}")
+    assert reqs1[5u64].method == .Delete && reqs1[5u64].url == "http://localhost:4444/session/s1/window"
+    assert reqs1[6u64].body == .Some("{\"handle\":\"win-1\"}")
+
+    // Case 2: Callback fails, cleanup succeeds -> closes tab-2, restores win-1, returns exact callback error
+    let m2: MockHttp = MockHttp.new()
+    defer m2.release()
+    m2.push_ok_value("\"win-1\"")
+    m2.push_ok_value("{\"handle\":\"tab-2\",\"type\":\"tab\"}")
+    m2.push_ok_null() // switch_to(tab-2)
+    m2.push_ok_null() // cleanup switch_to(tab-2)
+    m2.push_ok_null() // cleanup close_window
+    m2.push_ok_null() // cleanup switch_to(win-1)
+
+    provide { std.sys.Host, MockWebDriverHttp(m2.state) } {
+        let d: WebDriver = mock_driver("s1")
+        let res: Result<str, thirtyfour.protocol.WebDriverError> = try {
+            d.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                .Err(thirtyfour.protocol.no_such_element("missing in tab"))
+            })?
+        }
+        match res {
+            .Err(.NoSuchElement { info }) => assert info.value.message == "missing in tab",
+            _ => assert false,
+        }
+        WebDriver.leak(move d)?
+    }
+    assert m2.request_count() == 6u64
+
+    // Case 3: Callback fails AND close_window fails -> restore win-1 STILL runs AND BOTH errors are preserved!
+    let m3: MockHttp = MockHttp.new()
+    defer m3.release()
+    m3.push_ok_value("\"win-1\"")
+    m3.push_ok_value("{\"handle\":\"tab-2\",\"type\":\"tab\"}")
+    m3.push_ok_null() // switch_to(tab-2)
+    m3.push_ok_null() // cleanup switch_to(tab-2)
+    m3.push_err(.RequestFailed { msg: "close exploded" }) // close_window fails
+    m3.push_ok_null() // restore switch_to(win-1) MUST STILL RUN!
+
+    provide { std.sys.Host, MockWebDriverHttp(m3.state) } {
+        let d: WebDriver = mock_driver("s1")
+        let res: Result<str, thirtyfour.protocol.WebDriverError> = try {
+            d.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                .Err(.RequestFailed { msg: "callback exploded" })
+            })?
+        }
+        match res {
+            .Err(.FatalError { msg }) => {
+                assert msg.contains("callback exploded")
+                assert msg.contains("close exploded")
+            },
+            _ => assert false,
+        }
+        WebDriver.leak(move d)?
+    }
+    let reqs3: Vec<WireRequest> = m3.requests()
+    assert reqs3.len() == 6u64
+    assert reqs3[5u64].body == .Some("{\"handle\":\"win-1\"}")
+}
+
+test "WebDriver element config sync helpers (D-13) and close_session already_quit guard" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // close_session sends DELETE once; subsequent quit(move d) must NOT send a second DELETE!
+    mock.push_ok_null()
+
+    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+        let d: WebDriver = mock_driver("s-cfg")
+        let pre_elem = WebElement.new(thirtyfour.protocol.ElementId.new("el-pre"), d.handle())
+        assert pre_elem.handle().config().poller == thirtyfour.protocol.WebDriverConfig.default().poller
+
+        let updated_poller = thirtyfour.protocol.ElementPollerConfig.NumTriesWithInterval {
+            num_tries: 4u32,
+            interval_ms: 15u64,
+        }
+        d.set_poller(updated_poller)
+
+        // Pre-existing element observes updated driver config via sync_element / query_from / wait_for / wait_until_with
+        let synced: WebElement = d.sync_element(pre_elem)
+        assert synced.handle().config().poller == updated_poller
+        let q: ElementQuery = d.query_from(pre_elem, thirtyfour.protocol.By.Css("span"))
+        assert q.poller == updated_poller
+        let w1: ElementWaiter = d.wait_for(pre_elem)
+        assert w1.poller == updated_poller
+        let w2: ElementWaiter = pre_elem.wait_until_with(d.config())
+        assert w2.poller == updated_poller
+
+        assert !d.is_quit()
+        let close_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            d.close_session()?
+            assert d.is_quit()
+            // Second close_session is a no-op, and quit(move d) sends zero extra DELETEs
+            d.close_session()?
+            ()
+        }
+        WebDriver.quit(move d)?
+        if move close_res is .Err(e) {
+            fail move e
+        }
+    }
+    assert mock.request_count() == 1u64
+    assert mock.requests()[0u64].method == .Delete
+}
+
+test "ActionChain synchronizes key and pointer ticks and dispatches perform/reset" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    mock.push_ok_null()
+    mock.push_ok_null()
+
+    let handle: SessionHandle = mock_session_handle("http://localhost:4444", "s1")
+    let elem = WebElement.new(thirtyfour.protocol.ElementId.new("btn-1"), handle)
+
+    let chain: ActionChain = ActionChain.new(handle)
+        .move_to_element_center(elem)
+        .click()
+        .double_click()
+        .key_down("a")?
+        .key_up("a")?
+    let actions: thirtyfour.protocol.Actions = chain.build_actions()
+    let encoded: std.json.Value = actions.to_json()
+    assert encoded.len() == 2u64
+    let key_len: u64 = match encoded.at_view(0u64) {
+        .Some(k) => match k.get_view("actions") {
+            .Some(a) => a.len(),
+            .None => 0u64,
+        },
+        .None => 0u64,
+    }
+    let ptr_len: u64 = match encoded.at_view(1u64) {
+        .Some(p) => match p.get_view("actions") {
+            .Some(a) => a.len(),
+            .None => 0u64,
+        },
+        .None => 0u64,
+    }
+    // 1 move + 2 click + 4 double_click + 1 key_down + 1 key_up = 9 synchronized ticks each!
+    assert key_len == 9u64
+    assert ptr_len == 9u64
+
+    provide { MockWebDriverHttp(mock.state) } {
+        chain.perform()?
+        chain.reset_actions()?
+    }
+    let reqs: Vec<WireRequest> = mock.requests()
+    assert reqs.len() == 2u64
+    assert reqs[0u64].method == .Post
+    assert reqs[0u64].url == "http://localhost:4444/session/s1/actions"
+    assert reqs[1u64].method == .Delete
+    assert reqs[1u64].url == "http://localhost:4444/session/s1/actions"
+}
+
+test "FirefoxTools, ChromeDevTools, and CdpClient dispatch vendor and typed CDP commands" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // FirefoxTools: install_addon, full_screenshot_as_png
+    mock.push_ok_null()
+    mock.push_ok_value("\"RkZQRw==\"")
+    // ChromeDevTools: set_network_conditions, get_network_conditions, execute_cdp
+    mock.push_ok_null()
+    mock.push_ok_value("{\"offline\":false,\"latency\":50,\"download_throughput\":100,\"upload_throughput\":80}")
+    mock.push_ok_value("{\"ok\":true}")
+    // CdpClient: send_raw with Null coerced to {}, browser_get_version
+    mock.push_ok_value("{}")
+    mock.push_ok_value("{\"protocolVersion\":\"1.3\",\"product\":\"Chrome/126\",\"revision\":\"r1\",\"userAgent\":\"UA\",\"jsVersion\":\"12.6\"}")
+
+    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+        let driver: WebDriver = mock_driver("s1")
+        let run_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
+            let ff: FirefoxTools = driver.firefox_tools()
+            ff.install_addon("/tmp/ext.xpi", .Some(true))?
+            let ff_png: Vec<u8> = ff.full_screenshot_as_png()?
+            assert std.text.from_utf8_lossy(ff_png.view_of()) == "FFPG"
+
+            let cdt: ChromeDevTools = driver.chrome_devtools()
+            let nc = thirtyfour.protocol.NetworkConditions {
+                offline: false,
+                latency: 50u32,
+                download_throughput: 100i32,
+                upload_throughput: 80i32,
+                connection_type: .None,
+            }
+            cdt.set_network_conditions(nc)?
+            let got_nc: thirtyfour.protocol.NetworkConditions = cdt.get_network_conditions()?
+            assert got_nc.latency == 50u32
+            let _ = cdt.execute_cdp("Network.clearBrowserCache")?
+
+            let cdp: CdpClient = driver.cdp()
+            let _ = cdp.send_raw("Page.enable", .Null)?
+            let ver: thirtyfour.cdp.VersionInfo = cdp.browser_get_version()?
+            assert ver.product == "Chrome/126"
+            ()
+        }
+        WebDriver.leak(move driver)?
+        if move run_res is .Err(e) {
+            fail move e
+        }
+    }
+
+    let reqs: Vec<WireRequest> = mock.requests()
+    // Verify Null params were coerced to {} on goog/cdp/execute
+    assert (reqs[5u64].body ?? "").contains("\"params\":{}")
+    // Verify leak did not send DELETE
+    for r in reqs {
+        assert r.method != .Delete
+    }
+}
+
+test "WebDriver builder, status, frames, timeouts, logs, config updates, and run_and_quit" {
+    let mock: MockHttp = MockHttp.new()
+    defer mock.release()
+    // builder.connect() -> NewSession, SetTimeouts(default)
+    mock.push_json(200u16, "{\"value\":{\"sessionId\":\"b-1\",\"capabilities\":{\"browserName\":\"chrome\"}}}")
+    mock.push_ok_null()
+    // status, enter_frame, enter_parent_frame, enter_default_frame
+    mock.push_ok_value("{\"ready\":true,\"message\":\"ok\"}")
+    mock.push_ok_null()
+    mock.push_ok_null()
+    mock.push_ok_null()
+    // set_implicit_wait_timeout, get_timeouts
+    mock.push_ok_null()
+    mock.push_ok_value("{\"script\":60000,\"pageLoad\":60000,\"implicit\":250}")
+    // get_log_types, browser_log
+    mock.push_ok_value("[\"browser\",\"driver\"]")
+    mock.push_ok_value("[{\"level\":\"SEVERE\",\"message\":\"oops\",\"timestamp\":1000}]")
+    // run_and_quit -> DELETE /session/b-1
+    mock.push_ok_null()
+
+    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+        let caps = thirtyfour.protocol.ChromeCapabilities.new().into_capabilities()
+        let driver: WebDriver = WebDriver.builder("http://localhost:4444", caps)
+            .user_agent("builder-ua/1.0")
+            .keep_alive(false)
+            .request_timeout_ms(30_000u64)
+            .poller(.NoWait)
+            .connect()?
+
+        let run_res: Result<str, WebDriverRunError<thirtyfour.protocol.WebDriverError>> =
+            WebDriver.run_and_quit<str, thirtyfour.protocol.WebDriverError>(
+                move driver,
+                |mut d: WebDriver| -> Result<str, thirtyfour.protocol.WebDriverError> {
+                    try {
+                        assert d.session_id().id == "b-1"
+                        assert d.config().user_agent == "builder-ua/1.0"
+                        assert !d.config().keep_alive
+                        d.set_poller(.NumTriesWithInterval { num_tries: 2u32, interval_ms: 5u64 })
+                        assert d.config().poller == .NumTriesWithInterval { num_tries: 2u32, interval_ms: 5u64 }
+
+                        let st: thirtyfour.protocol.WebDriverStatus = d.status()?
+                        assert st.ready
+                        d.enter_frame(0u16)?
+                        d.enter_parent_frame()?
+                        d.enter_default_frame()?
+                        d.set_implicit_wait_timeout(250u64)?
+                        let tc: thirtyfour.protocol.TimeoutConfiguration = d.get_timeouts()?
+                        assert tc.implicit == .Some(250u64)
+                        let types: Vec<str> = d.get_log_types()?
+                        assert types.len() == 2u64
+                        let logs: Vec<thirtyfour.protocol.BrowserLogEntry> = d.browser_log()?
+                        assert logs.len() == 1u64
+                        assert logs[0u64].message == "oops"
+                        "done"
+                    }
+                },
+            )
+        assert run_res == .Ok("done")
+    }
+    let reqs: Vec<WireRequest> = mock.requests()
+    let last_idx: u64 = reqs.len() - 1u64
+    assert reqs[last_idx].method == .Delete
+    assert reqs[last_idx].url == "http://localhost:4444/session/b-1"
+}
+

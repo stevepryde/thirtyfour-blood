@@ -1,3 +1,121 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 namespace thirtyfour
 
 pub const LIBRARY_READY: bool = true
+
+/// Decode a standard base64 string (stripping ASCII whitespace/newlines) into bytes.
+pub fn decode_base64_str(encoded: str) -> Vec<u8> fails { thirtyfour.protocol.WebDriverError } {
+    let cleaned: Vec<u8> = Vec.with_capacity<u8>(encoded.len())
+    let n: u64 = encoded.len()
+    for i in 0u64..n {
+        let b: u8 = encoded.byte(i)
+        if b != 10u8 && b != 13u8 && b != 32u8 && b != 9u8 {
+            cleaned.push(b)
+        }
+    }
+    try {
+        std.enc.base64_decode_vec(cleaned.view_of(), std.enc.Base64.Standard)?
+    } catch {
+        std.Malformed { at } => fail thirtyfour.protocol.WebDriverError.DecodeError {
+            msg: "invalid base64 at byte $at",
+        },
+    }
+}
+
+/// Write raw bytes atomically to `path`.
+pub fn write_file_bytes(
+    path: str,
+    bytes: [u8],
+) needs { std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    try {
+        std.sys.Fs.write_atomic(path, bytes)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.IoError { msg: std.text.show(err) },
+    }
+}
+
+/// Read a regular file (up to 64 MiB) into a byte vector.
+pub fn read_file_bytes(
+    path: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    let data: std.bytes.Bytes = try {
+        std.sys.Fs.read_regular_bounded(path, 67_108_864u64)?
+    } catch {
+        err => fail thirtyfour.protocol.WebDriverError.IoError { msg: std.text.show(err) },
+    }
+    let slice: [u8] = data.view_of()
+    let out: Vec<u8> = Vec.with_capacity<u8>(slice.len)
+    for i in 0u64..slice.len {
+        out.push(slice[i])
+    }
+    out
+}
+
+/// Decode a JSON string value or fail with `WebDriverError.Json`.
+pub fn json_expect_str(
+    v: std.json.Value,
+    context: str,
+) -> str fails { thirtyfour.protocol.WebDriverError } {
+    match v.as_str() {
+        .Some(s) => move s,
+        .None => fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON string for $context",
+        },
+    }
+}
+
+/// Decode a JSON string-or-null value or fail with `WebDriverError.Json`.
+pub fn json_expect_opt_str(
+    v: std.json.Value,
+    context: str,
+) -> Option<str> fails { thirtyfour.protocol.WebDriverError } {
+    if v.is_null() {
+        return .None
+    }
+    match v.as_str() {
+        .Some(s) => .Some(move s),
+        .None => fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON string or null for $context",
+        },
+    }
+}
+
+/// Decode a JSON boolean value or fail with `WebDriverError.Json`.
+pub fn json_expect_bool(
+    v: std.json.Value,
+    context: str,
+) -> bool fails { thirtyfour.protocol.WebDriverError } {
+    match v.as_bool() {
+        .Some(b) => b,
+        .None => fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON boolean for $context",
+        },
+    }
+}
+
+/// Decode a JSON array of strings or fail with `WebDriverError.Json`.
+pub fn json_expect_str_vec(
+    v: std.json.Value,
+    context: str,
+) -> Vec<str> fails { thirtyfour.protocol.WebDriverError } {
+    if !v.is_array() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON array for $context",
+        }
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(v.len())
+    for i in 0u64..v.len() {
+        match v.at_view(i) {
+            .Some(item) => match item.as_str() {
+                .Some(s) => out.push(move s),
+                .None => fail thirtyfour.protocol.WebDriverError.Json {
+                    msg: "expected string at index $i in $context",
+                },
+            },
+            .None => fail thirtyfour.protocol.WebDriverError.Json {
+                msg: "missing element at index $i in $context",
+            },
+        }
+    }
+    out
+}

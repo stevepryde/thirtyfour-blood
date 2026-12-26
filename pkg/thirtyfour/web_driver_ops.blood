@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+priv fn is_valid_navigation_url(url: str) -> bool {
+    let parsed: Option<std.url.View> = try {
+        .Some(std.url.parse_view(url)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match parsed {
+        .None => false,
+        .Some(u) => {
+            let scheme: str = std.text.lower(u.scheme)
+            if scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss" {
+                !u.host.is_empty() && u.host != "[]"
+            } else {
+                !scheme.is_empty()
+            }
+        },
+    }
+}
+
+priv fn normalize_goto_url(url: str) -> str fails { thirtyfour.protocol.WebDriverError } {
+    if url.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.InvalidUrl { msg: "empty URL" }
+    }
+    if is_valid_navigation_url(url) {
+        return url.clone()
+    }
+    if url.contains("://") || url.contains(":") {
+        fail thirtyfour.protocol.WebDriverError.InvalidUrl { msg: "invalid navigation URL" }
+    }
+    let prefixed: str = "https://$url"
+    if !is_valid_navigation_url(prefixed) {
+        fail thirtyfour.protocol.WebDriverError.InvalidUrl { msg: "invalid navigation URL" }
+    }
+    prefixed
+}
+
+/// Get the WebDriver server status (`GET /status`).
+pub fn WebDriver.status(
+    d: WebDriver,
+) -> thirtyfour.protocol.WebDriverStatus needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.protocol.WebDriverStatus.from_json(d.handle.cmd(.Status)?.value_json()?)?
+}
+
+/// Navigate to `url` (automatically prepending `"https://"` when the scheme is omitted).
+pub fn WebDriver.goto(
+    d: WebDriver,
+    url: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let target: str = normalize_goto_url(url)?
+    let _ = d.handle.cmd(.NavigateTo { url: move target })?
+}
+
+/// Alias of `WebDriver.goto`.
+pub fn WebDriver.get(
+    d: WebDriver,
+    url: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.goto(url)?
+}
+
+/// Get the current page URL.
+pub fn WebDriver.current_url(
+    d: WebDriver,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.current_url()?
+}
+
+/// Get the current page HTML source.
+pub fn WebDriver.source(
+    d: WebDriver,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.source()?
+}
+
+/// Get the current page title.
+pub fn WebDriver.title(
+    d: WebDriver,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.title()?
+}
+
+/// Navigate backward in browser history.
+pub fn WebDriver.back(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.Back)?
+}
+
+/// Navigate forward in browser history.
+pub fn WebDriver.forward(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.Forward)?
+}
+
+/// Refresh the current page.
+pub fn WebDriver.refresh(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.Refresh)?
+}
+
+/// Find a single element immediately (one-shot). Prefer `query(...)` for polling waits.
+pub fn WebDriver.find(
+    d: WebDriver,
+    by: thirtyfour.protocol.By,
+) -> WebElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.find(by)?
+}
+
+/// Find all matching elements immediately (one-shot). Prefer `query(...)` for polling waits.
+pub fn WebDriver.find_all(
+    d: WebDriver,
+    by: thirtyfour.protocol.By,
+) -> Vec<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.find_all(by)?
+}
+
+/// Build a polling `ElementQuery` rooted at the document.
+pub fn WebDriver.query(d: WebDriver, by: thirtyfour.protocol.By) -> ElementQuery {
+    d.handle.query(by)
+}
+
+/// Execute synchronous JavaScript and return a `ScriptRet`.
+pub fn WebDriver.execute(
+    d: WebDriver,
+    script: str,
+    args: Vec<std.json.Value>,
+) -> ScriptRet needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.execute(script, args)?
+}
+
+/// Execute asynchronous JavaScript and return a `ScriptRet`.
+pub fn WebDriver.execute_async(
+    d: WebDriver,
+    script: str,
+    args: Vec<std.json.Value>,
+) -> ScriptRet needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.execute_async(script, args)?
+}
+
+/// Get the current window handle.
+pub fn WebDriver.window(
+    d: WebDriver,
+) -> thirtyfour.protocol.WindowHandle needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.protocol.WindowHandle.new(d.handle.cmd(.GetWindowHandle)?.value_str()?)
+}
+
+/// Get all open window handles for this session.
+pub fn WebDriver.windows(
+    d: WebDriver,
+) -> Vec<thirtyfour.protocol.WindowHandle> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let raw: Vec<str> = d.handle.cmd(.GetWindowHandles)?.value_str_list()?
+    let out: Vec<thirtyfour.protocol.WindowHandle> = Vec.with_capacity<thirtyfour.protocol.WindowHandle>(raw.len())
+    for h in raw {
+        out.push(thirtyfour.protocol.WindowHandle.new(h))
+    }
+    out
+}
+
+/// Close the current window or tab.
+pub fn WebDriver.close_window(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.CloseWindow)?
+}
+
+/// Maximize the current window.
+pub fn WebDriver.maximize_window(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.MaximizeWindow)?
+}
+
+/// Minimize the current window.
+pub fn WebDriver.minimize_window(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.MinimizeWindow)?
+}
+
+/// Enter fullscreen mode for the current window.
+pub fn WebDriver.fullscreen_window(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.FullscreenWindow)?
+}
+
+/// Get the current window position and dimensions.
+pub fn WebDriver.get_window_rect(
+    d: WebDriver,
+) -> thirtyfour.protocol.Rect needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.protocol.Rect.from_json(d.handle.cmd(.GetWindowRect)?.value_json()?)?
+}
+
+/// Set the current window position and dimensions.
+pub fn WebDriver.set_window_rect(
+    d: WebDriver,
+    x: i64,
+    y: i64,
+    width: u32,
+    height: u32,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let rect = thirtyfour.protocol.OptionRect {
+        x: .Some(x),
+        y: .Some(y),
+        width: .Some(width.to_i64()),
+        height: .Some(height.to_i64()),
+    }
+    let _ = d.handle.cmd(.SetWindowRect { rect })?
+}
+
+/// Set `window.name` on the current browsing context.
+pub fn WebDriver.set_window_name(
+    d: WebDriver,
+    name: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
+    args.push(thirtyfour.protocol.val_str(name))
+    let _ = d.handle.execute("window.name = arguments[0];", args)?
+}
+
+priv fn parse_new_window_handle(
+    v: std.json.Value,
+) -> thirtyfour.protocol.WindowHandle fails { thirtyfour.protocol.WebDriverError } {
+    if v.is_object() {
+        if v.get_view("handle") is .Some(hv) {
+            if hv.as_str() is .Some(s) {
+                return thirtyfour.protocol.WindowHandle.new(s)
+            }
+        }
+    }
+    if v.as_str() is .Some(s) {
+        return thirtyfour.protocol.WindowHandle.new(s)
+    }
+    fail thirtyfour.protocol.WebDriverError.Json {
+        msg: "expected window handle object or string from New Window",
+    }
+}
+
+/// Open a new top-level browser window and return its handle.
+pub fn WebDriver.new_window(
+    d: WebDriver,
+) -> thirtyfour.protocol.WindowHandle needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    parse_new_window_handle(d.handle.cmd(.NewWindow)?.value_json()?)?
+}
+
+/// Open a new browser tab and return its handle.
+pub fn WebDriver.new_tab(
+    d: WebDriver,
+) -> thirtyfour.protocol.WindowHandle needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    parse_new_window_handle(d.handle.cmd(.NewTab)?.value_json()?)?
+}
+
+/// Switch focus to the window identified by `handle`.
+pub fn WebDriver.switch_to_window(
+    d: WebDriver,
+    handle: thirtyfour.protocol.WindowHandle,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.SwitchToWindow { handle: handle.clone() })?
+}
+
+/// Switch to the window whose `window.name` equals `name`.
+/// Restores the original window handle if no window matches.
+pub fn WebDriver.switch_to_named_window(
+    d: WebDriver,
+    name: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let original: thirtyfour.protocol.WindowHandle = d.window()?
+    let handles: Vec<thirtyfour.protocol.WindowHandle> = d.windows()?
+    for handle in handles {
+        d.switch_to_window(handle)?
+        let ret: ScriptRet = d.execute(thirtyfour.protocol.GET_WINDOW_NAME, Vec.new<std.json.Value>())?
+        let current_name: str = match ret.as_str() {
+            .Some(s) => move s,
+            .None => "",
+        }
+        if current_name == name {
+            return
+        }
+    }
+    d.switch_to_window(original)?
+    fail thirtyfour.protocol.WebDriverError.NoSuchWindow {
+        info: thirtyfour.protocol.WebDriverErrorInfo.new("unable to find named window: $name"),
+    }
+}
+
+priv fn combine_tab_cleanup_errors(
+    move first: Option<thirtyfour.protocol.WebDriverError>,
+    move next: Option<thirtyfour.protocol.WebDriverError>,
+) -> Option<thirtyfour.protocol.WebDriverError> {
+    match move first {
+        .None => move next,
+        .Some(e1) => match move next {
+            .None => .Some(move e1),
+            .Some(e2) => .Some(thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "${std.text.show(e1)}; ${std.text.show(e2)}",
+            }),
+        },
+    }
+}
+
+/// Execute `op` in a newly opened tab, explicitly re-focusing and closing that
+/// created tab and always restoring the original window handle before returning
+/// `op`'s result. If both `op` and cleanup fail, both errors are preserved.
+@inline
+pub fn WebDriver.in_new_tab<T>(
+    d: WebDriver,
+    op: () -> Result<T, thirtyfour.protocol.WebDriverError>,
+) -> T needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let original_handle: thirtyfour.protocol.WindowHandle = d.window()?
+    let new_tab_handle: thirtyfour.protocol.WindowHandle = d.new_tab()?
+    let res: Result<T, thirtyfour.protocol.WebDriverError> = try {
+        d.switch_to_window(new_tab_handle)?
+        .Ok(op()?)
+    } catch {
+        err => .Err(err),
+    }
+
+    // Always refocus the created tab before closing it so we never close the wrong window
+    // if `op` switched focus during execution.
+    let close_err: Option<thirtyfour.protocol.WebDriverError> = try {
+        d.switch_to_window(new_tab_handle)?
+        d.close_window()?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+
+    // Always attempt to restore the original window even if closing the tab failed.
+    let restore_err: Option<thirtyfour.protocol.WebDriverError> = try {
+        d.switch_to_window(original_handle)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+
+    let cleanup_err: Option<thirtyfour.protocol.WebDriverError> =
+        combine_tab_cleanup_errors(move close_err, move restore_err)
+
+    match move res {
+        .Ok(val) => match move cleanup_err {
+            .None => move val,
+            .Some(ce) => fail ce,
+        },
+        .Err(op_err) => match move cleanup_err {
+            .None => fail op_err,
+            .Some(ce) => fail thirtyfour.protocol.WebDriverError.FatalError {
+                msg: "in_new_tab operation failed: ${std.text.show(op_err)}; tab cleanup also failed: ${std.text.show(ce)}",
+            },
+        },
+    }
+}
+
+/// Get the currently focused element (or `<body>` if none).
+pub fn WebDriver.active_element(
+    d: WebDriver,
+) -> WebElement needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.cmd(.GetActiveElement)?.element(d.handle)?
+}
+
+/// Switch back to the top-level browsing context.
+pub fn WebDriver.enter_default_frame(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.SwitchToFrameDefault)?
+}
+
+/// Switch to an iframe by zero-based index.
+pub fn WebDriver.enter_frame(
+    d: WebDriver,
+    frame_number: u16,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.SwitchToFrameNumber { frame_number })?
+}
+
+/// Switch to the parent frame of the current browsing context.
+pub fn WebDriver.enter_parent_frame(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.SwitchToParentFrame)?
+}
+
+/// Get the text of the active alert dialog.
+pub fn WebDriver.get_alert_text(
+    d: WebDriver,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.cmd(.GetAlertText)?.value_str()?
+}
+
+/// Dismiss the active alert dialog.
+pub fn WebDriver.dismiss_alert(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.DismissAlert)?
+}
+
+/// Accept the active alert dialog.
+pub fn WebDriver.accept_alert(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.AcceptAlert)?
+}
+
+/// Send keystrokes to the active prompt dialog.
+pub fn WebDriver.send_alert_text(
+    d: WebDriver,
+    keys: thirtyfour.protocol.TypingData,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.SendAlertText { data: keys.clone() })?
+}
+
+/// Get the current session timeouts.
+pub fn WebDriver.get_timeouts(
+    d: WebDriver,
+) -> thirtyfour.protocol.TimeoutConfiguration needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.protocol.TimeoutConfiguration.from_json(
+        d.handle.cmd(.GetTimeouts)?.value_json()?,
+    )?
+}
+
+/// Update one or more session timeouts.
+pub fn WebDriver.update_timeouts(
+    d: WebDriver,
+    timeouts: thirtyfour.protocol.TimeoutConfiguration,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.SetTimeouts { timeouts })?
+}
+
+/// Set the implicit wait timeout in milliseconds.
+pub fn WebDriver.set_implicit_wait_timeout(
+    d: WebDriver,
+    ms: u64,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.update_timeouts(thirtyfour.protocol.TimeoutConfiguration.new(.None, .None, .Some(ms)))?
+}
+
+/// Set the script execution timeout in milliseconds.
+pub fn WebDriver.set_script_timeout(
+    d: WebDriver,
+    ms: u64,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.update_timeouts(thirtyfour.protocol.TimeoutConfiguration.new(.Some(ms), .None, .None))?
+}
+
+/// Set the page load timeout in milliseconds.
+pub fn WebDriver.set_page_load_timeout(
+    d: WebDriver,
+    ms: u64,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.update_timeouts(thirtyfour.protocol.TimeoutConfiguration.new(.None, .Some(ms), .None))?
+}
+
+/// Create an `ActionChain` with default input delays.
+pub fn WebDriver.action_chain(d: WebDriver) -> ActionChain {
+    ActionChain.new(d.handle)
+}
+
+/// Create an `ActionChain` with custom key and pointer delays (in milliseconds).
+pub fn WebDriver.action_chain_with_delay(
+    d: WebDriver,
+    key_ms: Option<u64>,
+    pointer_ms: Option<u64>,
+) -> ActionChain {
+    ActionChain.new_with_delay(d.handle, key_ms, pointer_ms)
+}
+
+/// Return all cookies visible to the current document.
+pub fn WebDriver.get_all_cookies(
+    d: WebDriver,
+) -> Vec<thirtyfour.protocol.Cookie> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let val: std.json.Value = d.handle.cmd(.GetAllCookies)?.value_json()?
+    if !val.is_array() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON array of cookies",
+        }
+    }
+    let out: Vec<thirtyfour.protocol.Cookie> = Vec.with_capacity<thirtyfour.protocol.Cookie>(val.len())
+    for i in 0u64..val.len() {
+        match val.at_view(i) {
+            .Some(item) => out.push(thirtyfour.protocol.Cookie.from_json(item.to_owned())?),
+            .None => fail thirtyfour.protocol.WebDriverError.Json {
+                msg: "missing cookie at index $i",
+            },
+        }
+    }
+    out
+}
+
+/// Return the named cookie.
+pub fn WebDriver.get_named_cookie(
+    d: WebDriver,
+    name: str,
+) -> thirtyfour.protocol.Cookie needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.protocol.Cookie.from_json(
+        d.handle.cmd(.GetNamedCookie { name: name.clone() })?.value_json()?,
+    )?
+}
+
+/// Add a cookie to the current document.
+pub fn WebDriver.add_cookie(
+    d: WebDriver,
+    cookie: thirtyfour.protocol.Cookie,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.AddCookie { cookie: cookie.clone() })?
+}
+
+/// Delete the named cookie.
+pub fn WebDriver.delete_cookie(
+    d: WebDriver,
+    name: str,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.DeleteCookie { name: name.clone() })?
+}
+
+/// Delete all cookies visible to the current document.
+pub fn WebDriver.delete_all_cookies(
+    d: WebDriver,
+) needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let _ = d.handle.cmd(.DeleteAllCookies)?
+}
+
+/// Print the current page to PDF and return base64-encoded PDF text.
+pub fn WebDriver.print_page_base64(
+    d: WebDriver,
+    params: thirtyfour.protocol.PrintParameters,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.cmd(.PrintPage { params: params.clone() })?.value_str()?
+}
+
+/// Print the current page to PDF and return decoded PDF bytes.
+pub fn WebDriver.print_page(
+    d: WebDriver,
+    params: thirtyfour.protocol.PrintParameters,
+) -> Vec<u8> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    decode_base64_str(d.print_page_base64(params)?)?
+}
+
+/// Capture a viewport screenshot as base64-encoded PNG text.
+pub fn WebDriver.screenshot_as_png_base64(
+    d: WebDriver,
+) -> str needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.screenshot_as_png_base64()?
+}
+
+/// Capture a viewport screenshot as decoded PNG bytes.
+pub fn WebDriver.screenshot_as_png(
+    d: WebDriver,
+) -> Vec<u8> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.screenshot_as_png()?
+}
+
+/// Capture a viewport screenshot and write PNG bytes to `path`.
+pub fn WebDriver.screenshot(
+    d: WebDriver,
+    path: str,
+) needs { WebDriverHttp, std.sys.Fs } fails { thirtyfour.protocol.WebDriverError } {
+    let png: Vec<u8> = d.screenshot_as_png()?
+    write_file_bytes(path, png.view_of())?
+}
+
+/// List available legacy log types (`GET /session/{id}/log/types`).
+pub fn WebDriver.get_log_types(
+    d: WebDriver,
+) -> Vec<str> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.cmd(.GetLogTypes)?.value_str_list()?
+}
+
+/// Drain the named legacy log buffer (`POST /session/{id}/log`).
+pub fn WebDriver.get_log(
+    d: WebDriver,
+    log_type: str,
+) -> Vec<thirtyfour.protocol.BrowserLogEntry> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.get_log(log_type)?
+}
+
+/// Drain the `"browser"` log buffer.
+pub fn WebDriver.browser_log(
+    d: WebDriver,
+) -> Vec<thirtyfour.protocol.BrowserLogEntry> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    d.handle.browser_log()?
+}
+
+/// Create an HTTP-backed `CdpClient` handle for this Chromium session.
+pub fn WebDriver.cdp(d: WebDriver) -> CdpClient {
+    CdpClient.new(d.handle)
+}
+
+/// Upgrade this Chromium session to a WebSocket flat-mode `thirtyfour.cdp.Session`.
+pub fn WebDriver.cdp_connect(
+    d: WebDriver,
+    config: thirtyfour.cdp.SessionConfig = thirtyfour.cdp.SessionConfig.default(),
+) -> thirtyfour.cdp.Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.cdp.Session.connect(d.handle.capabilities, config)?
+}
+
+/// Open a W3C WebDriver BiDi WebSocket session using this session's `webSocketUrl` capability.
+pub fn WebDriver.bidi_connect(
+    d: WebDriver,
+    config: thirtyfour.bidi.SessionConfig = thirtyfour.bidi.SessionConfig.default(),
+) -> thirtyfour.bidi.Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { thirtyfour.protocol.WebDriverError } {
+    thirtyfour.bidi.Session.connect(d.handle.capabilities, config)?
+}
+
+/// Create a `FirefoxTools` extension helper for this session.
+pub fn WebDriver.firefox_tools(d: WebDriver) -> FirefoxTools {
+    FirefoxTools.new(d.handle)
+}
+
+/// Create a `ChromeDevTools` extension helper for this session.
+pub fn WebDriver.chrome_devtools(d: WebDriver) -> ChromeDevTools {
+    ChromeDevTools.new(d.handle)
+}

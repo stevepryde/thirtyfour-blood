@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+pub const DEFAULT_SOURCE_BYTES: u64 = 65_536u64
+pub const DEFAULT_LOG_ENTRIES: u64 = 200u64
+pub const DEFAULT_LOG_ENTRY_BYTES: u64 = 4_096u64
+pub const DEFAULT_LOG_TOTAL_BYTES: u64 = 65_536u64
+pub const DEFAULT_DISPLAY_FIELD_BYTES: u64 = 8_192u64
+priv const OMITTED_MARKER: str = "\n… omitted …\n"
+
+/// Non-fatal failure to capture a single failure artifact.
+@derive(std.Eq)
+pub struct ArtifactUnavailable {
+    pub message: str,
+}
+
+pub fn ArtifactUnavailable.new(message: str) -> ArtifactUnavailable {
+    ArtifactUnavailable { message: message.clone() }
+}
+
+/// Outcome of capturing one failure artifact (`AI-ART-001..004`).
+@derive(std.Eq)
+pub enum Artifact<T> {
+    Captured(T),
+    Unavailable(ArtifactUnavailable),
+    Disabled,
+}
+
+/// Hard bounds applied to browser and managed-driver-process log capture.
+@derive(Copy, std.Eq)
+pub struct LogLimits {
+    pub max_entries: u64 = DEFAULT_LOG_ENTRIES,
+    pub max_entry_text_bytes: u64 = DEFAULT_LOG_ENTRY_BYTES,
+    pub max_total_text_bytes: u64 = DEFAULT_LOG_TOTAL_BYTES,
+}
+
+pub fn LogLimits.default() -> LogLimits {
+    LogLimits {}
+}
+
+/// Configuration for `FailureArtifactCollector`.
+@derive(std.Eq)
+pub struct FailureArtifactConfig {
+    pub capture_url: bool = true,
+    pub capture_title: bool = true,
+    pub capture_screenshot: bool = true,
+    pub source_max_bytes: Option<u64> = .Some(DEFAULT_SOURCE_BYTES),
+    pub browser_logs: Option<LogLimits> = .Some(LogLimits.default()),
+    pub driver_process_logs: Option<LogLimits> = .Some(LogLimits.default()),
+}
+
+pub fn FailureArtifactConfig.default() -> FailureArtifactConfig {
+    FailureArtifactConfig {}
+}
+
+/// UTF-8-safe, hard-bounded page-source excerpt preserving both head and tail.
+@derive(std.Eq)
+pub struct SourceExcerpt {
+    pub text: str,
+    pub original_bytes: u64,
+    pub truncated: bool,
+}
+
+pub fn SourceExcerpt.new(source: str, max_bytes: u64) -> SourceExcerpt {
+    let original_bytes: u64 = source.len()
+    let truncated: bool = original_bytes > max_bytes
+    let text: str = if truncated {
+        truncate_utf8_middle(source, max_bytes)
+    } else {
+        source.clone()
+    }
+    SourceExcerpt {
+        text: move text,
+        original_bytes,
+        truncated,
+    }
+}
+
+/// One bounded browser-console log entry.
+@derive(std.Eq)
+pub struct BrowserLogArtifact {
+    pub level: str,
+    pub message: str,
+    pub timestamp: i64,
+    pub source: Option<str> = .None,
+    pub truncated: bool = false,
+}
+
+/// One bounded stdout/stderr line from a managed driver process.
+@derive(std.Eq)
+pub struct DriverProcessLogArtifact {
+    pub stream: str,
+    pub line: str,
+    pub truncated: bool = false,
+}
+
+/// Independently captured browser failure context (`AI-ART-001..004`).
+@derive(std.Eq)
+pub struct FailureArtifacts {
+    pub url: Artifact<str>,
+    pub title: Artifact<str>,
+    pub screenshot: Artifact<Vec<u8>>,
+    pub source: Artifact<SourceExcerpt>,
+    pub browser_logs: Artifact<Vec<BrowserLogArtifact>>,
+    pub driver_process_logs: Artifact<Vec<DriverProcessLogArtifact>>,
+}
+
+/// UTF-8-safe prefix truncation to at most `max_bytes` bytes (never splits a code point).
+pub fn truncate_utf8_prefix(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes {
+        return text.clone()
+    }
+    let end: u64 = std.num.min<u64>(max_bytes, text.len())
+    while end > 0u64 && !text.is_char_boundary(end) {
+        end -= 1u64
+    }
+    text[0u64..end].clone()
+}
+
+/// UTF-8-safe middle truncation retaining head and tail separated by `"\n… omitted …\n"`,
+/// never exceeding `max_bytes` bytes and never splitting a UTF-8 code point.
+pub fn truncate_utf8_middle(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes {
+        return text.clone()
+    }
+    let marker_len: u64 = OMITTED_MARKER.len()
+    if max_bytes <= marker_len {
+        return truncate_utf8_prefix(text, max_bytes)
+    }
+    let payload: u64 = max_bytes - marker_len
+    let head_end: u64 = (payload + 1u64) / 2u64
+    while head_end > 0u64 && !text.is_char_boundary(head_end) {
+        head_end -= 1u64
+    }
+    let tail_len: u64 = payload / 2u64
+    let tail_start: u64 = text.len() - tail_len
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1u64
+    }
+    let head: str = text[0u64..head_end].clone()
+    let tail: str = text[tail_start..text.len()].clone()
+    "${head}${OMITTED_MARKER}${tail}"
+}
+
+priv fn bound_browser_logs(
+    entries: Vec<thirtyfour.protocol.BrowserLogEntry>,
+    limits: LogLimits,
+) -> Vec<BrowserLogArtifact> {
+    let rev_kept: Vec<BrowserLogArtifact> = Vec.new<BrowserLogArtifact>()
+    let total: u64 = 0u64
+    let idx: u64 = entries.len()
+    while idx > 0u64 {
+        idx -= 1u64
+        if rev_kept.len() >= limits.max_entries || total >= limits.max_total_text_bytes {
+            break
+        }
+        let entry = entries[idx].clone()
+        let remaining: u64 = limits.max_total_text_bytes - total
+        let allowed: u64 = std.num.min<u64>(limits.max_entry_text_bytes, remaining)
+        let level_limit: u64 = allowed / 8u64
+        let source_limit: u64 = if entry.source is .Some(_) { allowed / 8u64 } else { 0u64 }
+        let level: str = truncate_utf8_prefix(entry.level, level_limit)
+        let source: Option<str> = match entry.source {
+            .Some(ref_s) => .Some(truncate_utf8_prefix(ref_s, source_limit)),
+            .None => .None,
+        }
+        let source_retained_len: u64 = match source {
+            .Some(s) => s.len(),
+            .None => 0u64,
+        }
+        let orig_source_len: u64 = match entry.source {
+            .Some(s) => s.len(),
+            .None => 0u64,
+        }
+        let meta_len: u64 = level.len() + source_retained_len
+        let msg_limit: u64 = std.u64.saturating_sub(allowed, meta_len)
+        let message: str = truncate_utf8_prefix(entry.message, msg_limit)
+        let retained: u64 = level.len() + message.len() + source_retained_len
+        let truncated: bool = level.len() < entry.level.len()
+            || message.len() < entry.message.len()
+            || source_retained_len < orig_source_len
+        rev_kept.push(BrowserLogArtifact {
+            level: move level,
+            message: move message,
+            timestamp: entry.timestamp,
+            source: move source,
+            truncated,
+        })
+        total += retained
+    }
+    let out: Vec<BrowserLogArtifact> = Vec.with_capacity<BrowserLogArtifact>(rev_kept.len())
+    let j: u64 = rev_kept.len()
+    while j > 0u64 {
+        j -= 1u64
+        out.push(rev_kept[j].clone())
+    }
+    out
+}
+
+priv fn bound_driver_process_logs(
+    lines: Vec<thirtyfour.manager.DriverLogLine>,
+    limits: LogLimits,
+) -> Vec<DriverProcessLogArtifact> {
+    if limits.max_entries == 0u64 || limits.max_total_text_bytes == 0u64 {
+        return Vec.new<DriverProcessLogArtifact>()
+    }
+    let rev_kept: Vec<DriverProcessLogArtifact> = Vec.new<DriverProcessLogArtifact>()
+    let total: u64 = 0u64
+    let per_entry_cap: u64 = std.num.min<u64>(
+        limits.max_entry_text_bytes,
+        limits.max_total_text_bytes,
+    )
+    let idx: u64 = lines.len()
+    while idx > 0u64 {
+        idx -= 1u64
+        if rev_kept.len() >= limits.max_entries {
+            break
+        }
+        let raw = lines[idx].clone()
+        let truncated_line: str = truncate_utf8_prefix(raw.line, per_entry_cap)
+        let line_len: u64 = truncated_line.len()
+        if total + line_len > limits.max_total_text_bytes {
+            break
+        }
+        let was_truncated: bool = line_len < raw.line.len()
+        rev_kept.push(DriverProcessLogArtifact {
+            stream: std.text.show(raw.stream),
+            line: move truncated_line,
+            truncated: was_truncated,
+        })
+        total += line_len
+    }
+    let out: Vec<DriverProcessLogArtifact> = Vec.with_capacity<DriverProcessLogArtifact>(rev_kept.len())
+    let j: u64 = rev_kept.len()
+    while j > 0u64 {
+        j -= 1u64
+        out.push(rev_kept[j].clone())
+    }
+    out
+}
+
+priv fn truncation_suffix(truncated: bool) -> str {
+    if truncated { " [truncated]" } else { "" }
+}
+
+priv fn push_unavailable(mut b: std.text.Builder, name: str, err: ArtifactUnavailable) {
+    let msg: str = truncate_utf8_middle(err.message, DEFAULT_DISPLAY_FIELD_BYTES)
+    b.push_str("${name}: unavailable (${msg})\n")
+}
+
+priv fn push_simple_artifact(mut b: std.text.Builder, name: str, art: Artifact<str>) {
+    match art {
+        .Captured(val) => {
+            let shown: str = truncate_utf8_middle(val, DEFAULT_DISPLAY_FIELD_BYTES)
+            b.push_str("${name}: ${shown}\n")
+        },
+        .Unavailable(err) => push_unavailable(mut b, name, err),
+        .Disabled => b.push_str("${name}: disabled\n"),
+    }
+}
+
+/// Format a human- and AI-readable diagnostic report (`AI-ART-004`).
+/// Prints screenshot byte length ONLY — never raw bytes or base64 data.
+pub fn FailureArtifacts.format_report(a: FailureArtifacts) -> str {
+    let b = std.text.Builder.new()
+    b.push_str("failure artifacts:\n")
+    push_simple_artifact(mut b, "url", a.url)
+    push_simple_artifact(mut b, "title", a.title)
+    match a.screenshot {
+        .Captured(bytes) => {
+            b.push_str("screenshot: captured (${bytes.len()} PNG bytes)\n")
+        },
+        .Unavailable(err) => push_unavailable(mut b, "screenshot", err),
+        .Disabled => b.push_str("screenshot: disabled\n"),
+    }
+    match a.source {
+        .Captured(src) => {
+            b.push_str(
+                "source: captured (${src.original_bytes} original bytes, truncated: ${src.truncated})\n",
+            )
+            b.push_str(src.text)
+            b.push_str("\n")
+        },
+        .Unavailable(err) => push_unavailable(mut b, "source", err),
+        .Disabled => b.push_str("source: disabled\n"),
+    }
+    match a.browser_logs {
+        .Captured(entries) => {
+            b.push_str("browser logs: captured (${entries.len()} entries)\n")
+            for entry in entries {
+                let suf: str = truncation_suffix(entry.truncated)
+                b.push_str("  [${entry.level}] ${entry.message}${suf}\n")
+            }
+        },
+        .Unavailable(err) => push_unavailable(mut b, "browser logs", err),
+        .Disabled => b.push_str("browser logs: disabled\n"),
+    }
+    match a.driver_process_logs {
+        .Captured(entries) => {
+            b.push_str("driver process logs: captured (${entries.len()} entries)\n")
+            for entry in entries {
+                let suf: str = truncation_suffix(entry.truncated)
+                b.push_str("  [${entry.stream}] ${entry.line}${suf}\n")
+            }
+        },
+        .Unavailable(err) => push_unavailable(mut b, "driver process logs", err),
+        .Disabled => b.push_str("driver process logs: disabled\n"),
+    }
+    b.finish()
+}
+
+impl std.Show for FailureArtifacts {
+    fn show(a: FailureArtifacts, mut s: str) {
+        s.push(a.format_report())
+    }
+}
+
+/// Best-effort collector of browser failure context and managed driver logs (`AI-ART-001..004`).
+pub struct FailureArtifactCollector {
+    pub handle: SessionHandle,
+    pub config: FailureArtifactConfig,
+    priv driver_log_sink: Option<thirtyfour.manager.DriverLogSink>,
+}
+
+/// Attach a `FailureArtifactCollector` with default bounded configuration.
+pub fn FailureArtifactCollector.new(driver: WebDriver) -> FailureArtifactCollector {
+    FailureArtifactCollector.with_config(driver, FailureArtifactConfig.default())
+}
+
+/// Attach a `FailureArtifactCollector` with explicit `FailureArtifactConfig`.
+pub fn FailureArtifactCollector.with_config(
+    driver: WebDriver,
+    config: FailureArtifactConfig,
+) -> FailureArtifactCollector {
+    let sink: Option<thirtyfour.manager.DriverLogSink> = match config.driver_process_logs {
+        .Some(_) => driver.driver_log_sink(),
+        .None => .None,
+    }
+    FailureArtifactCollector {
+        handle: driver.handle(),
+        config: config.clone(),
+        driver_log_sink: move sink,
+    }
+}
+
+/// Construct a collector directly from a `SessionHandle` and optional `DriverLogSink`.
+pub fn FailureArtifactCollector.from_handle(
+    handle: SessionHandle,
+    config: FailureArtifactConfig,
+    move driver_log_sink: Option<thirtyfour.manager.DriverLogSink>,
+) -> FailureArtifactCollector {
+    let sink: Option<thirtyfour.manager.DriverLogSink> = match config.driver_process_logs {
+        .Some(_) => move driver_log_sink,
+        .None => {
+            if move driver_log_sink is .Some(s) {
+                s.release()
+            }
+            .None
+        },
+    }
+    FailureArtifactCollector {
+        handle: handle.clone(),
+        config: config.clone(),
+        driver_log_sink: move sink,
+    }
+}
+
+/// Release any owned `DriverLogSink` handle held by this collector.
+pub fn FailureArtifactCollector.release(move c: FailureArtifactCollector) {
+    let FailureArtifactCollector { handle: _, config: _, driver_log_sink } = move c
+    if move driver_log_sink is .Some(sink) {
+        sink.release()
+    }
+}
+
+priv fn format_status_suffix(status: u16) -> str {
+    if status != 0u16 { " (HTTP $status)" } else { "" }
+}
+
+/// Produce a safe, redacted summary of a screenshot capture failure (`AI-ART-004`).
+///
+/// Emits only the error variant, optional HTTP status code, and a static reason —
+/// NEVER raw HTTP response bodies or arbitrary server-provided payloads.
+pub fn summarize_screenshot_error(err: thirtyfour.protocol.WebDriverError) -> str {
+    match err {
+        .UnknownResponse { status, .. } => {
+            "unrecognised HTTP response (status $status; body redacted)"
+        },
+        .RequestFailed { .. } => "transport request failed",
+        .NotFound { .. } => "screenshot resource not found",
+        .ParseError { .. } => "failed to parse screenshot response",
+        .Timeout { .. } => "screenshot capture timed out",
+        .Json { .. } => "invalid JSON in screenshot response",
+        .DecodeError { .. } => "invalid base64 screenshot payload",
+        .IoError { .. } => "I/O error while capturing screenshot",
+        .HttpError { .. } => "HTTP error while capturing screenshot",
+        .InvalidUrl { .. } => "invalid URL for screenshot request",
+        .FatalError { .. } => "session terminated during screenshot capture",
+        .CommandRecvError { .. } => "failed to receive screenshot command response",
+        .CommandSendError { .. } => "failed to send screenshot command",
+        .SessionCreateError { .. } => "session creation error",
+        .NotInSpec { info } => "non-spec webdriver error${format_status_suffix(info.status)}",
+        .ElementClickIntercepted { info } => "element click intercepted${format_status_suffix(info.status)}",
+        .ElementNotInteractable { info } => "element not interactable${format_status_suffix(info.status)}",
+        .InsecureCertificate { info } => "insecure certificate${format_status_suffix(info.status)}",
+        .InvalidArgument { info } => "invalid argument${format_status_suffix(info.status)}",
+        .InvalidCookieDomain { info } => "invalid cookie domain${format_status_suffix(info.status)}",
+        .InvalidElementState { info } => "invalid element state${format_status_suffix(info.status)}",
+        .InvalidSelector { info } => "invalid selector${format_status_suffix(info.status)}",
+        .InvalidSessionId { info } => "invalid session id${format_status_suffix(info.status)}",
+        .JavascriptError { info } => "javascript error${format_status_suffix(info.status)}",
+        .MoveTargetOutOfBounds { info } => "move target out of bounds${format_status_suffix(info.status)}",
+        .NoSuchAlert { info } => "no such alert${format_status_suffix(info.status)}",
+        .NoSuchCookie { info } => "no such cookie${format_status_suffix(info.status)}",
+        .NoSuchElement { info } => "no such element${format_status_suffix(info.status)}",
+        .NoSuchFrame { info } => "no such frame${format_status_suffix(info.status)}",
+        .NoSuchWindow { info } => "no such window${format_status_suffix(info.status)}",
+        .ScriptTimeout { info } => "script timeout${format_status_suffix(info.status)}",
+        .SessionNotCreated { info } => "session not created${format_status_suffix(info.status)}",
+        .StaleElementReference { info } => "stale element reference${format_status_suffix(info.status)}",
+        .WebDriverTimeout { info } => "webdriver timeout${format_status_suffix(info.status)}",
+        .UnableToSetCookie { info } => "unable to set cookie${format_status_suffix(info.status)}",
+        .UnableToCaptureScreen { info } => "unable to capture screen${format_status_suffix(info.status)}",
+        .UnexpectedAlertOpen { info } => "unexpected alert open${format_status_suffix(info.status)}",
+        .UnknownCommand { info } => "unknown command${format_status_suffix(info.status)}",
+        .UnknownError { info } => "unknown error${format_status_suffix(info.status)}",
+        .UnknownMethod { info } => "unknown method${format_status_suffix(info.status)}",
+        .UnsupportedOperation { info } => "unsupported operation${format_status_suffix(info.status)}",
+    }
+}
+
+/// Capture every configured artifact independently; disabled artifacts issue zero HTTP calls.
+pub fn FailureArtifactCollector.capture(
+    c: FailureArtifactCollector,
+) -> FailureArtifacts needs { WebDriverHttp } {
+    let url: Artifact<str> = if c.config.capture_url {
+        try {
+            .Captured(c.handle.current_url()?)
+        } catch {
+            err => .Unavailable(ArtifactUnavailable.new(std.text.show(err))),
+        }
+    } else {
+        .Disabled
+    }
+
+    let title: Artifact<str> = if c.config.capture_title {
+        try {
+            .Captured(c.handle.title()?)
+        } catch {
+            err => .Unavailable(ArtifactUnavailable.new(std.text.show(err))),
+        }
+    } else {
+        .Disabled
+    }
+
+    let screenshot: Artifact<Vec<u8>> = if c.config.capture_screenshot {
+        try {
+            .Captured(c.handle.screenshot_as_png()?)
+        } catch {
+            err => .Unavailable(ArtifactUnavailable.new(summarize_screenshot_error(err))),
+        }
+    } else {
+        .Disabled
+    }
+
+    let source: Artifact<SourceExcerpt> = match c.config.source_max_bytes {
+        .Some(max_bytes) => try {
+            .Captured(SourceExcerpt.new(c.handle.source()?, max_bytes))
+        } catch {
+            err => .Unavailable(ArtifactUnavailable.new(std.text.show(err))),
+        },
+        .None => .Disabled,
+    }
+
+    let browser_logs: Artifact<Vec<BrowserLogArtifact>> = match c.config.browser_logs {
+        .Some(limits) => try {
+            .Captured(bound_browser_logs(c.handle.browser_log()?, limits))
+        } catch {
+            err => .Unavailable(ArtifactUnavailable.new(std.text.show(err))),
+        },
+        .None => .Disabled,
+    }
+
+    let driver_process_logs: Artifact<Vec<DriverProcessLogArtifact>> =
+        match c.config.driver_process_logs {
+            .None => .Disabled,
+            .Some(limits) => match c.driver_log_sink {
+                .None => .Unavailable(ArtifactUnavailable.new(
+                    "session was not launched by WebDriverManager",
+                )),
+                .Some(sink) => .Captured(bound_driver_process_logs(sink.snapshot(), limits)),
+            },
+        }
+
+    FailureArtifacts {
+        url: move url,
+        title: move title,
+        screenshot: move screenshot,
+        source: move source,
+        browser_logs: move browser_logs,
+        driver_process_logs: move driver_process_logs,
+    }
+}
+
+/// Drain managed driver stdout/stderr pipes via `driver.drain_driver_logs()`
+/// and then capture all configured failure artifacts.
+pub fn FailureArtifactCollector.capture_with_driver(
+    c: FailureArtifactCollector,
+    driver: WebDriver,
+) -> FailureArtifacts needs { WebDriverHttp, std.sys.Fs } {
+    driver.drain_driver_logs()
+    c.capture()
+}

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+priv const MAX_WEBDRIVER_RESPONSE_BYTES: u64 = 67_108_864u64
+
+/// Serialized HTTP request sent over the `WebDriverHttp` service.
+@derive(std.Eq)
+pub struct WireRequest {
+    pub method: thirtyfour.protocol.RequestMethod,
+    pub url: str,
+    pub headers: Vec<(str, str)>,
+    pub body: Option<str> = .None,
+    pub timeout_ms: u64 = 120_000u64,
+}
+
+/// Raw HTTP response returned by the `WebDriverHttp` service.
+@derive(std.Eq)
+pub struct WireResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// Pluggable HTTP transport service for W3C WebDriver Classic commands (`ARCH-5`, `D-3`).
+pub service WebDriverHttp {
+    fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError };
+}
+
+priv fn to_http_method(m: thirtyfour.protocol.RequestMethod) -> http.Method {
+    match m {
+        .Get => http.Method.Get,
+        .Post => http.Method.Post,
+        .Delete => http.Method.Delete,
+    }
+}
+
+priv fn make_webdriver_timeout(timeout_ms: u64) -> http.ClientTimeout {
+    let eff: u64 = if timeout_ms == 0u64 { 120_000u64 } else { timeout_ms }
+    let connect: u64 = std.num.min<u64>(10_000u64, eff)
+    http.ClientTimeout {
+        connect_ms: connect,
+        headers_ms: eff,
+        total_ms: eff,
+        idle_ms: eff,
+    }
+}
+
+/// Live `WebDriverHttp` layer backed by Blood's native `http.ClientFetch`.
+///
+/// Explicitly opts into `allow_http: true` and `allow_private_ips: true` (`ARCH-5`, `D-10`)
+/// so loopback and LAN WebDriver endpoints (chromedriver, geckodriver, Selenium Grid) work.
+pub layer WebDriverHttp.Live: WebDriverHttp
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
+        let fetch_cfg = http.ClientFetchConfig {
+            allow_http: true,
+            allow_private_ips: true,
+        }
+        let client_req: http.ClientRequest = http.ClientRequest.new(
+            to_http_method(req.method),
+            req.url,
+        )
+            .with_timeout(make_webdriver_timeout(req.timeout_ms))
+            .with_max_response_bytes(MAX_WEBDRIVER_RESPONSE_BYTES)
+        if req.body is .Some(body_str) {
+            client_req = client_req.with_bytes_body(std.bytes.of_str(body_str))
+        }
+        for pair in req.headers {
+            client_req = try {
+                client_req.with_header(pair.0, pair.1)?
+            } catch {
+                err => fail thirtyfour.protocol.WebDriverError.RequestFailed {
+                    msg: "invalid request header '${pair.0}': ${std.text.show(err)}",
+                },
+            }
+        }
+        let resp: http.ClientResponse = provide { http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+            try {
+                http.Client.execute(client_req)?
+            } catch {
+                err => fail thirtyfour.protocol.WebDriverError.RequestFailed {
+                    msg: err.describe(),
+                },
+            }
+        }
+        WireResponse {
+            status: resp.status,
+            body: resp.body,
+        }
+    }
+}
+
+priv fn has_authority_at(url: str) -> bool {
+    let scheme_end: u64 = match (try std.text.find(url, "://")) {
+        .Ok(idx) => idx,
+        .Err(_) => return false,
+    }
+    let i: u64 = scheme_end + 3u64
+    let n: u64 = url.len()
+    while i < n {
+        let b: u8 = url.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            return false
+        }
+        if b == 64u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Extract an HTTP Basic `Authorization` header value from any `user[:pass]@`
+/// credentials present in `server_url`, or `.None` if none are present.
+///
+/// Username and password components are split on the first `:` and percent-decoded
+/// lossily (preserving literal `+` and any additional `:` inside the password)
+/// before Base64 encoding. Parse errors never echo the raw credential-bearing URL.
+pub fn extract_basic_auth_header(
+    server_url: str,
+) -> Option<str> fails { thirtyfour.protocol.WebDriverError } {
+    let parsed: std.url.View = try {
+        std.url.parse_view(server_url)?
+    } catch {
+        std.Malformed { .. } => fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid server url",
+        },
+    }
+    let userinfo: str = parsed.userinfo.to_owned()
+    if userinfo.is_empty() && !has_authority_at(server_url) {
+        return .None
+    }
+    let (raw_user, raw_pass): (str, str) = match (try std.text.find(userinfo, ":")) {
+        .Ok(colon_idx) => (
+            userinfo[0u64..colon_idx].clone(),
+            userinfo[(colon_idx + 1u64)..userinfo.len()].clone(),
+        ),
+        .Err(_) => (move userinfo, ""),
+    }
+    let decoded_user: str = ""
+    std.enc.push_percent_decode_lossy(mut decoded_user, raw_user)
+    let decoded_pass: str = ""
+    std.enc.push_percent_decode_lossy(mut decoded_pass, raw_pass)
+    let creds: str = "${decoded_user}:${decoded_pass}"
+    let encoded: str = std.enc.base64_str(std.bytes.of_str(creds).view_of(), std.enc.Base64.Standard)
+    .Some("Basic $encoded")
+}
+
+/// Join a WebDriver server base URL (preserving optional path prefixes like `/wd/hub`)
+/// with a command URI cleanly, handling leading/trailing `/` and stripping any
+/// `user:pass@` credentials so secrets never appear in request URLs or logs.
+pub fn join_server_url(
+    server_url: str,
+    uri: str,
+) -> str fails { thirtyfour.protocol.WebDriverError } {
+    let parsed: std.url.View = try {
+        std.url.parse_view(server_url)?
+    } catch {
+        std.Malformed { .. } => fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "invalid server url",
+        },
+    }
+    let scheme: str = std.text.lower(parsed.scheme)
+    if scheme != "http" && scheme != "https" {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "unsupported server url scheme (expected http or https)",
+        }
+    }
+    if parsed.host.is_empty() {
+        fail thirtyfour.protocol.WebDriverError.ParseError {
+            msg: "missing host in server url",
+        }
+    }
+    let host_part: str = match parsed.port {
+        .Some(p) => "${parsed.host}:$p",
+        .None => parsed.host.to_owned(),
+    }
+    let base_path: str = parsed.path.to_owned()
+    while base_path.ends_with("/") {
+        let new_len: u64 = base_path.len() - 1u64
+        base_path = base_path[0u64..new_len].clone()
+    }
+    let rel_uri: str = uri.clone()
+    while rel_uri.starts_with("/") {
+        rel_uri = rel_uri[1u64..rel_uri.len()].clone()
+    }
+    if rel_uri.is_empty() {
+        if base_path.is_empty() {
+            "${scheme}://${host_part}/"
+        } else {
+            "${scheme}://${host_part}${base_path}"
+        }
+    } else {
+        "${scheme}://${host_part}${base_path}/${rel_uri}"
+    }
+}
+
+/// Parsed WebDriver command response carrying JSON body and HTTP status code.
+@derive(std.Eq)
+pub struct CmdResponse {
+    pub body: std.json.Value,
+    pub status: u16,
+}
+
+/// Extract the W3C `"value"` field from the response JSON object.
+pub fn CmdResponse.value_json(
+    r: CmdResponse,
+) -> std.json.Value fails { thirtyfour.protocol.WebDriverError } {
+    if !r.body.is_object() {
+        fail thirtyfour.protocol.WebDriverError.Json { msg: "Unexpected response body" }
+    }
+    match r.body.get_view("value") {
+        .Some(v) => v.to_owned(),
+        .None => fail thirtyfour.protocol.WebDriverError.Json { msg: "Unexpected response body" },
+    }
+}
+
+/// Extract a string `"value"` from the response.
+pub fn CmdResponse.value_str(
+    r: CmdResponse,
+) -> str fails { thirtyfour.protocol.WebDriverError } {
+    json_expect_str(r.value_json()?, "response value")?
+}
+
+/// Extract an optional string (`string | null`) `"value"` from the response.
+pub fn CmdResponse.value_opt_str(
+    r: CmdResponse,
+) -> Option<str> fails { thirtyfour.protocol.WebDriverError } {
+    json_expect_opt_str(r.value_json()?, "response value")?
+}
+
+/// Extract a boolean `"value"` from the response.
+pub fn CmdResponse.value_bool(
+    r: CmdResponse,
+) -> bool fails { thirtyfour.protocol.WebDriverError } {
+    json_expect_bool(r.value_json()?, "response value")?
+}
+
+/// Extract a string-array `"value"` from the response.
+pub fn CmdResponse.value_str_list(
+    r: CmdResponse,
+) -> Vec<str> fails { thirtyfour.protocol.WebDriverError } {
+    json_expect_str_vec(r.value_json()?, "response value")?
+}
+
+/// Decode a single `WebElement` (or shadow root) from the response `"value"`.
+pub fn CmdResponse.element(
+    r: CmdResponse,
+    handle: SessionHandle,
+) -> WebElement fails { thirtyfour.protocol.WebDriverError } {
+    let elem_ref: thirtyfour.protocol.ElementRef =
+        thirtyfour.protocol.ElementRef.from_json(r.value_json()?)?
+    WebElement.from_ref(elem_ref, handle)
+}
+
+/// Decode a list of `WebElement`s (preserving shadow-root identity) from the response `"value"`.
+pub fn CmdResponse.elements(
+    r: CmdResponse,
+    handle: SessionHandle,
+) -> Vec<WebElement> fails { thirtyfour.protocol.WebDriverError } {
+    let val: std.json.Value = r.value_json()?
+    if !val.is_array() {
+        fail thirtyfour.protocol.WebDriverError.Json {
+            msg: "expected JSON array of element references",
+        }
+    }
+    let out: Vec<WebElement> = Vec.with_capacity<WebElement>(val.len())
+    for i in 0u64..val.len() {
+        match val.at_view(i) {
+            .Some(item) => {
+                let elem_ref: thirtyfour.protocol.ElementRef =
+                    thirtyfour.protocol.ElementRef.from_json(item.to_owned())?
+                out.push(WebElement.from_ref(elem_ref, handle))
+            },
+            .None => fail thirtyfour.protocol.WebDriverError.Json {
+                msg: "missing element reference at index $i",
+            },
+        }
+    }
+    out
+}
+
+/// Execute one formatted WebDriver Classic `RequestData` against `server_url`
+/// using the ambient `WebDriverHttp` service.
+pub fn run_webdriver_cmd(
+    request_data: thirtyfour.protocol.RequestData,
+    server_url: str,
+    config: thirtyfour.protocol.WebDriverConfig,
+) -> CmdResponse needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let url: str = join_server_url(server_url, request_data.uri)?
+    let headers: Vec<(str, str)> = Vec.new<(str, str)>()
+    headers.push(("Accept", "application/json"))
+    headers.push(("Content-Type", "application/json;charset=UTF-8"))
+    headers.push(("User-Agent", config.user_agent.clone()))
+
+    if extract_basic_auth_header(server_url)? is .Some(auth) {
+        headers.push(("Authorization", move auth))
+    }
+    if config.keep_alive {
+        headers.push(("Connection", "keep-alive"))
+    }
+
+    let body: Option<str> = match request_data.body {
+        .Some(v) => .Some(v.encode()),
+        .None => .None,
+    }
+    let wire_req = WireRequest {
+        method: request_data.method,
+        url: move url,
+        headers: move headers,
+        body: move body,
+        timeout_ms: config.request_timeout_ms,
+    }
+    let resp: WireResponse = WebDriverHttp.send(wire_req)?
+    let status: u16 = resp.status
+    let lossy: str = std.text.from_utf8_lossy(resp.body.view_of())
+    if status >= 200u16 && status <= 399u16 {
+        let parsed: Option<std.json.Value> = try {
+            .Some(std.json.Value.parse(lossy)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move parsed {
+            .Some(v) => CmdResponse { body: move v, status },
+            .None => fail thirtyfour.protocol.WebDriverError.parse(status, lossy),
+        }
+    } else {
+        fail thirtyfour.protocol.WebDriverError.parse(status, lossy)
+    }
+}

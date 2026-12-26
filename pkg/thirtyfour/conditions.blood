@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Stateful runtime poller driving `ElementPollerConfig` strategies via `std.sys.Clock` (`ARCH-6`).
+@derive(Copy)
+pub struct PollerState {
+    pub config: thirtyfour.protocol.ElementPollerConfig,
+    pub start_ns: u64,
+    pub cur_tries: u32,
+    pub next_interval_ms: f64,
+}
+
+/// Start a new `PollerState` anchored at the current monotonic clock reading.
+pub fn PollerState.start(
+    config: thirtyfour.protocol.ElementPollerConfig,
+) -> PollerState needs { std.sys.Clock } {
+    let init_interval: f64 = match config {
+        .NoWait => 0.0,
+        .TimeoutWithInterval { interval_ms, .. } => interval_ms.to_f64(),
+        .TimeoutWithIntervalAndBackoff { interval_ms, .. } => interval_ms.to_f64(),
+        .NumTriesWithInterval { interval_ms, .. } => interval_ms.to_f64(),
+    }
+    PollerState {
+        config,
+        start_ns: std.sys.Clock.now(),
+        cur_tries: 0u32,
+        next_interval_ms: init_interval,
+    }
+}
+
+priv fn sleep_ns_bounded(delay_ns: u64) needs { std.sys.Clock } {
+    if delay_ns == 0u64 {
+        return
+    }
+    let max_chunk: u64 = std.i64.MAX.to_u64()
+    let rem: u64 = delay_ns
+    while rem > 0u64 {
+        let chunk: u64 = std.num.min<u64>(rem, max_chunk)
+        std.sys.Clock.sleep(std.time.nanos(chunk))
+        rem -= chunk
+    }
+}
+
+/// Advance the poller by one tick. Returns `true` if another attempt should run,
+/// or `false` when the polling budget is exhausted.
+///
+/// For `NumTriesWithInterval { num_tries, .. }`, the caller always performs one
+/// initial attempt before calling `tick()`, so `num_tries == 0` and `num_tries == 1`
+/// both result in a single attempt with zero retry sleeps.
+pub fn PollerState.tick(mut p: PollerState) -> bool needs { std.sys.Clock } {
+    match p.config {
+        .NoWait => false,
+        .TimeoutWithInterval { timeout_ms, interval_ms } => {
+            p.cur_tries = std.u32.saturating_add(p.cur_tries, 1u32)
+            let timeout_ns: u64 = std.u64.saturating_mul(timeout_ms, 1_000_000u64)
+            let elapsed_ns: u64 = std.u64.saturating_sub(std.sys.Clock.now(), p.start_ns)
+            if elapsed_ns >= timeout_ns {
+                return false
+            }
+            let min_elapsed_ns: u64 = std.u64.saturating_mul(
+                std.u64.saturating_mul(interval_ms, 1_000_000u64),
+                p.cur_tries.to_u64(),
+            )
+            if elapsed_ns < min_elapsed_ns {
+                let rem_ns: u64 = std.u64.saturating_sub(timeout_ns, elapsed_ns)
+                let target_sleep_ns: u64 = min_elapsed_ns - elapsed_ns
+                sleep_ns_bounded(std.num.min<u64>(target_sleep_ns, rem_ns))
+            }
+            true
+        },
+        .TimeoutWithIntervalAndBackoff { timeout_ms, interval_ms: _, factor } => {
+            p.cur_tries = std.u32.saturating_add(p.cur_tries, 1u32)
+            let timeout_ns: u64 = std.u64.saturating_mul(timeout_ms, 1_000_000u64)
+            let elapsed_ns: u64 = std.u64.saturating_sub(std.sys.Clock.now(), p.start_ns)
+            if elapsed_ns >= timeout_ns {
+                return false
+            }
+            let delay_ms: u64 = if p.next_interval_ms > 0.0 {
+                p.next_interval_ms.to_u64()
+            } else {
+                0u64
+            }
+            let delay_ns: u64 = std.u64.saturating_mul(delay_ms, 1_000_000u64)
+            let rem_ns: u64 = std.u64.saturating_sub(timeout_ns, elapsed_ns)
+            sleep_ns_bounded(std.num.min<u64>(delay_ns, rem_ns))
+            if factor > 0.0 {
+                p.next_interval_ms = p.next_interval_ms * factor
+            }
+            true
+        },
+        .NumTriesWithInterval { num_tries, interval_ms } => {
+            p.cur_tries = std.u32.saturating_add(p.cur_tries, 1u32)
+            if p.cur_tries >= num_tries {
+                return false
+            }
+            let delay_ns: u64 = std.u64.saturating_mul(interval_ms, 1_000_000u64)
+            sleep_ns_bounded(delay_ns)
+            true
+        },
+    }
+}
+
+/// First-class data enum covering all 26+ built-in element conditions plus `Stale` (`D-6`).
+@derive(std.Eq)
+pub enum ElementCondition {
+    Enabled,
+    NotEnabled,
+    Selected,
+    NotSelected,
+    Displayed,
+    NotDisplayed,
+    Clickable,
+    NotClickable,
+    Stale,
+    HasText { matcher: thirtyfour.protocol.StringMatch },
+    LacksText { matcher: thirtyfour.protocol.StringMatch },
+    HasId { matcher: thirtyfour.protocol.StringMatch },
+    LacksId { matcher: thirtyfour.protocol.StringMatch },
+    HasClass { matcher: thirtyfour.protocol.StringMatch },
+    LacksClass { matcher: thirtyfour.protocol.StringMatch },
+    HasTag { matcher: thirtyfour.protocol.StringMatch },
+    LacksTag { matcher: thirtyfour.protocol.StringMatch },
+    HasValue { matcher: thirtyfour.protocol.StringMatch },
+    LacksValue { matcher: thirtyfour.protocol.StringMatch },
+    HasAttribute { name: str, matcher: thirtyfour.protocol.StringMatch },
+    LacksAttribute { name: str, matcher: thirtyfour.protocol.StringMatch },
+    HasAttributes { pairs: Vec<(str, thirtyfour.protocol.StringMatch)> },
+    LacksAttributes { pairs: Vec<(str, thirtyfour.protocol.StringMatch)> },
+    HasProperty { name: str, matcher: thirtyfour.protocol.StringMatch },
+    LacksProperty { name: str, matcher: thirtyfour.protocol.StringMatch },
+    HasProperties { pairs: Vec<(str, thirtyfour.protocol.StringMatch)> },
+    LacksProperties { pairs: Vec<(str, thirtyfour.protocol.StringMatch)> },
+    HasCssProperty { name: str, matcher: thirtyfour.protocol.StringMatch },
+    LacksCssProperty { name: str, matcher: thirtyfour.protocol.StringMatch },
+    HasCssProperties { pairs: Vec<(str, thirtyfour.protocol.StringMatch)> },
+    LacksCssProperties { pairs: Vec<(str, thirtyfour.protocol.StringMatch)> },
+}
+
+priv fn handle_cond_result(
+    move res: Result<bool, thirtyfour.protocol.WebDriverError>,
+    ignore_errors: bool,
+) -> bool fails { thirtyfour.protocol.WebDriverError } {
+    match move res {
+        .Ok(b) => b,
+        .Err(err) => {
+            if ignore_errors {
+                false
+            } else {
+                fail move err
+            }
+        },
+    }
+}
+
+priv fn class_attr_matches_token(
+    matcher: thirtyfour.protocol.StringMatch,
+    class_attr: str,
+) -> bool fails { thirtyfour.protocol.WebDriverError } {
+    for tok in std.text.split_whitespace(class_attr) {
+        if matcher.matches(tok)? {
+            return true
+        }
+    }
+    false
+}
+
+/// Evaluate one `ElementCondition` against `elem` with exact Rust `conditions.rs`
+/// `ignore_errors` and `None` semantics.
+pub fn eval_condition(
+    cond: ElementCondition,
+    elem: WebElement,
+    ignore_errors: bool,
+) -> bool needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    match cond {
+        .Enabled => handle_cond_result(try elem.is_enabled(), ignore_errors)?,
+        .NotEnabled => handle_cond_result(try { !elem.is_enabled()? }, ignore_errors)?,
+        .Selected => handle_cond_result(try elem.is_selected(), ignore_errors)?,
+        .NotSelected => handle_cond_result(try { !elem.is_selected()? }, ignore_errors)?,
+        .Displayed => handle_cond_result(try elem.is_displayed(), ignore_errors)?,
+        .NotDisplayed => handle_cond_result(try { !elem.is_displayed()? }, ignore_errors)?,
+        .Clickable => handle_cond_result(try elem.is_clickable(), ignore_errors)?,
+        .NotClickable => handle_cond_result(try { !elem.is_clickable()? }, ignore_errors)?,
+        .Stale => handle_cond_result(try { !elem.is_present()? }, ignore_errors)?,
+        .HasText { matcher } => handle_cond_result(
+            try { matcher.matches(elem.text()?)? },
+            ignore_errors,
+        )?,
+        .LacksText { matcher } => handle_cond_result(
+            try { !matcher.matches(elem.text()?)? },
+            ignore_errors,
+        )?,
+        .HasId { matcher } => handle_cond_result(
+            try {
+                match elem.id()? {
+                    .Some(x) => matcher.matches(x)?,
+                    .None => false,
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksId { matcher } => handle_cond_result(
+            try {
+                match elem.id()? {
+                    .Some(x) => !matcher.matches(x)?,
+                    .None => true,
+                }
+            },
+            ignore_errors,
+        )?,
+        .HasClass { matcher } => handle_cond_result(
+            try {
+                match elem.class_name()? {
+                    .Some(x) => class_attr_matches_token(matcher, x)?,
+                    .None => false,
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksClass { matcher } => handle_cond_result(
+            try {
+                match elem.class_name()? {
+                    .Some(x) => !class_attr_matches_token(matcher, x)?,
+                    .None => true,
+                }
+            },
+            ignore_errors,
+        )?,
+        .HasTag { matcher } => handle_cond_result(
+            try { matcher.matches(elem.tag_name()?)? },
+            ignore_errors,
+        )?,
+        .LacksTag { matcher } => handle_cond_result(
+            try { !matcher.matches(elem.tag_name()?)? },
+            ignore_errors,
+        )?,
+        .HasValue { matcher } => handle_cond_result(
+            try {
+                match elem.value()? {
+                    .Some(x) => matcher.matches(x)?,
+                    .None => false,
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksValue { matcher } => handle_cond_result(
+            try {
+                match elem.value()? {
+                    .Some(x) => !matcher.matches(x)?,
+                    .None => true,
+                }
+            },
+            ignore_errors,
+        )?,
+        .HasAttribute { name, matcher } => handle_cond_result(
+            try {
+                match elem.attr(name)? {
+                    .Some(x) => matcher.matches(x)?,
+                    .None => false,
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksAttribute { name, matcher } => handle_cond_result(
+            try {
+                match elem.attr(name)? {
+                    .Some(x) => !matcher.matches(x)?,
+                    .None => false,
+                }
+            },
+            ignore_errors,
+        )?,
+        .HasAttributes { pairs } => handle_cond_result(
+            try {
+                for pair in pairs {
+                    match elem.attr(pair.0)? {
+                        .Some(x) => {
+                            if !pair.1.matches(x)? {
+                                break false
+                            }
+                        },
+                        .None => break false,
+                    }
+                } else {
+                    true
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksAttributes { pairs } => handle_cond_result(
+            try {
+                for pair in pairs {
+                    match elem.attr(pair.0)? {
+                        .Some(x) => {
+                            if pair.1.matches(x)? {
+                                break false
+                            }
+                        },
+                        .None => break false,
+                    }
+                } else {
+                    true
+                }
+            },
+            ignore_errors,
+        )?,
+        .HasProperty { name, matcher } => handle_cond_result(
+            try {
+                match elem.prop(name)? {
+                    .Some(x) => matcher.matches(x)?,
+                    .None => false,
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksProperty { name, matcher } => handle_cond_result(
+            try {
+                match elem.prop(name)? {
+                    .Some(x) => !matcher.matches(x)?,
+                    .None => false,
+                }
+            },
+            ignore_errors,
+        )?,
+        .HasProperties { pairs } => handle_cond_result(
+            try {
+                for pair in pairs {
+                    match elem.prop(pair.0)? {
+                        .Some(x) => {
+                            if !pair.1.matches(x)? {
+                                break false
+                            }
+                        },
+                        .None => break false,
+                    }
+                } else {
+                    true
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksProperties { pairs } => handle_cond_result(
+            try {
+                for pair in pairs {
+                    match elem.prop(pair.0)? {
+                        .Some(x) => {
+                            if pair.1.matches(x)? {
+                                break false
+                            }
+                        },
+                        .None => break false,
+                    }
+                } else {
+                    true
+                }
+            },
+            ignore_errors,
+        )?,
+        .HasCssProperty { name, matcher } => handle_cond_result(
+            try { matcher.matches(elem.css_value(name)?)? },
+            ignore_errors,
+        )?,
+        .LacksCssProperty { name, matcher } => handle_cond_result(
+            try { !matcher.matches(elem.css_value(name)?)? },
+            ignore_errors,
+        )?,
+        .HasCssProperties { pairs } => handle_cond_result(
+            try {
+                for pair in pairs {
+                    if !pair.1.matches(elem.css_value(pair.0)?)? {
+                        break false
+                    }
+                } else {
+                    true
+                }
+            },
+            ignore_errors,
+        )?,
+        .LacksCssProperties { pairs } => handle_cond_result(
+            try {
+                for pair in pairs {
+                    if pair.1.matches(elem.css_value(pair.0)?)? {
+                        break false
+                    }
+                } else {
+                    true
+                }
+            },
+            ignore_errors,
+        )?,
+    }
+}

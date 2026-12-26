@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Trait implemented by page-object components wrapping a base `WebElement` (`ARCH-8`).
+pub trait Component {
+    fn base_element(c: Self) -> WebElement;
+}
+
+/// Resolution cardinality mode for descriptor-driven `ElementResolver` (`D-7`).
+@derive(Copy, std.Eq)
+pub enum ResolverMode {
+    Single,
+    First,
+    NotEmpty,
+    AllowEmpty,
+}
+
+/// First-class query descriptor stored by `ElementResolverSingle` and `ElementResolverMulti`.
+@derive(std.Eq)
+pub struct QuerySpec {
+    pub by: thirtyfour.protocol.By,
+    pub options: ElementQueryOptions,
+    pub filters: Vec<ElementCondition>,
+    pub mode: ResolverMode,
+}
+
+/// Construct a new `QuerySpec` with empty filter list.
+pub fn QuerySpec.new(
+    by: thirtyfour.protocol.By,
+    options: ElementQueryOptions,
+    mode: ResolverMode,
+) -> QuerySpec {
+    QuerySpec {
+        by: by.clone(),
+        options: options.clone(),
+        filters: Vec.new<ElementCondition>(),
+        mode,
+    }
+}
+
+/// Append one `ElementCondition` filter to this `QuerySpec`.
+pub fn QuerySpec.with_filter(move s: QuerySpec, cond: ElementCondition) -> QuerySpec {
+    s.filters.push(cond.clone())
+    s
+}
+
+/// Append multiple `ElementCondition` filters to this `QuerySpec`.
+pub fn QuerySpec.with_filters(move s: QuerySpec, conds: Vec<ElementCondition>) -> QuerySpec {
+    for cond in conds {
+        s.filters.push(cond.clone())
+    }
+    s
+}
+
+priv fn build_resolver_query(base_element: WebElement, spec: QuerySpec) -> ElementQuery {
+    let query: ElementQuery = base_element.query(spec.by).options(spec.options)
+    for cond in spec.filters {
+        query = query.with_condition(cond)
+    }
+    query
+}
+
+/// Lazily-resolved, thread-safe cached resolver for a single child `WebElement` (`ARCH-8`, `D-7`).
+pub struct ElementResolverSingle {
+    pub base_element: WebElement,
+    pub spec: QuerySpec,
+    priv cache: std.sync.Shared<std.sync.Mutex<Option<WebElement>>>,
+}
+
+priv fn make_single_resolver(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+    options: ElementQueryOptions,
+    mode: ResolverMode,
+) -> ElementResolverSingle {
+    ElementResolverSingle {
+        base_element: base_element.clone(),
+        spec: QuerySpec.new(by, options, mode),
+        cache: std.sync.Shared.new_mutex<Option<WebElement>>(.None),
+    }
+}
+
+pub fn ElementResolverSingle.new_spec(
+    base_element: WebElement,
+    spec: QuerySpec,
+) -> ElementResolverSingle {
+    ElementResolverSingle {
+        base_element: base_element.clone(),
+        spec: spec.clone(),
+        cache: std.sync.Shared.new_mutex<Option<WebElement>>(.None),
+    }
+}
+
+/// Attach a built-in `ElementCondition` filter preserved across initial and stale re-resolutions.
+/// Allocates a fresh unshared cache so previously cached unfiltered results cannot bypass the new filter.
+pub fn ElementResolverSingle.with_filter(
+    move r: ElementResolverSingle,
+    cond: ElementCondition,
+) -> ElementResolverSingle {
+    let ElementResolverSingle { base_element, spec, cache } = move r
+    std.sync.Shared.release_mutex<Option<WebElement>>(move cache)
+    ElementResolverSingle {
+        base_element: move base_element,
+        spec: spec.with_filter(cond),
+        cache: std.sync.Shared.new_mutex<Option<WebElement>>(.None),
+    }
+}
+
+/// Attach multiple `ElementCondition` filters preserved across initial and stale re-resolutions.
+/// Allocates a fresh unshared cache so previously cached unfiltered results cannot bypass the new filters.
+pub fn ElementResolverSingle.with_filters(
+    move r: ElementResolverSingle,
+    conds: Vec<ElementCondition>,
+) -> ElementResolverSingle {
+    let ElementResolverSingle { base_element, spec, cache } = move r
+    std.sync.Shared.release_mutex<Option<WebElement>>(move cache)
+    ElementResolverSingle {
+        base_element: move base_element,
+        spec: spec.with_filters(conds),
+        cache: std.sync.Shared.new_mutex<Option<WebElement>>(.None),
+    }
+}
+
+pub fn ElementResolverSingle.new_single(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+) -> ElementResolverSingle {
+    make_single_resolver(base_element, by, ElementQueryOptions.new(), .Single)
+}
+
+pub fn ElementResolverSingle.new_single_options(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+    options: ElementQueryOptions,
+) -> ElementResolverSingle {
+    make_single_resolver(base_element, by, options, .Single)
+}
+
+pub fn ElementResolverSingle.new_first(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+) -> ElementResolverSingle {
+    make_single_resolver(base_element, by, ElementQueryOptions.new(), .First)
+}
+
+pub fn ElementResolverSingle.new_first_options(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+    options: ElementQueryOptions,
+) -> ElementResolverSingle {
+    make_single_resolver(base_element, by, options, .First)
+}
+
+/// Share another handle to the same cached resolver.
+pub fn ElementResolverSingle.share(r: ElementResolverSingle) -> ElementResolverSingle {
+    ElementResolverSingle {
+        base_element: r.base_element.clone(),
+        spec: r.spec.clone(),
+        cache: std.sync.Shared.share<std.sync.Mutex<Option<WebElement>>>(r.cache),
+    }
+}
+
+/// Explicitly release the shared cache handle.
+pub fn ElementResolverSingle.release(move r: ElementResolverSingle) {
+    let ElementResolverSingle { base_element: _, spec: _, cache } = move r
+    std.sync.Shared.release_mutex<Option<WebElement>>(move cache)
+}
+
+priv fn peek_single(r: ElementResolverSingle) -> Option<WebElement> {
+    std.sync.Shared.with_mutex<Option<WebElement>, Option<WebElement>>(
+        r.cache,
+        |mut slot: Option<WebElement>| -> Option<WebElement> { slot.clone() },
+    )
+}
+
+/// Return the cached `WebElement` if present, otherwise execute the query and cache it.
+pub fn ElementResolverSingle.resolve(
+    r: ElementResolverSingle,
+) -> WebElement needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    if peek_single(r) is .Some(cached) {
+        return cached
+    }
+    let query: ElementQuery = build_resolver_query(r.base_element, r.spec)
+    let resolved: WebElement = match r.spec.mode {
+        .Single => query.single()?,
+        .First | .NotEmpty | .AllowEmpty => query.first()?,
+    }
+    std.sync.Shared.with_mutex<Option<WebElement>, ()>(r.cache, |mut slot: Option<WebElement>| {
+        slot = .Some(resolved.clone())
+    })
+    resolved
+}
+
+/// Clear any cached `WebElement`.
+pub fn ElementResolverSingle.invalidate(r: ElementResolverSingle) {
+    std.sync.Shared.with_mutex<Option<WebElement>, ()>(r.cache, |mut slot: Option<WebElement>| {
+        slot = .None
+    })
+}
+
+/// Invalidate any cached value and re-run the underlying query.
+pub fn ElementResolverSingle.resolve_force(
+    r: ElementResolverSingle,
+) -> WebElement needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.invalidate()
+    r.resolve()?
+}
+
+/// Validate that the cached `WebElement` is still attached to the DOM, returning `.None` if stale or uncached.
+pub fn ElementResolverSingle.validate(
+    r: ElementResolverSingle,
+) -> Option<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    match peek_single(r) {
+        .Some(elem) => {
+            if elem.is_present()? {
+                .Some(move elem)
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// Return the cached `WebElement` if still present, or re-query automatically on staleness.
+pub fn ElementResolverSingle.resolve_present(
+    r: ElementResolverSingle,
+) -> WebElement needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    match r.validate()? {
+        .Some(elem) => move elem,
+        .None => r.resolve_force()?,
+    }
+}
+
+/// Resolve a present element and click it.
+pub fn ElementResolverSingle.click(
+    r: ElementResolverSingle,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.resolve_present()?.click()?
+}
+
+/// Resolve a present element, wait until clickable, and click it once.
+pub fn ElementResolverSingle.click_when_ready(
+    r: ElementResolverSingle,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.resolve_present()?.click_when_ready()?
+}
+
+/// Resolve a present element and clear it.
+pub fn ElementResolverSingle.clear(
+    r: ElementResolverSingle,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.resolve_present()?.clear()?
+}
+
+/// Resolve a present element and send `keys` to it.
+pub fn ElementResolverSingle.send_keys(
+    r: ElementResolverSingle,
+    keys: thirtyfour.protocol.TypingData,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.resolve_present()?.send_keys(keys)?
+}
+
+/// Resolve a present element and return its text.
+pub fn ElementResolverSingle.text(
+    r: ElementResolverSingle,
+) -> str needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.resolve_present()?.text()?
+}
+
+/// Resolve a present element and return its optional `value` property.
+pub fn ElementResolverSingle.value(
+    r: ElementResolverSingle,
+) -> Option<str> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.resolve_present()?.value()?
+}
+
+/// Lazily-resolved, thread-safe cached resolver for a list of child `WebElement`s (`ARCH-8`, `D-7`).
+pub struct ElementResolverMulti {
+    pub base_element: WebElement,
+    pub spec: QuerySpec,
+    priv cache: std.sync.Shared<std.sync.Mutex<Option<Vec<WebElement>>>>,
+}
+
+priv fn make_multi_resolver(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+    options: ElementQueryOptions,
+    mode: ResolverMode,
+) -> ElementResolverMulti {
+    ElementResolverMulti {
+        base_element: base_element.clone(),
+        spec: QuerySpec.new(by, options, mode),
+        cache: std.sync.Shared.new_mutex<Option<Vec<WebElement>>>(.None),
+    }
+}
+
+pub fn ElementResolverMulti.new_spec(
+    base_element: WebElement,
+    spec: QuerySpec,
+) -> ElementResolverMulti {
+    ElementResolverMulti {
+        base_element: base_element.clone(),
+        spec: spec.clone(),
+        cache: std.sync.Shared.new_mutex<Option<Vec<WebElement>>>(.None),
+    }
+}
+
+/// Attach a built-in `ElementCondition` filter preserved across initial and stale re-resolutions.
+/// Allocates a fresh unshared cache so previously cached unfiltered results cannot bypass the new filter.
+pub fn ElementResolverMulti.with_filter(
+    move r: ElementResolverMulti,
+    cond: ElementCondition,
+) -> ElementResolverMulti {
+    let ElementResolverMulti { base_element, spec, cache } = move r
+    std.sync.Shared.release_mutex<Option<Vec<WebElement>>>(move cache)
+    ElementResolverMulti {
+        base_element: move base_element,
+        spec: spec.with_filter(cond),
+        cache: std.sync.Shared.new_mutex<Option<Vec<WebElement>>>(.None),
+    }
+}
+
+/// Attach multiple `ElementCondition` filters preserved across initial and stale re-resolutions.
+/// Allocates a fresh unshared cache so previously cached unfiltered results cannot bypass the new filters.
+pub fn ElementResolverMulti.with_filters(
+    move r: ElementResolverMulti,
+    conds: Vec<ElementCondition>,
+) -> ElementResolverMulti {
+    let ElementResolverMulti { base_element, spec, cache } = move r
+    std.sync.Shared.release_mutex<Option<Vec<WebElement>>>(move cache)
+    ElementResolverMulti {
+        base_element: move base_element,
+        spec: spec.with_filters(conds),
+        cache: std.sync.Shared.new_mutex<Option<Vec<WebElement>>>(.None),
+    }
+}
+
+pub fn ElementResolverMulti.new_not_empty(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+) -> ElementResolverMulti {
+    make_multi_resolver(base_element, by, ElementQueryOptions.new(), .NotEmpty)
+}
+
+pub fn ElementResolverMulti.new_not_empty_options(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+    options: ElementQueryOptions,
+) -> ElementResolverMulti {
+    make_multi_resolver(base_element, by, options, .NotEmpty)
+}
+
+pub fn ElementResolverMulti.new_allow_empty(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+) -> ElementResolverMulti {
+    make_multi_resolver(base_element, by, ElementQueryOptions.new(), .AllowEmpty)
+}
+
+pub fn ElementResolverMulti.new_allow_empty_options(
+    base_element: WebElement,
+    by: thirtyfour.protocol.By,
+    options: ElementQueryOptions,
+) -> ElementResolverMulti {
+    make_multi_resolver(base_element, by, options, .AllowEmpty)
+}
+
+/// Share another handle to the same cached multi-element resolver.
+pub fn ElementResolverMulti.share(r: ElementResolverMulti) -> ElementResolverMulti {
+    ElementResolverMulti {
+        base_element: r.base_element.clone(),
+        spec: r.spec.clone(),
+        cache: std.sync.Shared.share<std.sync.Mutex<Option<Vec<WebElement>>>>(r.cache),
+    }
+}
+
+/// Explicitly release the shared cache handle.
+pub fn ElementResolverMulti.release(move r: ElementResolverMulti) {
+    let ElementResolverMulti { base_element: _, spec: _, cache } = move r
+    std.sync.Shared.release_mutex<Option<Vec<WebElement>>>(move cache)
+}
+
+priv fn peek_multi(r: ElementResolverMulti) -> Option<Vec<WebElement>> {
+    std.sync.Shared.with_mutex<Option<Vec<WebElement>>, Option<Vec<WebElement>>>(
+        r.cache,
+        |mut slot: Option<Vec<WebElement>>| -> Option<Vec<WebElement>> { slot.clone() },
+    )
+}
+
+/// Return the cached element list if present, otherwise execute the query and cache it.
+pub fn ElementResolverMulti.resolve(
+    r: ElementResolverMulti,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    if peek_multi(r) is .Some(cached) {
+        return cached
+    }
+    let query: ElementQuery = build_resolver_query(r.base_element, r.spec)
+    let resolved: Vec<WebElement> = match r.spec.mode {
+        .NotEmpty => query.all_from_selector_required()?,
+        .AllowEmpty | .Single | .First => query.all_from_selector()?,
+    }
+    std.sync.Shared.with_mutex<Option<Vec<WebElement>>, ()>(
+        r.cache,
+        |mut slot: Option<Vec<WebElement>>| {
+            slot = .Some(resolved.clone())
+        },
+    )
+    resolved
+}
+
+/// Clear any cached element list.
+pub fn ElementResolverMulti.invalidate(r: ElementResolverMulti) {
+    std.sync.Shared.with_mutex<Option<Vec<WebElement>>, ()>(
+        r.cache,
+        |mut slot: Option<Vec<WebElement>>| {
+            slot = .None
+        },
+    )
+}
+
+/// Invalidate any cached list and re-run the underlying query.
+pub fn ElementResolverMulti.resolve_force(
+    r: ElementResolverMulti,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    r.invalidate()
+    r.resolve()?
+}
+
+/// Validate that every cached element is still present, returning `.None` if any is stale or uncached.
+pub fn ElementResolverMulti.validate(
+    r: ElementResolverMulti,
+) -> Option<Vec<WebElement>> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    match peek_multi(r) {
+        .Some(elems) => {
+            for elem in elems {
+                if !elem.is_present()? {
+                    return .None
+                }
+            }
+            .Some(move elems)
+        },
+        .None => .None,
+    }
+}
+
+/// Return the cached element list if all elements are still present, or re-query on staleness.
+pub fn ElementResolverMulti.resolve_present(
+    r: ElementResolverMulti,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    match r.validate()? {
+        .Some(elems) => move elems,
+        .None => r.resolve_force()?,
+    }
+}

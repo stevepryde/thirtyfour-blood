@@ -153,7 +153,7 @@ pub fn ExtensionRequest.new(
     }
 }
 
-/// All 63 W3C WebDriver Classic commands (plus legacy log endpoints and `ExtensionCommand`).
+/// All 65 W3C WebDriver Classic commands (plus legacy log endpoints and `ExtensionCommand`).
 @derive(std.Eq)
 pub enum Command {
     NewSession { capabilities: std.json.Value },
@@ -187,6 +187,8 @@ pub enum Command {
     FindElements { selector: Selector },
     FindElementFromElement { element_id: ElementId, selector: Selector },
     FindElementsFromElement { element_id: ElementId, selector: Selector },
+    FindElementFromShadowRoot { shadow_id: ShadowRootId, selector: Selector },
+    FindElementsFromShadowRoot { shadow_id: ShadowRootId, selector: Selector },
     IsElementSelected { element_id: ElementId },
     IsElementDisplayed { element_id: ElementId },
     GetElementAttribute { element_id: ElementId, name: str },
@@ -323,6 +325,14 @@ pub fn Command.format_request(cmd: Command, session_id: SessionId) -> RequestDat
         },
         .FindElementsFromElement { element_id, selector } => {
             RequestData.new(.Post, "session/$sid/element/${element_id.id}/elements")
+                .with_body(selector_body(selector))
+        },
+        .FindElementFromShadowRoot { shadow_id, selector } => {
+            RequestData.new(.Post, "session/$sid/shadow/${shadow_id.id}/element")
+                .with_body(selector_body(selector))
+        },
+        .FindElementsFromShadowRoot { shadow_id, selector } => {
+            RequestData.new(.Post, "session/$sid/shadow/${shadow_id.id}/elements")
                 .with_body(selector_body(selector))
         },
         .IsElementSelected { element_id } => RequestData.new(.Get, "session/$sid/element/${element_id.id}/selected"),

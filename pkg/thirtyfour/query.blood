@@ -1,0 +1,642 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour
+
+/// Where an `ElementQuery` searches: the full document (`Session`) or beneath an element (`Element`).
+@derive(std.Eq)
+pub enum ElementQuerySource {
+    Session(SessionHandle),
+    Element(WebElement),
+}
+
+/// Wait policy override stored in `ElementQueryOptions`.
+@derive(Copy, std.Eq)
+pub enum ElementQueryWaitOptions {
+    WaitDefault,
+    Wait { timeout_ms: u64, interval_ms: u64 },
+    NoWait,
+}
+
+/// Bulk options applied to an `ElementQuery` or `ElementResolver`.
+@derive(std.Eq)
+pub struct ElementQueryOptions {
+    pub ignore_errors: Option<bool> = .None,
+    pub description: Option<str> = .None,
+    pub wait: Option<ElementQueryWaitOptions> = .None,
+}
+
+pub fn ElementQueryOptions.new() -> ElementQueryOptions {
+    ElementQueryOptions {}
+}
+
+pub fn ElementQueryOptions.ignore_errors(
+    move o: ElementQueryOptions,
+    ignore: bool,
+) -> ElementQueryOptions {
+    ElementQueryOptions { ignore_errors: .Some(ignore), ..o }
+}
+
+pub fn ElementQueryOptions.description(
+    move o: ElementQueryOptions,
+    desc: str,
+) -> ElementQueryOptions {
+    ElementQueryOptions { description: .Some(desc.clone()), ..o }
+}
+
+pub fn ElementQueryOptions.wait(
+    move o: ElementQueryOptions,
+    wait_opt: ElementQueryWaitOptions,
+) -> ElementQueryOptions {
+    ElementQueryOptions { wait: .Some(wait_opt), ..o }
+}
+
+/// One filter paired with the `ignore_errors` setting active when it was attached.
+@derive(std.Eq)
+pub struct SelectorFilter {
+    pub condition: ElementCondition,
+    pub ignore_errors: bool,
+}
+
+/// One selector branch (`By` + zero or more post-filters) inside an `ElementQuery`.
+@derive(std.Eq)
+pub struct ElementSelector {
+    pub by: thirtyfour.protocol.By,
+    pub filters: Vec<SelectorFilter>,
+}
+
+pub fn ElementSelector.new(by: thirtyfour.protocol.By) -> ElementSelector {
+    ElementSelector {
+        by: by.clone(),
+        filters: Vec.new<SelectorFilter>(),
+    }
+}
+
+pub fn ElementSelector.add_filter(
+    mut s: ElementSelector,
+    condition: ElementCondition,
+    ignore_errors: bool,
+) {
+    s.filters.push(SelectorFilter {
+        condition: condition.clone(),
+        ignore_errors,
+    })
+}
+
+priv fn selector_summary(selectors: Vec<ElementSelector>) -> str {
+    let b = std.text.Builder.new()
+    b.push_str("[")
+    for i in 0u64..selectors.len() {
+        if i != 0u64 {
+            b.push_str(",")
+        }
+        b.push_str(std.text.show(selectors[i].by))
+    }
+    b.push_str("]")
+    b.finish()
+}
+
+priv fn escape_desc_default(s: str) -> str {
+    let b = std.text.Builder.with_capacity(s.len())
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        if dec.c == 92u32 {
+            b.push_str("\\\\")
+        } else if dec.c == 39u32 {
+            b.push_str("\\'")
+        } else if dec.c == 10u32 {
+            b.push_str("\\n")
+        } else if dec.c == 13u32 {
+            b.push_str("\\r")
+        } else if dec.c == 9u32 {
+            b.push_str("\\t")
+        } else {
+            let _ = b.push_scalar(dec.c)
+        }
+        i += dec.len
+    }
+    b.finish()
+}
+
+priv fn elements_description(len: Option<u64>, desc: str) -> str {
+    let suffix: str = match len {
+        .Some(1u64) => "element",
+        .Some(_) => "elements",
+        .None => "element(s)",
+    }
+    let trimmed: str = std.text.trim(desc)
+    if trimmed.is_empty() {
+        suffix
+    } else {
+        "'${escape_desc_default(desc)}' $suffix"
+    }
+}
+
+priv fn query_no_such_element(
+    selectors: Vec<ElementSelector>,
+    desc: str,
+) -> thirtyfour.protocol.WebDriverError {
+    let elem_desc: str = elements_description(.None, desc)
+    thirtyfour.protocol.no_such_element(
+        "no such element: $elem_desc not found using selectors: ${selector_summary(selectors)}",
+    )
+}
+
+priv fn filter_elements_by_conditions(
+    move elements: Vec<WebElement>,
+    filters: Vec<SelectorFilter>,
+) -> Vec<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    let cur: Vec<WebElement> = move elements
+    for f in filters {
+        let next: Vec<WebElement> = Vec.new<WebElement>()
+        for elem in move cur {
+            if eval_condition(f.condition, elem, f.ignore_errors)? {
+                next.push(move elem)
+            }
+        }
+        cur = move next
+        if cur.is_empty() {
+            break
+        }
+    }
+    cur
+}
+
+/// Polling, multi-branch element query builder (`AI-AUTO-004`, `AI-INT-005`).
+@derive(std.Eq)
+pub struct ElementQuery {
+    pub source: ElementQuerySource,
+    pub poller: thirtyfour.protocol.ElementPollerConfig,
+    pub selectors: Vec<ElementSelector>,
+    pub options: ElementQueryOptions,
+}
+
+/// Construct an `ElementQuery` with one initial selector and poller config.
+pub fn ElementQuery.new(
+    source: ElementQuerySource,
+    by: thirtyfour.protocol.By,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) -> ElementQuery {
+    let selectors: Vec<ElementSelector> = Vec.new<ElementSelector>()
+    selectors.push(ElementSelector.new(by))
+    ElementQuery {
+        source: source.clone(),
+        poller,
+        selectors: move selectors,
+        options: ElementQueryOptions.new(),
+    }
+}
+
+/// Apply bulk `ElementQueryOptions` (including any wait override).
+pub fn ElementQuery.options(move q: ElementQuery, options: ElementQueryOptions) -> ElementQuery {
+    let wait_opt: Option<ElementQueryWaitOptions> = options.wait
+    let updated = ElementQuery { options: options.clone(), ..q }
+    match wait_opt {
+        .None | .Some(.WaitDefault) => updated,
+        .Some(.Wait { timeout_ms, interval_ms }) => updated.wait(timeout_ms, interval_ms),
+        .Some(.NoWait) => updated.nowait(),
+    }
+}
+
+/// Attach a human-readable description included in `NoSuchElement` / `Timeout` errors.
+pub fn ElementQuery.desc(move q: ElementQuery, description: str) -> ElementQuery {
+    let opts: ElementQueryOptions = q.options.description(description)
+    ElementQuery { options: move opts, ..q }
+}
+
+/// Configure whether filter errors are ignored during polling (defaults to `false` on queries).
+pub fn ElementQuery.ignore_errors(move q: ElementQuery, ignore: bool) -> ElementQuery {
+    let opts: ElementQueryOptions = q.options.ignore_errors(ignore)
+    ElementQuery { options: move opts, ..q }
+}
+
+/// Override the polling strategy for this query only.
+pub fn ElementQuery.with_poller(
+    move q: ElementQuery,
+    poller: thirtyfour.protocol.ElementPollerConfig,
+) -> ElementQuery {
+    ElementQuery { poller, ..q }
+}
+
+/// Poll with explicit `timeout_ms` and `interval_ms`.
+pub fn ElementQuery.wait(move q: ElementQuery, timeout_ms: u64, interval_ms: u64) -> ElementQuery {
+    q.with_poller(.TimeoutWithInterval { timeout_ms, interval_ms })
+}
+
+/// Disable waiting: check selectors once and return immediately.
+pub fn ElementQuery.nowait(move q: ElementQuery) -> ElementQuery {
+    q.with_poller(.NoWait)
+}
+
+/// Append a fallback selector branch; subsequent filters attach to this new branch.
+pub fn ElementQuery.or(move q: ElementQuery, by: thirtyfour.protocol.By) -> ElementQuery {
+    q.selectors.push(ElementSelector.new(by))
+    q
+}
+
+/// Attach a built-in `ElementCondition` filter to the most recently added selector branch.
+pub fn ElementQuery.with_condition(
+    move q: ElementQuery,
+    cond: ElementCondition,
+) -> ElementQuery {
+    let ignore: bool = q.options.ignore_errors ?? false
+    let n: u64 = q.selectors.len()
+    if n > 0u64 {
+        let last_idx: u64 = n - 1u64
+        q.selectors[last_idx].add_filter(cond, ignore)
+    }
+    q
+}
+
+// --- Built-in filter builders ---
+
+pub fn ElementQuery.and_enabled(move q: ElementQuery) -> ElementQuery { q.with_condition(.Enabled) }
+pub fn ElementQuery.and_not_enabled(move q: ElementQuery) -> ElementQuery { q.with_condition(.NotEnabled) }
+pub fn ElementQuery.and_selected(move q: ElementQuery) -> ElementQuery { q.with_condition(.Selected) }
+pub fn ElementQuery.and_not_selected(move q: ElementQuery) -> ElementQuery { q.with_condition(.NotSelected) }
+pub fn ElementQuery.and_displayed(move q: ElementQuery) -> ElementQuery { q.with_condition(.Displayed) }
+pub fn ElementQuery.and_not_displayed(move q: ElementQuery) -> ElementQuery { q.with_condition(.NotDisplayed) }
+pub fn ElementQuery.and_clickable(move q: ElementQuery) -> ElementQuery { q.with_condition(.Clickable) }
+pub fn ElementQuery.and_not_clickable(move q: ElementQuery) -> ElementQuery { q.with_condition(.NotClickable) }
+
+pub fn ElementQuery.with_text(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.HasText { matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_text(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.LacksText { matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_id(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.HasId { matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_id(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.LacksId { matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_class(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.HasClass { matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_class(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.LacksClass { matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_tag(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.HasTag { matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_tag(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.LacksTag { matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_value(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.HasValue { matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_value(move q: ElementQuery, matcher: thirtyfour.protocol.StringMatch) -> ElementQuery {
+    q.with_condition(.LacksValue { matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_attribute(
+    move q: ElementQuery,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) -> ElementQuery {
+    q.with_condition(.HasAttribute { name: name.clone(), matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_attribute(
+    move q: ElementQuery,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) -> ElementQuery {
+    q.with_condition(.LacksAttribute { name: name.clone(), matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_attributes(
+    move q: ElementQuery,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) -> ElementQuery {
+    q.with_condition(.HasAttributes { pairs: pairs.clone() })
+}
+pub fn ElementQuery.without_attributes(
+    move q: ElementQuery,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) -> ElementQuery {
+    q.with_condition(.LacksAttributes { pairs: pairs.clone() })
+}
+pub fn ElementQuery.with_property(
+    move q: ElementQuery,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) -> ElementQuery {
+    q.with_condition(.HasProperty { name: name.clone(), matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_property(
+    move q: ElementQuery,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) -> ElementQuery {
+    q.with_condition(.LacksProperty { name: name.clone(), matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_properties(
+    move q: ElementQuery,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) -> ElementQuery {
+    q.with_condition(.HasProperties { pairs: pairs.clone() })
+}
+pub fn ElementQuery.without_properties(
+    move q: ElementQuery,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) -> ElementQuery {
+    q.with_condition(.LacksProperties { pairs: pairs.clone() })
+}
+pub fn ElementQuery.with_css_property(
+    move q: ElementQuery,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) -> ElementQuery {
+    q.with_condition(.HasCssProperty { name: name.clone(), matcher: matcher.clone() })
+}
+pub fn ElementQuery.without_css_property(
+    move q: ElementQuery,
+    name: str,
+    matcher: thirtyfour.protocol.StringMatch,
+) -> ElementQuery {
+    q.with_condition(.LacksCssProperty { name: name.clone(), matcher: matcher.clone() })
+}
+pub fn ElementQuery.with_css_properties(
+    move q: ElementQuery,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) -> ElementQuery {
+    q.with_condition(.HasCssProperties { pairs: pairs.clone() })
+}
+pub fn ElementQuery.without_css_properties(
+    move q: ElementQuery,
+    pairs: Vec<(str, thirtyfour.protocol.StringMatch)>,
+) -> ElementQuery {
+    q.with_condition(.LacksCssProperties { pairs: pairs.clone() })
+}
+
+// --- Core polling engine ---
+
+priv fn fetch_from_source(
+    source: ElementQuerySource,
+    by: thirtyfour.protocol.By,
+) -> Vec<WebElement> needs { WebDriverHttp } fails { thirtyfour.protocol.WebDriverError } {
+    match source {
+        .Session(h) => h.find_all(by)?,
+        .Element(e) => e.find_all(by)?,
+    }
+}
+
+priv fn dedup_push_elements(
+    mut seen: std.Set<thirtyfour.protocol.ElementId>,
+    mut out: Vec<WebElement>,
+    move incoming: Vec<WebElement>,
+) {
+    for elem in move incoming {
+        let eid: thirtyfour.protocol.ElementId = elem.element_id()
+        if !seen.contains(eid) {
+            let _ = seen.insert(move eid)
+            out.push(move elem)
+        }
+    }
+}
+
+priv fn run_query_poller(
+    q: ElementQuery,
+    short_circuit: bool,
+    stop_on_miss: bool,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let desc: str = q.options.description ?? ""
+    if q.selectors.is_empty() {
+        fail query_no_such_element(q.selectors, desc)
+    }
+    let poller: PollerState = PollerState.start(q.poller)
+    loop {
+        // Fresh per-poll state so absence checks never retain historical matches (AI-INT-005).
+        let seen: std.Set<thirtyfour.protocol.ElementId> = std.Set.new<thirtyfour.protocol.ElementId>()
+        let elements: Vec<WebElement> = Vec.new<WebElement>()
+        for selector in q.selectors {
+            let fetched: Vec<WebElement> = try {
+                fetch_from_source(q.source, selector.by)?
+            } catch {
+                thirtyfour.protocol.WebDriverError.NoSuchElement { .. } => Vec.new<WebElement>(),
+                err => fail err,
+            }
+            let filtered: Vec<WebElement> = if fetched.is_empty() {
+                move fetched
+            } else {
+                filter_elements_by_conditions(move fetched, selector.filters)?
+            }
+            if short_circuit && (stop_on_miss == filtered.is_empty()) {
+                return filtered
+            }
+            dedup_push_elements(mut seen, mut elements, move filtered)
+        }
+        if stop_on_miss == elements.is_empty() {
+            return elements
+        }
+        if !poller.tick() {
+            return elements
+        }
+    }
+}
+
+// --- Retrievers ---
+
+/// Return true if at least one element matches any selector branch (with filters).
+pub fn ElementQuery.exists(
+    q: ElementQuery,
+) -> bool needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let elements: Vec<WebElement> = run_query_poller(q, true, false)?
+    !elements.is_empty()
+}
+
+/// Poll until no element matches any selector branch (including filters), returning
+/// whether absence was observed before the poller ended (`AI-INT-005`).
+pub fn ElementQuery.not_exists(
+    q: ElementQuery,
+) -> bool needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let elements: Vec<WebElement> = run_query_poller(q, false, true)?
+    elements.is_empty()
+}
+
+/// Poll until no element matches any selector branch; fails with `WebDriverError.Timeout`
+/// if matching elements remain when polling ends (`AI-INT-005`).
+pub fn ElementQuery.wait_until_gone(
+    q: ElementQuery,
+) needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let elements: Vec<WebElement> = run_query_poller(q, false, true)?
+    if elements.is_empty() {
+        return
+    }
+    let desc: str = q.options.description ?? ""
+    let elem_desc: str = elements_description(.None, desc)
+    fail thirtyfour.protocol.WebDriverError.Timeout {
+        msg: "timed out waiting for $elem_desc to disappear using selectors: ${selector_summary(q.selectors)}",
+    }
+}
+
+/// Return the first matching `WebElement`, or `.None` if none match.
+pub fn ElementQuery.first_opt(
+    q: ElementQuery,
+) -> Option<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let elements: Vec<WebElement> = run_query_poller(q, true, false)?
+    if elements.is_empty() {
+        .None
+    } else {
+        .Some(elements[0u64].clone())
+    }
+}
+
+/// Return the first matching `WebElement`, or fail with `NoSuchElement`.
+pub fn ElementQuery.first(
+    q: ElementQuery,
+) -> WebElement needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    match q.first_opt()? {
+        .Some(e) => move e,
+        .None => fail query_no_such_element(q.selectors, q.options.description ?? ""),
+    }
+}
+
+/// Require that exactly one element matches across all selectors and filters.
+/// Fails with `NoSuchElement` on 0 matches or >1 matches (with exact count diagnostic).
+pub fn ElementQuery.single(
+    q: ElementQuery,
+) -> WebElement needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let elements: Vec<WebElement> = run_query_poller(q, false, false)?
+    let count: u64 = elements.len()
+    if count == 1u64 {
+        elements[0u64].clone()
+    } else if count > 1u64 {
+        let desc: str = q.options.description ?? ""
+        let elem_desc: str = elements_description(.Some(count), desc)
+        fail thirtyfour.protocol.no_such_element(
+            "too many elements received; found $count $elem_desc using selectors: ${selector_summary(q.selectors)}",
+        )
+    } else {
+        fail query_no_such_element(q.selectors, q.options.description ?? "")
+    }
+}
+
+/// Return all matching elements across all selector branches (empty if none match).
+pub fn ElementQuery.any(
+    q: ElementQuery,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    run_query_poller(q, false, false)?
+}
+
+/// Return all matching elements across all selector branches, failing with `NoSuchElement` if empty.
+pub fn ElementQuery.any_required(
+    q: ElementQuery,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let elements: Vec<WebElement> = run_query_poller(q, false, false)?
+    if elements.is_empty() {
+        fail query_no_such_element(q.selectors, q.options.description ?? "")
+    }
+    elements
+}
+
+/// Return all matching elements from the first matching selector branch (empty if none match).
+pub fn ElementQuery.all_from_selector(
+    q: ElementQuery,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    run_query_poller(q, true, false)?
+}
+
+/// Return all matching elements from the first matching selector branch, failing if empty.
+pub fn ElementQuery.all_from_selector_required(
+    q: ElementQuery,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let elements: Vec<WebElement> = run_query_poller(q, true, false)?
+    if elements.is_empty() {
+        fail query_no_such_element(q.selectors, q.options.description ?? "")
+    }
+    elements
+}
+
+/// Poll with an inline custom predicate (`D-6`), returning all matching elements.
+@inline
+pub fn ElementQuery.all_where(
+    q: ElementQuery,
+    pred: (WebElement) -> Result<bool, thirtyfour.protocol.WebDriverError>,
+) -> Vec<WebElement> needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let desc: str = q.options.description ?? ""
+    if q.selectors.is_empty() {
+        fail query_no_such_element(q.selectors, desc)
+    }
+    let ignore: bool = q.options.ignore_errors ?? false
+    let poller: PollerState = PollerState.start(q.poller)
+    loop {
+        let seen: std.Set<thirtyfour.protocol.ElementId> = std.Set.new<thirtyfour.protocol.ElementId>()
+        let elements: Vec<WebElement> = Vec.new<WebElement>()
+        for selector in q.selectors {
+            let fetched: Vec<WebElement> = try {
+                fetch_from_source(q.source, selector.by)?
+            } catch {
+                thirtyfour.protocol.WebDriverError.NoSuchElement { .. } => Vec.new<WebElement>(),
+                err => fail err,
+            }
+            let filtered: Vec<WebElement> = if fetched.is_empty() {
+                move fetched
+            } else {
+                filter_elements_by_conditions(move fetched, selector.filters)?
+            }
+            let matched: Vec<WebElement> = Vec.new<WebElement>()
+            for elem in move filtered {
+                let keep: bool = match pred(elem) {
+                    .Ok(b) => b,
+                    .Err(err) => {
+                        if ignore { false } else { fail err }
+                    },
+                }
+                if keep {
+                    matched.push(move elem)
+                }
+            }
+            dedup_push_elements(mut seen, mut elements, move matched)
+        }
+        if !elements.is_empty() {
+            return elements
+        }
+        if !poller.tick() {
+            return elements
+        }
+    }
+}
+
+/// Poll with an inline custom predicate (`D-6`), returning the first matching element
+/// or failing with `NoSuchElement`.
+@inline
+pub fn ElementQuery.first_where(
+    q: ElementQuery,
+    pred: (WebElement) -> Result<bool, thirtyfour.protocol.WebDriverError>,
+) -> WebElement needs { WebDriverHttp, std.sys.Clock } fails { thirtyfour.protocol.WebDriverError } {
+    let desc: str = q.options.description ?? ""
+    if q.selectors.is_empty() {
+        fail query_no_such_element(q.selectors, desc)
+    }
+    let ignore: bool = q.options.ignore_errors ?? false
+    let poller: PollerState = PollerState.start(q.poller)
+    loop {
+        for selector in q.selectors {
+            let fetched: Vec<WebElement> = try {
+                fetch_from_source(q.source, selector.by)?
+            } catch {
+                thirtyfour.protocol.WebDriverError.NoSuchElement { .. } => Vec.new<WebElement>(),
+                err => fail err,
+            }
+            let filtered: Vec<WebElement> = if fetched.is_empty() {
+                move fetched
+            } else {
+                filter_elements_by_conditions(move fetched, selector.filters)?
+            }
+            for elem in move filtered {
+                let keep: bool = match pred(elem) {
+                    .Ok(b) => b,
+                    .Err(err) => {
+                        if ignore { false } else { fail err }
+                    },
+                }
+                if keep {
+                    return elem
+                }
+            }
+        }
+        if !poller.tick() {
+            fail query_no_such_element(q.selectors, desc)
+        }
+    }
+}
