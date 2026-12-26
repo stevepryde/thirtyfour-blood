@@ -12,7 +12,7 @@ priv fn log_out(line: str) needs { std.sys.Stdio } {
 priv fn run_bidi_demo(
     mut driver: thirtyfour.WebDriver,
 ) -> Result<(), thirtyfour.protocol.WebDriverError>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
     let bidi: thirtyfour.bidi.Session = try {
         driver.bidi_connect()?
     } catch {
@@ -60,7 +60,22 @@ priv fn run_bidi_demo(
         let intercept_id: thirtyfour.bidi.InterceptId = intercept_res.intercept.clone()
         let intercept_res_body: Result<(), thirtyfour.bidi.Error> = try {
             bidi.subscribe(thirtyfour.bidi.BeforeRequestSent.method())?
-            let _ = bidi.browsing_context_navigate(ctx, "https://example.com", .Some(.None))?
+            // Trigger navigation asynchronously via WebDriver Classic executeScript so the
+            // BiDi command loop stays free to receive and continue the blocked request.
+            let nav_args: Vec<std.json.Value> = [thirtyfour.protocol.val_str("https://example.com")]
+            try {
+                let _ = driver.execute(
+                    "setTimeout(function(u){ window.location.href = u; }, 20, arguments[0]);",
+                    nav_args,
+                )?
+            } catch {
+                err => fail thirtyfour.bidi.Error.new(
+                    "browsingContext.navigate",
+                    "unknown error",
+                    std.text.show(err),
+                    .None,
+                ),
+            }
             match bidi.next_event_for(thirtyfour.bidi.BeforeRequestSent.method(), 5_000u64)? {
                 .Some(raw_req) => {
                     let req_ev: thirtyfour.bidi.BeforeRequestSent =

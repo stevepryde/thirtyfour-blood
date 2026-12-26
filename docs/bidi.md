@@ -54,7 +54,12 @@ let added: thirtyfour.bidi.AddInterceptResult = bidi.network_add_intercept(
 bidi.subscribe(thirtyfour.bidi.BeforeRequestSent.method())?
 
 let body_res: Result<(), thirtyfour.bidi.Error> = try {
-    let _ = bidi.browsing_context_navigate(ctx, "https://example.com", .Some(.None))?
+    // Trigger navigation asynchronously so the BiDi WebSocket stays free to receive
+    // and continue the blocked `network.beforeRequestSent` event.
+    let _ = driver.execute(
+        "setTimeout(function(u){ window.location.href = u; }, 20, arguments[0]);",
+        [thirtyfour.protocol.val_str("https://example.com")],
+    )?
     match bidi.next_event_for(thirtyfour.bidi.BeforeRequestSent.method(), 5_000u64)? {
         .Some(raw) => {
             let ev: thirtyfour.bidi.BeforeRequestSent =
