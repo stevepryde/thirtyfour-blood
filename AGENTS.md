@@ -28,6 +28,7 @@ Thirtyfour for Blood is a full port of the Rust [thirtyfour](https://github.com/
 Run from the repository root (`/Users/steve/Projects/thirtyfour-blood`):
 
 ```sh
+blood pkg fetch                                 # Fetch locked .Blood packages on a fresh checkout
 blood check                                     # Type-check & ownership verify workspace
 blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour thirtyfour.cli
 blood test                                      # Run all unit/mock tests across workspace

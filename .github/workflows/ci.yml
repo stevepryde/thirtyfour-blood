@@ -32,6 +32,9 @@ jobs:
       - name: Verify Blood version
         run: blood --version
 
+      - name: Fetch locked Blood packages
+        run: blood pkg fetch
+
       - name: Type-check and ownership-verify workspace
         run: blood check
 

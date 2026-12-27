@@ -122,6 +122,7 @@ All 7 example packages under [`examples/`](examples/) are workspace members chec
 ## Verification
 
 ```sh
+blood pkg fetch
 blood check
 blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour.chrome thirtyfour thirtyfour.cli
 blood test
