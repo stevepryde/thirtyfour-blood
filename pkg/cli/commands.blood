@@ -26,7 +26,7 @@ pub fn resolve_cache_dir(explicit: Option<str>) -> str needs { std.sys.Env } {
 
 priv fn print_usage() needs { std.sys.Stdio } {
     let b = std.text.Builder.new()
-    b.push_str("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.22)\n\n")
+    b.push_str("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.25)\n\n")
     b.push_str("USAGE:\n")
     b.push_str("  thirtyfour <command> [options]\n\n")
     b.push_str("COMMANDS:\n")
@@ -458,7 +458,7 @@ pub fn run_cli(
         "driver" => cmd_driver(args),
         "probe" => cmd_probe(args),
         "version" | "--version" | "-V" => {
-            write_stdout("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.22)\n")
+            write_stdout("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.25)\n")
             EXIT_OK
         },
         "help" | "--help" | "-h" => {
