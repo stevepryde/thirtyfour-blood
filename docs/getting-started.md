@@ -1,13 +1,13 @@
 # Getting Started
 
-This guide walks through installing Blood `0.0.22`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
+This guide walks through installing Blood `0.0.25`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
 
 ## Prerequisites
 
-1. **Blood `0.0.22` toolchain:**
+1. **Blood `0.0.25` toolchain:**
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
-   sh install.sh
+   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh
+   BLOOD_VERSION=0.0.25 sh install.sh
    export PATH="$HOME/.blood/bin:$PATH"
    blood --version
    ```
@@ -22,7 +22,7 @@ In your `workspace.blood`, include the three capability grants required by Blood
 
 ```blood
 Workspace {
-    toolchain: "0.0.22"
+    toolchain: "0.0.25"
     members: ["pkg/*"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

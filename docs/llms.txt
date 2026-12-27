@@ -1,6 +1,6 @@
 # Thirtyfour for Blood
 
-> Pure Blood `0.0.22` W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed driver, testing, and component-generation ecosystem ported from `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C FFI; strict capability isolation.
+> Pure Blood `0.0.25` W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed driver, testing, and component-generation ecosystem ported from `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C FFI; strict capability isolation.
 
 ## Packages
 
@@ -15,7 +15,7 @@
 ## Documentation
 
 - [Documentation Index](./README.md): Full guide index and runnable example matrix.
-- [Getting Started](./getting-started.md): Blood `0.0.22` toolchain, `workspace.blood` grants, `package.blood` deps, and first managed test.
+- [Getting Started](./getting-started.md): Blood `0.0.25` toolchain, `workspace.blood` grants, `package.blood` deps, and first managed test.
 - [AI/LLM Quickstart](./ai-quickstart.md): Compact source of truth for AI coding agents writing `thirtyfour` Blood automation.
 - [Reliable AI-Generated Tests](./reliable-tests.md): Pasteable agent checklist, linear `WebDriver` ownership, and `BrowserTestError` 2×2 precedence table.
 - [Task-Oriented Recipes](./recipes.md): 12 copyable Blood recipes (login, search, modal, iframe, shadow DOM, file upload, screenshot-on-failure, table/list, browser/driver logs, CDP cache/network, BiDi events, isolated `BrowserContext`s).

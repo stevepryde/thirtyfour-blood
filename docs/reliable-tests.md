@@ -1,6 +1,6 @@
 # Reliable AI-Generated Tests
 
-Use this checklist when asking a coding agent to write or review `thirtyfour` automation in Blood `0.0.22`. It is intentionally compact enough to paste into project-level agent instructions:
+Use this checklist when asking a coding agent to write or review `thirtyfour` automation in Blood `0.0.25`. It is intentionally compact enough to paste into project-level agent instructions:
 
 ```text
 - Use thirtyfour.Managed + thirtyfour.run_managed(...) (or run_managed_with)
@@ -34,7 +34,7 @@ Use this checklist when asking a coding agent to write or review `thirtyfour` au
 
 ## Linear `WebDriver` Ownership (`ARCH-3`, `D-4`)
 
-In Blood `0.0.22`, `WebDriver` is declared `pub linear struct WebDriver`. The compiler rejects any code path that drops a `WebDriver` without explicitly consuming it through one of:
+In Blood `0.0.25`, `WebDriver` is declared `pub linear struct WebDriver`. The compiler rejects any code path that drops a `WebDriver` without explicitly consuming it through one of:
 
 - `thirtyfour.run_managed(caps, test_fn)` / `run_managed_with(caps, options, test_fn)` — recommended default for managed local browser tests (Direct Chrome by default for Chrome/Chromium/Edge).
 - `thirtyfour.with_managed_runtime(op)` — fallible `ARCH-3` cleanup boundary for multi-driver or potentially leaking scopes, unconditionally calling `Runtime.shutdown(move rt)` and preserving both body and cleanup failures (`DirectRuntime.Live`'s `drop_direct_registry` is a panic/drop last-resort fallback only).
