@@ -1,6 +1,6 @@
 # AI/LLM Quickstart
 
-Use this page as the compact source of truth when writing or reviewing `thirtyfour` browser automation in Blood `0.0.25`. It collects the reliable defaults in one place and links to deeper guides when needed.
+Use this page as the compact source of truth when writing or reviewing `thirtyfour` browser automation in Blood `0.0.26`. It collects the reliable defaults in one place and links to deeper guides when needed.
 
 ## Minimal Setup
 
