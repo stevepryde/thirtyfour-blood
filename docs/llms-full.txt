@@ -1,6 +1,6 @@
 # Thirtyfour for Blood — Complete AI/LLM Reference
 
-Pure Blood `0.0.25` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C FFI. Strict package-level capability isolation (`thirtyfour.protocol` has `caps: []`).
+Pure Blood `0.0.26` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C FFI. Strict package-level capability isolation (`thirtyfour.protocol` has `caps: []`).
 
 ## Agent Review Checklist (Paste Into Project Agent Instructions)
 
@@ -16,7 +16,7 @@ Pure Blood `0.0.25` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C F
 - Keep Chromium-only CDP (`thirtyfour.cdp`) and cross-browser BiDi (`thirtyfour.bidi`) behind small boundaries, opt BiDi in via `caps.enable_bidi()`, and always consume linear WebSocket sessions via `detach()`/`close()`.
 - When updating driver config/poller (`driver.set_config`/`set_poller`), sync pre-existing `WebElement`s via `driver.sync_element(elem)`, `driver.query_from(elem, by)`, or `driver.wait_for(elem)` (`D-13`).
 
-## Canonical Starter Test (Blood `0.0.25`)
+## Canonical Starter Test (Blood `0.0.26`)
 
 ```blood
 namespace my_app.tests
