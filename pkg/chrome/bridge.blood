@@ -271,7 +271,7 @@ priv fn fail_launch_with_cleanup(
     move cdp_opt: Option<thirtyfour.cdp.Session>,
     err: thirtyfour.protocol.WebDriverError,
 ) -> DirectSession
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     if move cdp_opt is .Some(cdp) {
         cdp.abort()
@@ -296,7 +296,7 @@ priv fn fail_launch_with_cleanup(
 pub fn DirectSession.launch(
     move options: LaunchOptions,
 ) -> DirectSession
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let nonce_res: Result<str, thirtyfour.protocol.WebDriverError> = try {
         .Ok(random_hex_nonce(8u64)?)
@@ -604,7 +604,7 @@ pub fn DirectSession.purge_elements(
     target_id: str,
     frame_filter: Option<str>,
     release_remote: bool,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     if !release_remote {
         s.purge_elements_local(target_id, frame_filter)
         return
@@ -801,7 +801,7 @@ pub fn DirectSession.drain_cdp_events(mut s: DirectSession) {
 pub fn DirectSession.poll_dialog_events(
     mut s: DirectSession,
     wait_ms: u64,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     s.drain_internal_events()
     if s.active_dialog is .Some(_) {
         return
@@ -852,7 +852,7 @@ pub fn DirectSession.send_or_dialog_opt(
     params: std.json.Value,
     timeout_ms: Option<u64>,
 ) -> Option<std.json.Value>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let out: thirtyfour.cdp.SendOrDialog = try {
         s.cdp.send_to_session_raw_or_dialog_opt(.Some(sid.clone()), method, params, timeout_ms)?
@@ -878,7 +878,7 @@ pub fn DirectSession.send_or_dialog(
     params: std.json.Value,
     timeout_ms: u64,
 ) -> Option<std.json.Value>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let cap_ms: u64 = s.cdp.command_timeout_ms()
     let eff_ms: u64 = if cap_ms > 0u64 { std.num.min<u64>(timeout_ms, cap_ms) } else { timeout_ms }
@@ -892,7 +892,7 @@ pub fn DirectSession.dispatch(
     path: str,
     body_opt: Option<str>,
 ) -> (u16, str)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     s.drain_internal_events()
     let route: NormalizedRoute = normalize_w3c_path(path)
     if route.session_id is .Some(req_sid) {
@@ -925,7 +925,7 @@ pub fn DirectSession.dispatch_with_timeout(
     body_opt: Option<str>,
     timeout_ms: u64,
 ) -> (u16, str)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let prev_ms: u64 = s.cdp.command_timeout_ms()
     let prev_req: Option<u64> = s.active_request_timeout_ms
     let eff_ms: u64 = if timeout_ms == 0u64 { 120_000u64 } else { timeout_ms }
@@ -945,7 +945,7 @@ pub fn DirectSession.dispatch_with_timeout(
 pub fn DirectSession.create_browser_context(
     mut s: DirectSession,
 ) -> thirtyfour.cdp.BrowserContextId
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let bc_id: thirtyfour.cdp.BrowserContextId = try {
         s.cdp.create_browser_context()?
@@ -962,7 +962,7 @@ pub fn DirectSession.create_browser_context(
 pub fn DirectSession.dispose_browser_context(
     mut s: DirectSession,
     id: thirtyfour.cdp.BrowserContextId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let targets_before: Vec<thirtyfour.cdp.TargetInfo> = try {
         s.cdp.target_get_targets()?
@@ -1018,7 +1018,7 @@ pub fn DirectSession.new_tab_in_context(
     mut s: DirectSession,
     context_id: thirtyfour.cdp.BrowserContextId,
 ) -> thirtyfour.cdp.TargetId
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     try {
         s.cdp.create_target_in_context("about:blank", .Some(context_id.clone()))?
@@ -1033,7 +1033,7 @@ pub fn DirectSession.set_file_input_files(
     mut s: DirectSession,
     element_id: str,
     files: Vec<str>,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let res: Result<(), BridgeError> = try {
         let rec: ElementRecord = s.lookup_element(element_id)?
@@ -1064,7 +1064,7 @@ pub fn DirectSession.cdp_send_raw(
     method: str,
     params: std.json.Value,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     try {
         if method.starts_with("Browser.") || method.starts_with("Target.") {
@@ -1083,7 +1083,7 @@ pub fn DirectSession.next_cdp_event_for(
     method: str,
     timeout_ms: u64,
 ) -> Option<thirtyfour.cdp.RawEvent>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     try {
         s.cdp.next_event_for(method, timeout_ms)?
@@ -1097,7 +1097,7 @@ pub fn DirectSession.next_cdp_event_for(
 /// sharing one shutdown deadline budget and preserving all cleanup errors (`ARCH-3`).
 pub fn DirectSession.close(
     move s: DirectSession,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let DirectSession {
         session_id: _,

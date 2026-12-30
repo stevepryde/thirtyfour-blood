@@ -31,7 +31,7 @@ priv fn dispatch_element_subroute(
     segs: Vec<str>,
     body_opt: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let n: u64 = segs.len()
     if n < 2u64 {
@@ -157,7 +157,7 @@ priv fn dispatch_alert_subroute(
     sub: str,
     body_opt: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     s.poll_dialog_events(250u64)
     let dlg: ActiveDialog = match s.active_dialog {
@@ -222,7 +222,7 @@ priv fn dispatch_cookie_subroute(
     segs: Vec<str>,
     body_opt: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     if segs.len() == 1u64 {
         if method is .Get {
@@ -331,7 +331,7 @@ priv fn dispatch_window_subroute(
     segs: Vec<str>,
     body_opt: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     if segs.len() == 1u64 {
         if method is .Get {
@@ -436,7 +436,7 @@ priv fn dispatch_extension_subroute(
     segs: Vec<str>,
     body_opt: Option<str>,
 ) -> Option<std.json.Value>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let head: str = segs[0u64].clone()
     let n: u64 = segs.len()
@@ -586,7 +586,7 @@ pub fn dispatch_route(
     route: NormalizedRoute,
     body_opt: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let segs: Vec<str> = route.segments
     let n: u64 = segs.len()

@@ -66,7 +66,7 @@ priv fn pool_remove_by_id(mut entries: Vec<PoolSlot>, driver_id: DriverId) -> Op
     }
 }
 
-priv fn pool_drop_state(move st: DriverPoolState) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+priv fn pool_drop_state(move st: DriverPoolState) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let DriverPoolState { entries, local_versions: _, resolved_versions: _ } = move st
     entries.drain_with(|move slot: PoolSlot| {
         let PoolSlot { key: _, process, active_leases: _ } = move slot
@@ -124,7 +124,7 @@ pub fn DriverLease.release(
     move lease: DriverLease,
     session_id: Option<str>,
     cleanup_profile: Option<str>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
   fails { Error } {
     let DriverLease {
         driver_id,
@@ -279,7 +279,7 @@ priv fn resolve_version_cached(
     caps_ver: Option<str>,
     platform: HostPlatform,
 ) -> str
-    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     if mgr.config.version is .Latest {
         return resolve_driver_version(
@@ -331,7 +331,7 @@ pub fn WebDriverManager.ensure_driver(
     browser: BrowserKind,
     caps: thirtyfour.protocol.Capabilities,
 ) -> (str, str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     if mgr.config.driver_paths.get_view(browser) is .Some(manual_path) {
         let owned_path: str = manual_path.to_owned()
@@ -413,7 +413,7 @@ pub fn WebDriverManager.acquire_driver(
     mgr: WebDriverManager,
     caps: thirtyfour.protocol.Capabilities,
 ) -> DriverLease
-    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let browser: BrowserKind = BrowserKind.from_capabilities(caps)?
     mgr.status_sink.emit(.BrowserKindResolved { browser })
@@ -538,7 +538,7 @@ pub fn WebDriverManager.acquire_driver(
 /// its owned shared handles, and propagate the first cleanup error if any.
 pub fn WebDriverManager.shutdown_all(
     move mgr: WebDriverManager,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
   fails { Error } {
     let WebDriverManager { config, status_sink, log_sink, pool, next_driver_id } = move mgr
     let procs: Vec<ManagedDriverProcess> = std.sync.Shared.with_mutex<DriverPoolState, Vec<ManagedDriverProcess>>(

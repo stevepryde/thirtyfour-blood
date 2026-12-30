@@ -93,7 +93,7 @@ priv fn shutdown_runtime_preserving_err(
     move rt: Runtime,
     err: thirtyfour.protocol.WebDriverError,
 ) -> thirtyfour.protocol.WebDriverError
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     let sd_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
         Runtime.shutdown(move rt)?
         ()
@@ -109,7 +109,7 @@ priv fn shutdown_runtime_preserving_err(
 priv fn check_auto_http_and_unknown_direct(
     port: u16,
 ) -> Result<bool, thirtyfour.protocol.WebDriverError>
-    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let rt: Runtime = Runtime.new()
     let client_res: Result<bool, thirtyfour.protocol.WebDriverError> =
         provide { WebDriverHttp.Auto(rt) } {
@@ -168,7 +168,7 @@ priv fn run_e2e_1_body(
     base_url: str,
     upload_path: str,
 ) -> Result<bool, thirtyfour.protocol.WebDriverError>
-    needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     try {
         assert driver.is_direct_chrome()
 
@@ -438,7 +438,7 @@ priv fn run_e2e_1_client(
     base_url: str,
     upload_path: str,
 ) -> Result<bool, thirtyfour.protocol.WebDriverError>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let run_res: Result<bool, BrowserTestError<thirtyfour.protocol.WebDriverError>> =
         provide { Managed } {
             run_managed(
@@ -460,7 +460,7 @@ priv fn run_e2e_2_body(
     mut driver: WebDriver,
     ctx_url: str,
 ) -> Result<bool, thirtyfour.protocol.WebDriverError>
-    needs { WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     try {
         assert driver.is_direct_chrome()
         let default_tab: thirtyfour.protocol.WindowHandle = driver.window()?
@@ -538,7 +538,7 @@ priv fn run_e2e_2_body(
 priv fn run_e2e_2_client(
     ctx_url: str,
 ) -> Result<bool, thirtyfour.protocol.WebDriverError>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let run_res: Result<bool, BrowserTestError<thirtyfour.protocol.WebDriverError>> =
         provide { Managed } {
             run_managed(
@@ -577,7 +577,7 @@ priv fn run_e2e_3_body(
 priv fn run_e2e_3_client(
     index_url: str,
 ) -> Result<bool, thirtyfour.protocol.WebDriverError>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let options: ManagedOptions = ManagedOptions.default().with_force_webdriver(true)
     let run_res: Result<bool, BrowserTestError<thirtyfour.protocol.WebDriverError>> =
         provide { Managed } {
@@ -628,7 +628,7 @@ test "join_server_url, extract_basic_auth_header, and parse_direct_url handle di
 test "Direct-only BrowserContext APIs reject non-Direct Chrome with UnsupportedOperation without sending HTTP" {
     let m: MockHttp = MockHttp.new()
     defer m.release()
-    provide { std.sys.Host, MockWebDriverHttp(m.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(m.state) } {
         let driver: WebDriver = mock_driver("s1")
         assert !driver.is_direct_chrome()
         assert (try driver.create_browser_context()) is .Err(.UnsupportedOperation { .. })
@@ -642,7 +642,7 @@ test "Direct-only BrowserContext APIs reject non-Direct Chrome with UnsupportedO
 }
 
 test "WebDriver.managed_auto rejects chrome_binary and user_data_dir on Firefox fallback" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let rt: Runtime = Runtime.new()
         let ff_caps: thirtyfour.protocol.Capabilities =
             thirtyfour.protocol.DesiredCapabilities.firefox().into_capabilities()
@@ -682,7 +682,7 @@ test "WebDriver.managed_auto rejects chrome_binary and user_data_dir on Firefox 
 }
 
 test "WebDriverHttp.Live rejects direct:// URLs clearly" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         provide { WebDriverHttp.Live } {
             let req = WireRequest {
                 method: .Get,
@@ -704,7 +704,7 @@ test "WebDriverHttp.Live rejects direct:// URLs clearly" {
 }
 
 test "WebDriverHttp.Auto routes http:// to real HTTP server and unknown direct:// to InvalidSessionId" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (srv, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(
             http.ServerConfig { drain_ms: 200u64 },
         )?
@@ -746,7 +746,7 @@ test "WebDriverHttp.Auto routes http:// to real HTTP server and unknown direct:/
 }
 
 test "Runtime.shutdown and with_managed_runtime close leaked Direct Chrome sessions and delete temp profiles" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         // 1. Explicit Runtime.shutdown deletes owned temp profile directory on disk.
         let rt: Runtime = Runtime.new()
         assert rt.active_session_count() == 0u64
@@ -841,7 +841,7 @@ test "Runtime.shutdown and with_managed_runtime close leaked Direct Chrome sessi
 }
 
 test "WebDriver.from_handle + WebDriver.quit genuinely closes Direct Chrome and rejects mismatched session IDs" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         let rt: Runtime = Runtime.new()
         let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> =
             provide { WebDriverHttp.Auto(rt) } {
@@ -925,7 +925,7 @@ priv fn dispatch_loop_worker(
     ready_flag: std.sync.WaitFlag,
     notify: bool,
 ) -> Result<u64, thirtyfour.protocol.WebDriverError>
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     let ok_count: u64 = 0u64
     let notified: bool = false
     let res: Result<u64, thirtyfour.protocol.WebDriverError> = try {
@@ -959,7 +959,7 @@ priv fn dispatch_loop_worker(
 }
 
 test "Concurrent dispatch_direct + close_session serializes cleanly with zero resurrection" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         let rt: Runtime = Runtime.new()
         let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> =
             provide { WebDriverHttp.Auto(rt) } {
@@ -1106,7 +1106,7 @@ priv fn run_server_task(
 
 priv fn run_e2e_phase(
     phase: u32,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks }
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, tls.Tls }
   fails { std.sys.IoError, thirtyfour.protocol.WebDriverError } {
     let tmp = std.r#test.TempDir.with_prefix("tf-direct-e2e")?
     defer tmp.close_quiet()
@@ -1155,19 +1155,19 @@ priv fn run_e2e_phase(
 }
 
 test "live Chrome E2E 1: full thirtyfour.run_managed Direct Chrome workflow" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         run_e2e_phase(1u32)?
     }
 }
 
 test "live Chrome E2E 2: isolated BrowserContexts via thirtyfour.run_managed" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         run_e2e_phase(2u32)?
     }
 }
 
 test "live Chrome E2E 3: opt-in force_webdriver via thirtyfour.run_managed_with" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         run_e2e_phase(3u32)?
     }
 }

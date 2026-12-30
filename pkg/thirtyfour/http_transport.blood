@@ -47,7 +47,7 @@ priv fn make_webdriver_timeout(timeout_ms: u64) -> http.ClientTimeout {
 priv fn send_http_wire(
     req: WireRequest,
 ) -> WireResponse
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let fetch_cfg = http.ClientFetchConfig {
         allow_http: true,
@@ -91,7 +91,7 @@ priv fn send_http_wire(
 /// Explicitly opts into `allow_http: true` and `allow_private_ips: true` (`ARCH-5`, `D-10`)
 /// so loopback and LAN WebDriver endpoints (chromedriver, geckodriver, Selenium Grid) work.
 pub layer WebDriverHttp.Live: WebDriverHttp
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
         if std.text.lower(req.url).starts_with("direct://") {
             fail thirtyfour.protocol.WebDriverError.RequestFailed {

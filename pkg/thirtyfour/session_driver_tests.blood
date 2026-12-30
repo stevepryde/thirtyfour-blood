@@ -359,7 +359,7 @@ test "WebDriver navigation, windows, named window restore, in_new_tab, alerts, c
     // quit -> DELETE /session/s1
     mock.push_ok_null()
 
-    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(mock.state) } {
         let driver: WebDriver = mock_driver("s1")
         let run_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
             driver.goto("example.com")?
@@ -555,7 +555,7 @@ test "WebDriver.in_new_tab refocuses created tab before close, restores original
     m1.push_ok_null() // cleanup close_window
     m1.push_ok_null() // cleanup switch_to(win-1)
 
-    provide { std.sys.Host, MockWebDriverHttp(m1.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(m1.state) } {
         let d: WebDriver = mock_driver("s1")
         let op_res: Result<str, thirtyfour.protocol.WebDriverError> = try {
             d.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
@@ -585,7 +585,7 @@ test "WebDriver.in_new_tab refocuses created tab before close, restores original
     m2.push_ok_null() // cleanup close_window
     m2.push_ok_null() // cleanup switch_to(win-1)
 
-    provide { std.sys.Host, MockWebDriverHttp(m2.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(m2.state) } {
         let d: WebDriver = mock_driver("s1")
         let res: Result<str, thirtyfour.protocol.WebDriverError> = try {
             d.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
@@ -610,7 +610,7 @@ test "WebDriver.in_new_tab refocuses created tab before close, restores original
     m3.push_err(.RequestFailed { msg: "close exploded" }) // close_window fails
     m3.push_ok_null() // restore switch_to(win-1) MUST STILL RUN!
 
-    provide { std.sys.Host, MockWebDriverHttp(m3.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(m3.state) } {
         let d: WebDriver = mock_driver("s1")
         let res: Result<str, thirtyfour.protocol.WebDriverError> = try {
             d.in_new_tab(|| -> Result<str, thirtyfour.protocol.WebDriverError> {
@@ -637,7 +637,7 @@ test "WebDriver element config sync helpers (D-13) and close_session already_qui
     // close_session sends DELETE once; subsequent quit(move d) must NOT send a second DELETE!
     mock.push_ok_null()
 
-    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(mock.state) } {
         let d: WebDriver = mock_driver("s-cfg")
         let pre_elem = WebElement.new(thirtyfour.protocol.ElementId.new("el-pre"), d.handle())
         assert pre_elem.handle().config().poller == thirtyfour.protocol.WebDriverConfig.default().poller
@@ -737,7 +737,7 @@ test "FirefoxTools, ChromeDevTools, and CdpClient dispatch vendor and typed CDP 
     mock.push_ok_value("{}")
     mock.push_ok_value("{\"protocolVersion\":\"1.3\",\"product\":\"Chrome/126\",\"revision\":\"r1\",\"userAgent\":\"UA\",\"jsVersion\":\"12.6\"}")
 
-    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(mock.state) } {
         let driver: WebDriver = mock_driver("s1")
         let run_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
             let ff: FirefoxTools = driver.firefox_tools()
@@ -799,7 +799,7 @@ test "WebDriver builder, status, frames, timeouts, logs, config updates, and run
     // run_and_quit -> DELETE /session/b-1
     mock.push_ok_null()
 
-    provide { std.sys.Host, MockWebDriverHttp(mock.state) } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, MockWebDriverHttp(mock.state) } {
         let caps = thirtyfour.protocol.ChromeCapabilities.new().into_capabilities()
         let driver: WebDriver = WebDriver.builder("http://localhost:4444", caps)
             .user_agent("builder-ua/1.0")

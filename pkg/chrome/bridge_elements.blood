@@ -101,7 +101,7 @@ pub fn DirectSession.register_element_on(
     cdp_sid: thirtyfour.cdp.SessionId,
     oid: thirtyfour.cdp.RemoteObjectId,
     is_shadow: bool,
-) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let describe_cmd = thirtyfour.cdp.DomDescribeNode {
         object_id: .Some(oid.clone()),
         depth: .Some(0i32),
@@ -197,7 +197,7 @@ pub fn DirectSession.register_element(
     mut s: DirectSession,
     oid: thirtyfour.cdp.RemoteObjectId,
     is_shadow: bool,
-) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let cdp_sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
     s.register_element_on(cdp_sid, oid, is_shadow)?
 }
@@ -254,7 +254,7 @@ pub fn DirectSession.lookup_shadow_root(
     mut s: DirectSession,
     shadow_id: str,
 ) -> ElementRecord
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let rec: ElementRecord = s.lookup_shadow_record(shadow_id)?
     let conn_res: Result<std.json.Value, BridgeError> = try {
@@ -299,7 +299,7 @@ pub fn release_object_on_quiet(
     mut cdp: thirtyfour.cdp.Session,
     cdp_sid: thirtyfour.cdp.SessionId,
     oid: thirtyfour.cdp.RemoteObjectId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let cmd = thirtyfour.cdp.RuntimeReleaseObject { object_id: oid.clone() }
     let _released: bool = try {
         let _ = cdp.send_to_session_raw_with_timeout(
@@ -318,7 +318,7 @@ pub fn release_object_on_quiet(
 pub fn release_object_quiet(
     mut cdp: thirtyfour.cdp.Session,
     oid: thirtyfour.cdp.RemoteObjectId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let _released: bool = try {
         cdp.runtime_release_object(oid)?
         true
@@ -355,7 +355,7 @@ priv fn frame_tree_contains_id(node: view std.json.Value, target_fid: str) -> bo
 pub fn DirectSession.current_doc_object(
     mut s: DirectSession,
 ) -> (thirtyfour.cdp.SessionId, thirtyfour.cdp.RemoteObjectId, bool)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let depth: u64 = s.frame_stack.len()
     if depth == 0u64 {
@@ -483,7 +483,7 @@ pub fn DirectSession.call_fn_value_or_dialog_on(
     args: Vec<std.json.Value>,
     timeout_ms: u64,
 ) -> Option<std.json.Value>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
         function_declaration: fn_decl.clone(),
@@ -523,7 +523,7 @@ pub fn DirectSession.call_fn_value_on(
     fn_decl: str,
     args: Vec<std.json.Value>,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
         function_declaration: fn_decl.clone(),
@@ -558,7 +558,7 @@ pub fn DirectSession.call_fn_value(
     fn_decl: str,
     args: Vec<std.json.Value>,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
     s.call_fn_value_on(sid, oid, fn_decl, args)?
@@ -573,7 +573,7 @@ pub fn DirectSession.call_fn_remote_on(
     args: Vec<std.json.Value>,
     await_promise: bool,
 ) -> thirtyfour.cdp.RemoteObject
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let cmd = thirtyfour.cdp.RuntimeCallFunctionOn {
         function_declaration: fn_decl.clone(),
@@ -606,7 +606,7 @@ pub fn DirectSession.call_fn_remote(
     args: Vec<std.json.Value>,
     await_promise: bool,
 ) -> thirtyfour.cdp.RemoteObject
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let sid: thirtyfour.cdp.SessionId = s.current_frame_cdp_session()
     s.call_fn_remote_on(sid, oid, fn_decl, args, await_promise)?
@@ -620,7 +620,7 @@ priv fn find_one_once(
     using: str,
     value: str,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
     args.push(call_arg_value(thirtyfour.protocol.val_str(using)))
@@ -650,7 +650,7 @@ priv fn find_all_once(
     using: str,
     value: str,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let args: Vec<std.json.Value> = Vec.new<std.json.Value>()
     args.push(call_arg_value(thirtyfour.protocol.val_str(using)))
@@ -730,7 +730,7 @@ pub fn DirectSession.find_one_from(
     using: str,
     value: str,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let implicit_ms: u64 = s.timeouts.implicit ?? 0u64
     if implicit_ms == 0u64 {
@@ -777,7 +777,7 @@ pub fn DirectSession.find_all_from(
     using: str,
     value: str,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let implicit_ms: u64 = s.timeouts.implicit ?? 0u64
     if implicit_ms == 0u64 {
@@ -837,7 +837,7 @@ pub fn DirectSession.cumulative_frame_viewport_offset(
     mut s: DirectSession,
     scroll_ancestors: bool,
 ) -> (f64, f64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let total_x: f64 = 0.0f64
     let total_y: f64 = 0.0f64
@@ -977,7 +977,7 @@ pub fn DirectSession.element_click_coords(
     mut s: DirectSession,
     elem_id: str,
 ) -> (f64, f64, f64, f64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let rec: ElementRecord = s.lookup_element(elem_id)?
     let _ = s.call_fn_value_on(rec.session_id, rec.object_id, JS_SCROLL_INTO_VIEW, Vec.new<std.json.Value>())?
@@ -1044,7 +1044,7 @@ pub fn DirectSession.element_click_point(
     mut s: DirectSession,
     elem_id: str,
 ) -> (f64, f64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let (cx, cy, _, _): (f64, f64, f64, f64) = s.element_click_coords(elem_id)?
     (cx, cy)
@@ -1057,7 +1057,7 @@ pub fn handle_element_click(
     mut s: DirectSession,
     elem_id: str,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let rec: ElementRecord = s.lookup_element(elem_id)?
     let kind_v: std.json.Value = s.call_fn_value_on(
@@ -1128,7 +1128,7 @@ pub fn handle_element_send_keys(
     elem_id: str,
     body_opt: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let body: std.json.Value = parse_body_obj(body_opt)?
     let text: str = match body.get_view("text") {
@@ -1257,7 +1257,7 @@ pub fn handle_element_screenshot(
     mut s: DirectSession,
     elem_id: str,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let rec: ElementRecord = s.lookup_element(elem_id)?
     let _ = s.call_fn_value_on(rec.session_id, rec.object_id, JS_SCROLL_INTO_VIEW, Vec.new<std.json.Value>())?

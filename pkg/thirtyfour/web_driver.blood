@@ -276,7 +276,7 @@ pub fn WebDriver.managed_with_manager(
     capabilities: thirtyfour.protocol.Capabilities,
     config: thirtyfour.protocol.WebDriverConfig,
 ) -> WebDriver
-    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let lease: thirtyfour.manager.DriverLease = try {
         mgr.acquire_driver(capabilities)?
@@ -337,7 +337,7 @@ pub fn WebDriver.managed_live_with_builder_and_config(
     capabilities: thirtyfour.protocol.Capabilities,
     config: thirtyfour.protocol.WebDriverConfig,
 ) -> WebDriver
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let mgr: thirtyfour.manager.WebDriverManager = builder.build()
     let lease: thirtyfour.manager.DriverLease = try {
@@ -409,7 +409,7 @@ pub fn WebDriver.managed_live_with_builder(
     move builder: thirtyfour.manager.WebDriverManagerBuilder,
     capabilities: thirtyfour.protocol.Capabilities,
 ) -> WebDriver
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     WebDriver.managed_live_with_builder_and_config(
         move builder,
@@ -423,7 +423,7 @@ pub fn WebDriver.managed_live_with_builder(
 pub fn WebDriver.managed_live(
     capabilities: thirtyfour.protocol.Capabilities,
 ) -> WebDriver
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     WebDriver.managed_live_with_builder(
         thirtyfour.manager.WebDriverManager.builder(),
@@ -439,7 +439,7 @@ pub fn WebDriver.managed_chrome_direct_with_options(
     move launch_options: thirtyfour.chrome.LaunchOptions,
     config: thirtyfour.protocol.WebDriverConfig = thirtyfour.protocol.WebDriverConfig.default(),
 ) -> WebDriver
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let _ = capabilities
     let thirtyfour.chrome.LaunchOptions {
@@ -520,7 +520,7 @@ pub fn WebDriver.managed_chrome_direct(
     capabilities: thirtyfour.protocol.Capabilities,
     config: thirtyfour.protocol.WebDriverConfig = thirtyfour.protocol.WebDriverConfig.default(),
 ) -> WebDriver
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let launch_options: thirtyfour.chrome.LaunchOptions =
         thirtyfour.chrome.LaunchOptions.from_capabilities(capabilities)?
@@ -535,7 +535,7 @@ pub fn WebDriver.managed_auto(
     capabilities: thirtyfour.protocol.Capabilities,
     move options: ManagedOptions = ManagedOptions.default(),
 ) -> WebDriver
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let ManagedOptions {
         force_webdriver,
@@ -711,7 +711,7 @@ pub fn WebDriver.is_quit(d: WebDriver) -> bool {
 /// session deletion while still releasing any managed driver lease or runtime reference cleanly.
 pub fn WebDriver.close_session(
     mut d: WebDriver,
-) needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+) needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     if d.already_quit {
         return
@@ -746,7 +746,7 @@ pub fn WebDriver.direct_profile_dir(d: WebDriver) -> Option<str> {
 /// browser subprocess into its `DriverLogSink` (no-op for externally managed sessions).
 pub fn WebDriver.drain_driver_logs(
     d: WebDriver,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     if d.direct_key is .Some(key) {
         if d.direct_runtime is .Some(rt) {
             rt.drain_session_logs(key)
@@ -776,7 +776,7 @@ priv fn release_managed_resources(
     session_id: Option<str>,
     cleanup_profile: Option<str>,
 ) -> Option<thirtyfour.protocol.WebDriverError>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let lease_err: Option<thirtyfour.protocol.WebDriverError> = if move lease is .Some(l) {
         try {
             l.release(session_id, cleanup_profile)?
@@ -815,7 +815,7 @@ priv fn release_managed_resources(
 /// released so no subprocess leaks, and the combined error is propagated.
 pub fn WebDriver.quit(
     move d: WebDriver,
-) needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+) needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let WebDriver {
         handle,
@@ -902,7 +902,7 @@ pub fn WebDriver.quit(
 /// lease or runtime reference handle (`ARCH-3`, `D-4`).
 pub fn WebDriver.leak(
     move d: WebDriver,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let WebDriver {
         handle: _,
@@ -934,7 +934,7 @@ pub fn WebDriver.run_and_quit<T, E>(
     move d: WebDriver,
     op: (mut WebDriver) -> Result<T, E>,
 ) -> Result<T, WebDriverRunError<E>>
-    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let body_res: Result<T, E> = op(mut d)
     let cleanup_res: Result<(), thirtyfour.protocol.WebDriverError> = try {
         WebDriver.quit(move d)?

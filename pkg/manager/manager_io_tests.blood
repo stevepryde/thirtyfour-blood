@@ -115,7 +115,7 @@ priv fn make_test_zip(entry_path: str, content: [u8]) -> Vec<u8> fails { zip.Err
 }
 
 test "newest_cached, offline resolution, cache validation, and publish_driver_atomic 0755 in TempDir" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let tmp = std.r#test.TempDir.with_prefix("tf-mgr-cache")?
         defer tmp.close_quiet()
         let cache_dir: str = tmp.path()
@@ -218,7 +218,7 @@ test "newest_cached, offline resolution, cache validation, and publish_driver_at
 }
 
 test "local mock HTTP mirror verifies CfT resolution, ZIP download+cache hit, 4xx no-retry, 5xx retry, Firefox/Edge resolution, /status probe, and cleanup barrier" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("tf-mgr-http")?
         defer tmp.close_quiet()
         let plat: HostPlatform = HostPlatform.detect()
@@ -416,14 +416,14 @@ test "local mock HTTP mirror verifies CfT resolution, ZIP download+cache hit, 4x
 }
 
 test "pick_ephemeral_port returns a usable non-zero loopback port" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let port = pick_ephemeral_port("127.0.0.1")?
         assert port > 0u16
     }
 }
 
 test "ManagedDriverProcess.spawn retries readiness once for Chrome only and captures Tracing logs" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let status_ch = StatusSink.new()
         defer status_ch.release()
         let logs_ch = DriverLogSink.new()
@@ -500,7 +500,7 @@ test "ManagedDriverProcess.spawn retries readiness once for Chrome only and capt
 }
 
 test "WebDriverManager.ensure_driver supports manual driver_binary override and DriverLease release path" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let mgr = WebDriverManager.builder()
             .driver_binary(.Chrome, "/usr/local/bin/custom-chromedriver")
             .ready_timeout_ms(50u64)
@@ -632,7 +632,7 @@ priv fn flaky_port_driver_script_body(counter_path: str) -> str {
 }
 
 test "fake-driver subprocess lifecycle verifies ready, >128KiB tracing logs, concurrent reuse, lease refcount, and exact-once graceful shutdown" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("tf-mgr-fake-drv")?
         defer tmp.close_quiet()
         let shutdown_marker: str = std.path.join(tmp.path(), "graceful-shutdown.marker")
@@ -757,7 +757,7 @@ test "fake-driver subprocess lifecycle verifies ready, >128KiB tracing logs, con
 }
 
 test "port-collision early exit triggers retry up to 3 attempts and non-collision early exit fails immediately" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let tmp = std.r#test.TempDir.with_prefix("tf-mgr-port-retry")?
         defer tmp.close_quiet()
 
@@ -847,7 +847,7 @@ test "port-collision early exit triggers retry up to 3 attempts and non-collisio
 }
 
 test "detect_local_version handles Safari, missing custom binary, and real local Chrome when installed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let sink: StatusSink = StatusSink.new()
         defer sink.release()
         assert (try detect_local_version(.Safari, .None, sink)) == .Ok("system")

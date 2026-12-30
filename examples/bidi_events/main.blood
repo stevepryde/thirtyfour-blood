@@ -12,7 +12,7 @@ priv fn log_out(line: str) needs { std.sys.Stdio } {
 priv fn run_bidi_demo(
     mut driver: thirtyfour.WebDriver,
 ) -> Result<(), thirtyfour.protocol.WebDriverError>
-    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     let bidi: thirtyfour.bidi.Session = try {
         driver.bidi_connect()?
     } catch {
@@ -161,7 +161,7 @@ priv fn run_bidi_demo(
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
         let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
         caps.set_headless()
         // `enable_bidi()` sets `webSocketUrl: true`, so `run_managed` automatically

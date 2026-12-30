@@ -372,7 +372,7 @@ test "W3C path normalization, single percent-decoding, diagnostic redaction, and
 }
 
 test "OwnedTempProfile enforces 0o700 mode, 0o600 marker, FileId, containment, and safe removal guards" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend } {
         let dl: u64 = http.read_deadline(std.sys.Clock.now(), 1_000u64)
         // Guard checks refuse root, empty, unowned basename, outside root, missing FileId/marker
         assert safe_remove_owned_profile_dir(OwnedTempProfile {

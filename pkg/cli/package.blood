@@ -8,6 +8,8 @@ Package {
         Dep { name: "thirtyfour.chrome", source: .Path { path: "../chrome" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
         Dep { name: "thirtyfour.protocol", source: .Path { path: "../protocol" } }
         Dep { name: "thirtyfour.manager", source: .Path { path: "../manager" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "thirtyfour.tls_backend", source: .Path { path: "../tls_backend" }, caps: [.Fs] }
     ]
     test_deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

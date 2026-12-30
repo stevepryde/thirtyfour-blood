@@ -160,7 +160,7 @@ pub fn CdpClient.connect(
     c: CdpClient,
     config: thirtyfour.cdp.SessionConfig = thirtyfour.cdp.SessionConfig.default(),
 ) -> thirtyfour.cdp.Session
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     thirtyfour.cdp.Session.connect(c.handle.capabilities, config)?
 }

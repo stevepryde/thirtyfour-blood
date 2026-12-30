@@ -12,7 +12,7 @@ priv fn log_out(line: str) needs { std.sys.Stdio } {
 priv fn run_cdp_demo(
     mut driver: thirtyfour.WebDriver,
 ) -> Result<(), thirtyfour.protocol.WebDriverError>
-    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     try {
         driver.goto("data:text/html,<h1>CDP%20Demo</h1>")?
 
@@ -96,7 +96,7 @@ priv fn run_cdp_demo(
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
         let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
         caps.set_headless()
         let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()

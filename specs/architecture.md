@@ -3,15 +3,16 @@
 ## Package DAG (`ARCH-1`)
 
 ```
-thirtyfour.protocol  (caps: [], deps: [regex])
+thirtyfour.protocol     (caps: [], deps: [regex])
+thirtyfour.tls_backend  (caps: [.Fs], deps: [tls]; TlsBackend = { tls.Unaudited })
        ▲
-       ├── thirtyfour.cdp      (deps: [thirtyfour.protocol, http])
-       ├── thirtyfour.bidi     (deps: [thirtyfour.protocol, http])
-       ├── thirtyfour.manager  (deps: [thirtyfour.protocol, http, zip, tar])
+       ├── thirtyfour.cdp      (deps: [thirtyfour.protocol, http, tls, thirtyfour.tls_backend])
+       ├── thirtyfour.bidi     (deps: [thirtyfour.protocol, http, tls, thirtyfour.tls_backend])
+       ├── thirtyfour.manager  (deps: [thirtyfour.protocol, http, zip, tar, tls, thirtyfour.tls_backend])
        │
-       ├── thirtyfour.chrome   (deps: [thirtyfour.protocol, thirtyfour.cdp, thirtyfour.manager, http])
+       ├── thirtyfour.chrome   (deps: [thirtyfour.protocol, thirtyfour.cdp, thirtyfour.manager, http, tls, thirtyfour.tls_backend])
        │
-       └── thirtyfour          (deps: [protocol, cdp, bidi, manager, chrome, http])
+       └── thirtyfour          (deps: [protocol, cdp, bidi, manager, chrome, http, tls, thirtyfour.tls_backend])
                  ▲
                  └── thirtyfour.cli  (entry: thirtyfour.cli.main)
 ```
@@ -23,12 +24,13 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 | Package | Path | Capabilities | External Deps | Responsibility |
 | --- | --- | --- | --- | --- |
 | `thirtyfour.protocol` | `pkg/protocol` | `[]` | `regex` | W3C WebDriver Classic wire types, commands, capabilities, actions, cookies, keys, print, errors, `StringMatch`, JS snippets, config |
-| `thirtyfour.cdp` | `pkg/cdp` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http` | Typed CDP commands & events (12 curated domains), `CdpError`, `CdpIds`, HTTP `goog/cdp/execute` helpers, WebSocket `CdpSession` |
-| `thirtyfour.bidi` | `pkg/bidi` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http` | Typed W3C WebDriver BiDi commands & events (11 modules), `BidiError`, `BidiIds`, WebSocket request/event multiplexer |
-| `thirtyfour.manager` | `pkg/manager` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `zip`, `tar` | Browser detection, driver download/extraction/cache, process lifecycle, `/status` readiness, Chromium startup retry, graceful shutdown, log ring |
-| `thirtyfour.chrome` | `pkg/chrome` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | Direct Chrome/Chromium/Edge launcher (zero `chromedriver`), temp profile lifecycle, in-process W3C-to-CDP command dispatcher, multi-context `BrowserContext` support |
-| `thirtyfour` | `pkg/thirtyfour` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http` | `WebDriverHttp` service (`Live`, `Auto`, `Managed`), `DirectRuntime`, `Managed` bundle, `Runtime`, `ManagedOptions`, `SessionHandle`, `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `run_browser_test`/`run_managed`/`run_managed_with` & failure artifacts |
-| `thirtyfour.cli` | `pkg/cli` | `[.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]` | — | CLI tooling: `driver`, `doctor`, `probe`, `component-gen` (Blood equivalent of `thirtyfour-macros`) |
+| `thirtyfour.tls_backend` | `pkg/tls_backend` | `[.Fs]` | `tls` | Workspace `tls.Tls` layer (`TlsBackend`). Currently `{ tls.Unaudited }` — Blood 0.0.27 has no AWS-LC backend; `tls.openssl.Live` is Linux-only FFI and is forbidden (`D-2`) |
+| `thirtyfour.cdp` | `pkg/cdp` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http`, `tls` | Typed CDP commands & events (12 curated domains), `CdpError`, `CdpIds`, HTTP `goog/cdp/execute` helpers, WebSocket `CdpSession` |
+| `thirtyfour.bidi` | `pkg/bidi` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http`, `tls` | Typed W3C WebDriver BiDi commands & events (11 modules), `BidiError`, `BidiIds`, WebSocket request/event multiplexer |
+| `thirtyfour.manager` | `pkg/manager` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `zip`, `tar`, `tls` | Browser detection, driver download/extraction/cache, process lifecycle, `/status` readiness, Chromium startup retry, graceful shutdown, log ring |
+| `thirtyfour.chrome` | `pkg/chrome` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `tls` | Direct Chrome/Chromium/Edge launcher (zero `chromedriver`), temp profile lifecycle, in-process W3C-to-CDP command dispatcher, multi-context `BrowserContext` support |
+| `thirtyfour` | `pkg/thirtyfour` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `tls` | `WebDriverHttp` service (`Live`, `Auto`, `Managed`), `DirectRuntime`, `Managed` bundle, `Runtime`, `ManagedOptions`, `SessionHandle`, `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`/`ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `FirefoxTools`/`ChromeDevTools`, `run_browser_test`/`run_managed`/`run_managed_with` & failure artifacts |
+| `thirtyfour.cli` | `pkg/cli` | `[.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]` | `tls` | CLI tooling: `driver`, `doctor`, `probe`, `component-gen` (Blood equivalent of `thirtyfour-macros`) |
 
 ## Ownership & Lifecycle (`ARCH-3`)
 
@@ -63,6 +65,8 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 - Managed local Chrome/Chromium/Edge sessions default to Direct Chrome CDP when no BiDi (`webSocketUrl`), `debuggerAddress`, or `ManagedOptions.force_webdriver: true` opt-in is requested; Firefox, Safari, BiDi, `debuggerAddress`, remote URLs, and `force_webdriver: true` automatically use W3C WebDriver (`chromedriver`/`geckodriver`/`msedgedriver`/remote server).
 - `layer WebDriverHttp.Mock` (in tests) records outgoing requests and replays scripted responses deterministically without opening sockets.
 - `thirtyfour.manager` download HTTP calls use HTTPS-enforced `http.ClientFetchConfig` (private IPs blocked unless explicitly configured for test endpoints).
+- Blood 0.0.27 requires `needs { tls.Tls }` on `http.ClientFetch`, `http.WsConn`, and related HTTPS/WSS paths. Roots `provide { thirtyfour.tls_backend.TlsBackend }` once next to `std.sys.Host` (`D-17`). `tls.Unaudited` scopes handles per `provide` block — do not wrap individual helpers.
+- Silent HTTP change: when `strip_sensitive_cross_origin` strips `Authorization`, `Proxy-Authorization`, or `Cookie` on a cross-origin redirect, `Client.Bearer` / `Client.DefaultHeader` no longer re-attach those headers on follow-up hops.
 
 ## Concurrency & Polling (`ARCH-6`)
 
