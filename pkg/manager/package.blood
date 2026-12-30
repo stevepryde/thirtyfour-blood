@@ -6,7 +6,8 @@ Package {
         Dep { name: "thirtyfour.protocol", source: .Path { path: "../protocol" } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
-        Dep { name: "thirtyfour.tls_backend", source: .Path { path: "../tls_backend" }, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+        Dep { name: "thirtyfour.tls_backend", source: .Path { path: "../tls_backend" }, allow_ffi: true, caps: [.Fs, .Random] }
         Dep { name: "zip", source: .Blood }
         Dep { name: "tar", source: .Blood }
     ]

@@ -1,10 +1,10 @@
 # Thirtyfour for Blood — Complete AI/LLM Reference
 
-Pure Blood `0.0.27` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C FFI. Strict package-level capability isolation (`thirtyfour.protocol` has `caps: []`).
+Blood `0.0.28` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C FFI; TLS via Blood's shipped AWS-LC (`tls.awslc`). Strict package-level capability isolation (`thirtyfour.protocol` has `caps: []`).
 
 ## Agent Review Checklist (Paste Into Project Agent Instructions)
 
-- Provide `std.sys.Host` and `thirtyfour.tls_backend.TlsBackend` once at every `main` / `test` root (`needs { tls.Tls }` on HTTP/WS helpers). Blood 0.0.27 has no AWS-LC TLS backend; `TlsBackend` is `tls.Unaudited` until that ships.
+- Provide `std.sys.Host` and `thirtyfour.tls_backend.TlsBackend` once at every `main` / `test` root (`needs { tls.Tls }` on HTTP/WS helpers). `TlsBackend` is `{ tls.awslc.Sys, tls.awslc.Live }` (Blood 0.0.28 AWS-LC).
 - Use `thirtyfour.Managed` + `thirtyfour.run_managed(caps, ...)` (or `run_managed_with(caps, options, ...)`) for local browsers: Chrome/Chromium/Edge launch directly over CDP (`thirtyfour.chrome`, zero `chromedriver`) with Playwright-style `BrowserContext` isolation, while Firefox, Safari, BiDi (`caps.enable_bidi()`), `debuggerAddress`, and `ManagedOptions.default().with_force_webdriver(true)` route automatically to `thirtyfour.manager`. Use `WebDriver.new(...)` or `WebDriver.builder(...)` only for remote Selenium/Grid servers.
 - Use `driver.query(...)` / `elem.query(...)` for normal lookup. Reserve `find()` / `find_all()` for intentional one-shot lookups.
 - End unique queries with `.single()`, use `.first()` only when picking from multiple allowed matches, and add `.desc(...)` to important queries.
@@ -17,7 +17,7 @@ Pure Blood `0.0.27` port of `stevepryde/thirtyfour` (`v0.38.3`). Zero custom C F
 - Keep Chromium-only CDP (`thirtyfour.cdp`) and cross-browser BiDi (`thirtyfour.bidi`) behind small boundaries, opt BiDi in via `caps.enable_bidi()`, and always consume linear WebSocket sessions via `detach()`/`close()`.
 - When updating driver config/poller (`driver.set_config`/`set_poller`), sync pre-existing `WebElement`s via `driver.sync_element(elem)`, `driver.query_from(elem, by)`, or `driver.wait_for(elem)` (`D-13`).
 
-## Canonical Starter Test (Blood `0.0.27`)
+## Canonical Starter Test (Blood `0.0.28`)
 
 ```blood
 namespace my_app.tests

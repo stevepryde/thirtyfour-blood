@@ -1,13 +1,13 @@
 # Getting Started
 
-This guide walks through installing Blood `0.0.27`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
+This guide walks through installing Blood `0.0.28`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
 
 ## Prerequisites
 
-1. **Blood `0.0.27` toolchain:**
+1. **Blood `0.0.28` toolchain:**
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.sh
-   BLOOD_VERSION=0.0.27 sh install.sh
+   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh
+   BLOOD_VERSION=0.0.28 sh install.sh
    export PATH="$HOME/.blood/bin:$PATH"
    blood --version
    ```
@@ -22,7 +22,7 @@ In your `workspace.blood`, include the capability grants required by Blood's fir
 
 ```blood
 Workspace {
-    toolchain: "0.0.27"
+    toolchain: "0.0.28"
     members: ["pkg/*"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
@@ -42,6 +42,7 @@ Package {
         Dep {
             name: "thirtyfour"
             source: .Path { path: "../thirtyfour-blood/pkg/thirtyfour" }
+            allow_ffi: true
             caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]
         }
         Dep {
@@ -49,10 +50,12 @@ Package {
             source: .Path { path: "../thirtyfour-blood/pkg/protocol" }
         }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
         Dep {
             name: "thirtyfour.tls_backend"
             source: .Path { path: "../thirtyfour-blood/pkg/tls_backend" }
-            caps: [.Fs]
+            allow_ffi: true
+            caps: [.Fs, .Random]
         }
     ]
 }
@@ -101,7 +104,7 @@ pub fn main() -> u8 {
 
 ### What Happened
 
-1. `provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed }` wires Blood's host services, the workspace TLS backend (`tls.Unaudited` until Blood ships AWS-LC), the task pool, and `thirtyfour.Managed` (`DirectRuntime.Live` + `WebDriverHttp.Managed`), routing `direct://` in-process over CDP and `http(s)://` over `http.ClientFetch`. Provide `TlsBackend` once at the root — `tls.Unaudited` scopes handles per `provide` block.
+1. `provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed }` wires Blood's host services, the workspace TLS backend (`tls.awslc.Sys` + `tls.awslc.Live`), the task pool, and `thirtyfour.Managed` (`DirectRuntime.Live` + `WebDriverHttp.Managed`), routing `direct://` in-process over CDP and `http(s)://` over `http.ClientFetch`. Provide `TlsBackend` once at the root — AWS-LC scopes handles per `provide` block.
 2. `thirtyfour.run_managed(raw_caps, ...)` detects Chrome and launches it directly via `thirtyfour.chrome` (zero `chromedriver`). Pass `ManagedOptions.default().with_force_webdriver(true)` to `thirtyfour.run_managed_with(...)` if you want classic `chromedriver` instead.
 3. `driver.query(...).desc(...).single()?` polls until exactly one matching element appears (failing with a descriptive diagnostic if 0 or >1 match).
 4. `thirtyfour.run_managed(...)` unconditionally runs `WebDriver.quit(move driver)` on both success and failure, preserving both body and cleanup errors in `BrowserTestError.BodyAndCleanup`.

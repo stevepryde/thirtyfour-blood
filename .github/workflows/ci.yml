@@ -8,7 +8,7 @@ on:
 
 jobs:
   check-lint-test-build:
-    name: Blood 0.0.27 (${{ matrix.os }})
+    name: Blood 0.0.28 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -19,12 +19,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Blood 0.0.27 toolchain
+      - name: Install Blood 0.0.28 toolchain
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.sh
-          BLOOD_VERSION=0.0.27 sh install.sh
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh
+          BLOOD_VERSION=0.0.28 sh install.sh
           rm -f install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -32,15 +32,22 @@ jobs:
       - name: Verify Blood version
         run: blood --version
 
+      - name: Verify C compiler for AWS-LC tls.awslc shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc --version
+          echo "tls.awslc compiles tls_shim.c (-std=c11) and statically links pinned AWS-LC archives (no system OpenSSL)."
+
       - name: Fetch locked Blood packages
         run: blood pkg fetch
 
       - name: Type-check and ownership-verify workspace
-        run: blood check
+        run: blood check --all-errors
 
       - name: Lint all core and example packages (zero findings)
         run: |
-          blood lint \
+          blood lint --all-errors \
             thirtyfour.protocol \
             thirtyfour.tls_backend \
             thirtyfour.manager \

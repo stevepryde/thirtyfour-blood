@@ -4,9 +4,10 @@ Package {
     entry: "example.components.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [
-        Dep { name: "thirtyfour", source: .Path { path: "../../pkg/thirtyfour" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "thirtyfour", source: .Path { path: "../../pkg/thirtyfour" }, allow_ffi: true, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
         Dep { name: "thirtyfour.protocol", source: .Path { path: "../../pkg/protocol" } }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
-        Dep { name: "thirtyfour.tls_backend", source: .Path { path: "../../pkg/tls_backend" }, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+        Dep { name: "thirtyfour.tls_backend", source: .Path { path: "../../pkg/tls_backend" }, allow_ffi: true, caps: [.Fs, .Random] }
     ]
 }

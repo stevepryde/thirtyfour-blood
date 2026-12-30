@@ -3,12 +3,18 @@ namespace thirtyfour.tls_backend
 
 /// Workspace `tls.Tls` backend.
 ///
-/// Blood 0.0.27 does not ship an AWS-LC (`awslc` / `aws-lc`) layer. The only
-/// first-party backends are `tls.Unaudited` (pure Blood, Linux + macOS),
-/// `tls.openssl.Live` (Linux-only OpenSSL 3 FFI), and fail-closed `tls.Disabled`.
-/// This workspace forbids custom C FFI, and CI runs on Ubuntu and macOS, so
-/// `tls.Unaudited` is the backend that can actually build.
+/// Blood 0.0.28 ships first-party AWS-LC (`tls.awslc`) as pinned, SHA-256-verified,
+/// symbol-prefixed static archives (`Ffi.archives`) — TLS 1.3 client and server,
+/// Linux and macOS (and the other `tls.awslc` archive targets). Consumers opt in
+/// with `Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }` and
+/// provide both `tls.awslc.Sys` and `tls.awslc.Live` at an authorized root.
 ///
-/// AWS-LC lives in draft anomalyco/blood#12067 (`pkg/tls/awslc`), not tag v0.0.27.
-/// Switch this one line when a Blood release ships that `tls.Tls` layer.
-pub layer TlsBackend = { tls.Unaudited }
+/// This layer is the one-line workspace alias: provide `TlsBackend` once at every
+/// `main` / `test` next to `std.sys.Host`. Do not nest it inside `thirtyfour.Managed`
+/// (handles are per-`provide` block). Custom C FFI and `tls.openssl` remain forbidden
+/// (`D-2`); Blood's shipped `tls.awslc` / `crypto.awslc` are the allowed native TLS
+/// path.
+///
+/// AWS-LC does not implement `RsaPssPss*` signature schemes (rejected if passed
+/// explicitly). This workspace never requests those schemes.
+pub layer TlsBackend = { tls.awslc.Sys, tls.awslc.Live }
