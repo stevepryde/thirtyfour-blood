@@ -452,7 +452,7 @@ test "Status display formatting, StatusSink fan-out, and DriverLogSink bounded r
 }
 
 test "WebDriverManager builder wiring, monotonic DriverId minting, and DriverKey map deduplication" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Unaudited } {
         let ext_status = StatusSink.new()
         defer ext_status.release()
         let ext_logs = DriverLogSink.new()

@@ -507,7 +507,7 @@ pub fn FailureArtifactCollector.capture(
 pub fn FailureArtifactCollector.capture_with_driver(
     c: FailureArtifactCollector,
     driver: WebDriver,
-) -> FailureArtifacts needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) -> FailureArtifacts needs { WebDriverHttp, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     driver.drain_driver_logs()
     c.capture()
 }

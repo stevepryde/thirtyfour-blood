@@ -85,7 +85,7 @@ pub fn Session.connect_ws(
     ws_url: str,
     config: SessionConfig,
 ) -> Session
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let dial_cfg = http.WsDialConfig {
         allow_insecure: true,
@@ -120,7 +120,7 @@ pub fn Session.connect(
     caps: thirtyfour.protocol.Capabilities,
     config: SessionConfig,
 ) -> Session
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let ws_url: str = resolve_bidi_ws_url(caps)?
     try {
@@ -270,7 +270,7 @@ pub fn Session.send_raw(
     method: str,
     params: std.json.Value,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { Error } {
     let normalized_params: std.json.Value = coerce_params_object(params.clone())
     if !normalized_params.is_object() {
@@ -433,7 +433,7 @@ pub fn Session.send_raw(
 pub fn Session.subscribe(
     mut s: Session,
     event_method: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let existing: Option<ManagedSubscription> = s.subscriptions.lookup(event_method)
     match move existing {
         .Some(entry) => {
@@ -469,7 +469,7 @@ pub fn Session.subscribe(
 pub fn Session.unsubscribe(
     mut s: Session,
     event_method: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let existing: Option<ManagedSubscription> = s.subscriptions.lookup(event_method)
     let entry: ManagedSubscription = match move existing {
         .Some(e) => move e,
@@ -508,7 +508,7 @@ pub fn Session.next_event(
     mut s: Session,
     timeout_ms: u64,
 ) -> Option<RawEvent>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { Error } {
     if s.pop_front_event() is .Some(ev) {
         return .Some(move ev)
@@ -584,7 +584,7 @@ pub fn Session.next_event_for(
     method: str,
     timeout_ms: u64,
 ) -> Option<RawEvent>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { Error } {
     if s.pop_matching_event(method) is .Some(ev) {
         return .Some(move ev)
@@ -659,7 +659,7 @@ pub fn Session.next_event_for(
 /// Close the underlying WebSocket cleanly.
 pub fn Session.close(
     move s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let Session {
         ws,
         next_id: _,
@@ -675,7 +675,7 @@ pub fn Session.close(
 /// Abort the underlying WebSocket immediately without waiting for a closing handshake.
 pub fn Session.abort(
     move s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let Session {
         ws,
         next_id: _,

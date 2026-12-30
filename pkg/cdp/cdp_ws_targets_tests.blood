@@ -63,7 +63,7 @@ priv fn mt_accept_before(listener: std.os.Fd, dl: u64) -> std.os.Fd
 }
 
 priv fn mt_ws_handshake(mut sock: http.Socket, dl: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let client_key: str = ""
     loop {
@@ -88,7 +88,7 @@ priv fn mt_ws_handshake(mut sock: http.Socket, dl: u64) -> str
 }
 
 priv fn mt_send_text(mut sock: http.Socket, text: str, dl: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error } {
     let raw_bytes: Vec<u8> = std.bytes.of_str(text)
     let frame: std.bytes.Bytes = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, raw_bytes.view_of(), .None)
@@ -101,7 +101,7 @@ priv fn mt_handle_message(
     msg: std.json.Value,
     state: std.sync.Shared<std.sync.Mutex<MultiTargetServerState>>,
 ) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error } {
     let id: u64 = match msg.get_view("id") {
         .Some(iv) => iv.as_u64() ?? 0u64,
@@ -317,7 +317,7 @@ priv fn mt_mock_server_inner(
     dl: u64,
     state: std.sync.Shared<std.sync.Mutex<MultiTargetServerState>>,
 ) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.json.Bad } {
     let fd: std.os.Fd = mt_accept_before(listener, dl)?
     let sock: http.Socket = http.Socket.from_fd(move fd)?
@@ -366,7 +366,7 @@ priv fn mt_mock_server(
     dl: u64,
     state: std.sync.Shared<std.sync.Mutex<MultiTargetServerState>>,
 ) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     try { mt_mock_server_inner(listener, dl, state)? } catch {
         std.sys.IoError { kind, path } => "server io: ${std.text.show(std.sys.IoError { kind, path })}",
         std.io.TooLong { .. } => "server line too long",
@@ -376,12 +376,13 @@ priv fn mt_mock_server(
             | tls.Error.Alert { .. }
             | tls.Error.Protocol { .. }
             | tls.Error.Truncated { .. }
-            | tls.Error.Io { .. } => "server tls error",
+            | tls.Error.Io { .. }
+            | tls.Error.Disabled => "server tls error",
     }
 }
 
 test "Session multi-target routing: browser contexts, session switching, per-session domain enable, extended helpers, and drain" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited } {
         let listener: std.os.Fd = std.sys.Net.listen(
             std.sys.SocketAddr.localhost(0u16),
             std.sys.ListenOptions { backlog: 4i32 },

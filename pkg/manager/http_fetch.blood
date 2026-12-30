@@ -102,7 +102,7 @@ priv fn http_single_request(
     timeout_ms: u64,
     allow_insecure_mirror: bool,
 ) -> http.ClientResponse
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let _ = validate_url_against_policy(url, allow_insecure_mirror)?
     let fetch_cfg: http.ClientFetchConfig = fetch_config_for_policy(allow_insecure_mirror)
@@ -138,7 +138,7 @@ pub fn http_send_following_redirects(
     timeout_ms: u64,
     allow_insecure_mirror: bool,
 ) -> RedirectResult
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let _ = validate_url_against_policy(start_url, allow_insecure_mirror)?
     let cur_url: str = start_url.clone()
@@ -206,7 +206,7 @@ pub fn fetch_bytes_with_retry(
     version: str,
     status_sink: StatusSink,
 ) -> Vec<u8>
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let _ = validate_url_against_policy(url, allow_insecure_mirror)?
     let started_ns: u64 = std.sys.Clock.now()
@@ -272,7 +272,7 @@ pub fn fetch_text_ok(
     timeout_ms: u64,
     allow_insecure_mirror: bool,
 ) -> Vec<u8>
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let rr: RedirectResult = http_send_following_redirects(
         .Get,

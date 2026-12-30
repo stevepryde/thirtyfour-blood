@@ -8,7 +8,7 @@ namespace thirtyfour.cdp
 /// `Browser.getVersion` over `Session`.
 pub fn Session.browser_get_version(
     mut s: Session,
-) -> VersionInfo needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> VersionInfo needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(BrowserGetVersion.method(), thirtyfour.protocol.obj_empty())?
     VersionInfo.from_json(raw)?
 }
@@ -16,7 +16,7 @@ pub fn Session.browser_get_version(
 /// `Browser.close` over `Session`.
 pub fn Session.browser_close(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(BrowserClose.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -25,7 +25,7 @@ pub fn Session.browser_close(
 pub fn Session.browser_set_download_behavior(
     mut s: Session,
     cmd: BrowserSetDownloadBehavior,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(BrowserSetDownloadBehavior.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -33,14 +33,14 @@ pub fn Session.browser_set_download_behavior(
 /// `DOM.enable` over `Session`.
 pub fn Session.dom_enable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     s.enable_domain(DomEnable.method())?
 }
 
 /// `DOM.disable` over `Session`.
 pub fn Session.dom_disable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomDisable.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -49,7 +49,7 @@ pub fn Session.dom_disable(
 pub fn Session.dom_get_document(
     mut s: Session,
     cmd: DomGetDocument,
-) -> DomNode needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> DomNode needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomGetDocument.method(), cmd.to_json())?
     DomGetDocumentResult.from_json(raw)?.root
 }
@@ -59,7 +59,7 @@ pub fn Session.dom_query_selector(
     mut s: Session,
     node_id: NodeId,
     selector: str,
-) -> NodeId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> NodeId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = DomQuerySelector { node_id, selector: selector.clone() }
     let raw: std.json.Value = s.send_raw(DomQuerySelector.method(), cmd.to_json())?
     DomQuerySelectorResult.from_json(raw)?.node_id
@@ -70,7 +70,7 @@ pub fn Session.dom_query_selector_all(
     mut s: Session,
     node_id: NodeId,
     selector: str,
-) -> Vec<NodeId> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> Vec<NodeId> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = DomQuerySelectorAll { node_id, selector: selector.clone() }
     let raw: std.json.Value = s.send_raw(DomQuerySelectorAll.method(), cmd.to_json())?
     DomQuerySelectorAllResult.from_json(raw)?.node_ids
@@ -80,7 +80,7 @@ pub fn Session.dom_query_selector_all(
 pub fn Session.dom_describe_node(
     mut s: Session,
     cmd: DomDescribeNode,
-) -> DomNode needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> DomNode needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomDescribeNode.method(), cmd.to_json())?
     DomDescribeNodeResult.from_json(raw)?.node
 }
@@ -89,7 +89,7 @@ pub fn Session.dom_describe_node(
 pub fn Session.dom_request_node(
     mut s: Session,
     object_id: RemoteObjectId,
-) -> NodeId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> NodeId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = DomRequestNode { object_id: object_id.clone() }
     let raw: std.json.Value = s.send_raw(DomRequestNode.method(), cmd.to_json())?
     DomRequestNodeResult.from_json(raw)?.node_id
@@ -99,7 +99,7 @@ pub fn Session.dom_request_node(
 pub fn Session.dom_resolve_node(
     mut s: Session,
     cmd: DomResolveNode,
-) -> RemoteObject needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> RemoteObject needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomResolveNode.method(), cmd.to_json())?
     DomResolveNodeResult.from_json(raw)?.object
 }
@@ -108,7 +108,7 @@ pub fn Session.dom_resolve_node(
 pub fn Session.dom_get_box_model(
     mut s: Session,
     cmd: DomGetBoxModel,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomGetBoxModel.method(), cmd.to_json())?
     DomGetBoxModelResult.from_json(raw)?.model
 }
@@ -117,7 +117,7 @@ pub fn Session.dom_get_box_model(
 pub fn Session.dom_scroll_into_view_if_needed(
     mut s: Session,
     cmd: DomScrollIntoViewIfNeeded,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomScrollIntoViewIfNeeded.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -126,7 +126,7 @@ pub fn Session.dom_scroll_into_view_if_needed(
 pub fn Session.emulation_set_device_metrics_override(
     mut s: Session,
     cmd: EmulationSetDeviceMetricsOverride,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(EmulationSetDeviceMetricsOverride.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -134,7 +134,7 @@ pub fn Session.emulation_set_device_metrics_override(
 /// `Emulation.clearDeviceMetricsOverride` over `Session`.
 pub fn Session.emulation_clear_device_metrics_override(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(
         EmulationClearDeviceMetricsOverride.method(),
         thirtyfour.protocol.obj_empty(),
@@ -146,7 +146,7 @@ pub fn Session.emulation_clear_device_metrics_override(
 pub fn Session.emulation_set_user_agent_override(
     mut s: Session,
     cmd: EmulationSetUserAgentOverride,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(EmulationSetUserAgentOverride.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -155,7 +155,7 @@ pub fn Session.emulation_set_user_agent_override(
 pub fn Session.emulation_set_geolocation_override(
     mut s: Session,
     cmd: EmulationSetGeolocationOverride,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(EmulationSetGeolocationOverride.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -163,7 +163,7 @@ pub fn Session.emulation_set_geolocation_override(
 /// `Emulation.clearGeolocationOverride` over `Session`.
 pub fn Session.emulation_clear_geolocation_override(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(
         EmulationClearGeolocationOverride.method(),
         thirtyfour.protocol.obj_empty(),
@@ -175,7 +175,7 @@ pub fn Session.emulation_clear_geolocation_override(
 pub fn Session.emulation_set_locale_override(
     mut s: Session,
     cmd: EmulationSetLocaleOverride,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(EmulationSetLocaleOverride.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -184,7 +184,7 @@ pub fn Session.emulation_set_locale_override(
 pub fn Session.emulation_set_timezone_override(
     mut s: Session,
     cmd: EmulationSetTimezoneOverride,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(EmulationSetTimezoneOverride.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -193,7 +193,7 @@ pub fn Session.emulation_set_timezone_override(
 pub fn Session.emulation_set_emulated_media(
     mut s: Session,
     cmd: EmulationSetEmulatedMedia,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(EmulationSetEmulatedMedia.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -202,7 +202,7 @@ pub fn Session.emulation_set_emulated_media(
 pub fn Session.fetch_enable(
     mut s: Session,
     cmd: FetchEnable,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(FetchEnable.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -210,7 +210,7 @@ pub fn Session.fetch_enable(
 /// `Fetch.disable` over `Session`.
 pub fn Session.fetch_disable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(FetchDisable.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -219,7 +219,7 @@ pub fn Session.fetch_disable(
 pub fn Session.fetch_continue_request(
     mut s: Session,
     cmd: FetchContinueRequest,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(FetchContinueRequest.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -228,7 +228,7 @@ pub fn Session.fetch_continue_request(
 pub fn Session.fetch_fulfill_request(
     mut s: Session,
     cmd: FetchFulfillRequest,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(FetchFulfillRequest.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -237,7 +237,7 @@ pub fn Session.fetch_fulfill_request(
 pub fn Session.fetch_fail_request(
     mut s: Session,
     cmd: FetchFailRequest,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(FetchFailRequest.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -246,7 +246,7 @@ pub fn Session.fetch_fail_request(
 pub fn Session.input_dispatch_key_event(
     mut s: Session,
     cmd: InputDispatchKeyEvent,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(InputDispatchKeyEvent.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -255,7 +255,7 @@ pub fn Session.input_dispatch_key_event(
 pub fn Session.input_dispatch_mouse_event(
     mut s: Session,
     cmd: InputDispatchMouseEvent,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(InputDispatchMouseEvent.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -264,7 +264,7 @@ pub fn Session.input_dispatch_mouse_event(
 pub fn Session.input_insert_text(
     mut s: Session,
     text: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = InputInsertText { text: text.clone() }
     let raw: std.json.Value = s.send_raw(InputInsertText.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -273,14 +273,14 @@ pub fn Session.input_insert_text(
 /// `Log.enable` over `Session` (idempotent).
 pub fn Session.log_enable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     s.enable_domain(LogEnable.method())?
 }
 
 /// `Log.disable` over `Session`.
 pub fn Session.log_disable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(LogDisable.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -288,7 +288,7 @@ pub fn Session.log_disable(
 /// `Log.clear` over `Session`.
 pub fn Session.log_clear(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(LogClear.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -296,14 +296,14 @@ pub fn Session.log_clear(
 /// `Network.enable` over `Session` (idempotent).
 pub fn Session.network_enable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     s.enable_domain(NetworkEnable.method())?
 }
 
 /// `Network.disable` over `Session`.
 pub fn Session.network_disable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkDisable.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -311,7 +311,7 @@ pub fn Session.network_disable(
 /// `Network.clearBrowserCache` over `Session`.
 pub fn Session.network_clear_browser_cache(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkClearBrowserCache.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -319,7 +319,7 @@ pub fn Session.network_clear_browser_cache(
 /// `Network.clearBrowserCookies` over `Session`.
 pub fn Session.network_clear_browser_cookies(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkClearBrowserCookies.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -328,7 +328,7 @@ pub fn Session.network_clear_browser_cookies(
 pub fn Session.network_set_extra_http_headers(
     mut s: Session,
     cmd: NetworkSetExtraHttpHeaders,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkSetExtraHttpHeaders.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -337,7 +337,7 @@ pub fn Session.network_set_extra_http_headers(
 pub fn Session.network_set_user_agent_override(
     mut s: Session,
     cmd: NetworkSetUserAgentOverride,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkSetUserAgentOverride.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -346,7 +346,7 @@ pub fn Session.network_set_user_agent_override(
 pub fn Session.network_emulate_network_conditions(
     mut s: Session,
     conditions: NetworkConditions,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = NetworkEmulateNetworkConditions.from_conditions(conditions)
     let raw: std.json.Value = s.send_raw(NetworkEmulateNetworkConditions.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -356,7 +356,7 @@ pub fn Session.network_emulate_network_conditions(
 pub fn Session.network_get_response_body(
     mut s: Session,
     request_id: RequestId,
-) -> ResponseBody needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> ResponseBody needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = NetworkGetResponseBody { request_id: request_id.clone() }
     let raw: std.json.Value = s.send_raw(NetworkGetResponseBody.method(), cmd.to_json())?
     ResponseBody.from_json(raw)?
@@ -365,14 +365,14 @@ pub fn Session.network_get_response_body(
 /// `Page.enable` over `Session` (idempotent).
 pub fn Session.page_enable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     s.enable_domain(PageEnable.method())?
 }
 
 /// `Page.disable` over `Session`.
 pub fn Session.page_disable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PageDisable.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -381,7 +381,7 @@ pub fn Session.page_disable(
 pub fn Session.page_navigate(
     mut s: Session,
     cmd: PageNavigate,
-) -> NavigateResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> NavigateResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PageNavigate.method(), cmd.to_json())?
     NavigateResult.from_json(raw)?
 }
@@ -390,7 +390,7 @@ pub fn Session.page_navigate(
 pub fn Session.page_reload(
     mut s: Session,
     cmd: PageReload,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PageReload.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -399,7 +399,7 @@ pub fn Session.page_reload(
 pub fn Session.page_capture_screenshot(
     mut s: Session,
     cmd: PageCaptureScreenshot,
-) -> ScreenshotData needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> ScreenshotData needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PageCaptureScreenshot.method(), cmd.to_json())?
     ScreenshotData.from_json(raw)?
 }
@@ -408,7 +408,7 @@ pub fn Session.page_capture_screenshot(
 pub fn Session.page_print_to_pdf(
     mut s: Session,
     cmd: PagePrintToPdf,
-) -> PdfData needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> PdfData needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PagePrintToPdf.method(), cmd.to_json())?
     PdfData.from_json(raw)?
 }
@@ -417,7 +417,7 @@ pub fn Session.page_print_to_pdf(
 pub fn Session.page_add_script_to_evaluate_on_new_document(
     mut s: Session,
     cmd: PageAddScriptToEvaluateOnNewDocument,
-) -> AddedScript needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> AddedScript needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PageAddScriptToEvaluateOnNewDocument.method(), cmd.to_json())?
     AddedScript.from_json(raw)?
 }
@@ -426,7 +426,7 @@ pub fn Session.page_add_script_to_evaluate_on_new_document(
 pub fn Session.page_remove_script_to_evaluate_on_new_document(
     mut s: Session,
     identifier: ScriptId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = PageRemoveScriptToEvaluateOnNewDocument { identifier: identifier.clone() }
     let raw: std.json.Value = s.send_raw(PageRemoveScriptToEvaluateOnNewDocument.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -436,7 +436,7 @@ pub fn Session.page_remove_script_to_evaluate_on_new_document(
 pub fn Session.page_set_lifecycle_events_enabled(
     mut s: Session,
     enabled: bool,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = PageSetLifecycleEventsEnabled { enabled }
     let raw: std.json.Value = s.send_raw(PageSetLifecycleEventsEnabled.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -446,7 +446,7 @@ pub fn Session.page_set_lifecycle_events_enabled(
 pub fn Session.performance_enable(
     mut s: Session,
     cmd: PerformanceEnable,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PerformanceEnable.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -454,7 +454,7 @@ pub fn Session.performance_enable(
 /// `Performance.disable` over `Session`.
 pub fn Session.performance_disable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PerformanceDisable.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -462,7 +462,7 @@ pub fn Session.performance_disable(
 /// `Performance.getMetrics` over `Session`.
 pub fn Session.performance_get_metrics(
     mut s: Session,
-) -> Vec<Metric> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> Vec<Metric> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PerformanceGetMetrics.method(), thirtyfour.protocol.obj_empty())?
     PerformanceGetMetricsResult.from_json(raw)?.metrics
 }
@@ -470,14 +470,14 @@ pub fn Session.performance_get_metrics(
 /// `Runtime.enable` over `Session` (idempotent).
 pub fn Session.runtime_enable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     s.enable_domain(RuntimeEnable.method())?
 }
 
 /// `Runtime.disable` over `Session`.
 pub fn Session.runtime_disable(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(RuntimeDisable.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -486,7 +486,7 @@ pub fn Session.runtime_disable(
 pub fn Session.runtime_evaluate(
     mut s: Session,
     cmd: RuntimeEvaluate,
-) -> EvaluationResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> EvaluationResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(RuntimeEvaluate.method(), cmd.to_json())?
     EvaluationResult.from_json(raw)?
 }
@@ -495,7 +495,7 @@ pub fn Session.runtime_evaluate(
 pub fn Session.runtime_evaluate_value(
     mut s: Session,
     expression: str,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = RuntimeEvaluate {
         expression: expression.clone(),
         return_by_value: .Some(true),
@@ -511,7 +511,7 @@ pub fn Session.runtime_evaluate_value(
 pub fn Session.runtime_call_function_on(
     mut s: Session,
     cmd: RuntimeCallFunctionOn,
-) -> EvaluationResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> EvaluationResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(RuntimeCallFunctionOn.method(), cmd.to_json())?
     EvaluationResult.from_json(raw)?
 }
@@ -520,7 +520,7 @@ pub fn Session.runtime_call_function_on(
 pub fn Session.runtime_release_object(
     mut s: Session,
     object_id: RemoteObjectId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = RuntimeReleaseObject { object_id: object_id.clone() }
     let raw: std.json.Value = s.send_raw(RuntimeReleaseObject.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -530,7 +530,7 @@ pub fn Session.runtime_release_object(
 pub fn Session.runtime_release_object_group(
     mut s: Session,
     object_group: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = RuntimeReleaseObjectGroup { object_group: object_group.clone() }
     let raw: std.json.Value = s.send_raw(RuntimeReleaseObjectGroup.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -540,7 +540,7 @@ pub fn Session.runtime_release_object_group(
 pub fn Session.storage_clear_data_for_origin(
     mut s: Session,
     cmd: StorageClearDataForOrigin,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(StorageClearDataForOrigin.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -549,7 +549,7 @@ pub fn Session.storage_clear_data_for_origin(
 pub fn Session.storage_clear_cookies(
     mut s: Session,
     cmd: StorageClearCookies,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(StorageClearCookies.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -557,7 +557,7 @@ pub fn Session.storage_clear_cookies(
 /// `Target.getTargets` over `Session` (root-scoped).
 pub fn Session.target_get_targets(
     mut s: Session,
-) -> Vec<TargetInfo> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> Vec<TargetInfo> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_root_raw(TargetGetTargets.method(), thirtyfour.protocol.obj_empty())?
     GetTargetsResult.from_json(raw)?.target_infos
 }
@@ -566,7 +566,7 @@ pub fn Session.target_get_targets(
 pub fn Session.target_set_auto_attach(
     mut s: Session,
     cmd: TargetSetAutoAttach,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(TargetSetAutoAttach.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -575,7 +575,7 @@ pub fn Session.target_set_auto_attach(
 pub fn Session.target_create_target(
     mut s: Session,
     cmd: TargetCreateTarget,
-) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_root_raw(TargetCreateTarget.method(), cmd.to_json())?
     CreateTargetResult.from_json(raw)?.target_id
 }
@@ -584,7 +584,7 @@ pub fn Session.target_create_target(
 pub fn Session.target_close_target(
     mut s: Session,
     target_id: TargetId,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = TargetCloseTarget { target_id: target_id.clone() }
     let raw: std.json.Value = s.send_root_raw(TargetCloseTarget.method(), cmd.to_json())?
     CloseTargetResult.from_json(raw)?.success

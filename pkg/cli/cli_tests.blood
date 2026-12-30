@@ -35,7 +35,7 @@ priv layer ProbeMockApp(
 }
 
 test "component-gen positive: all 9 selectors, all options, @base custom name, defaults, --out and --check" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.DefaultTls } {
       provide { std.sys.Stdio.Capture } {
         let b_in = std.text.Builder.new()
         b_in.push_str("namespace demo.pages\n\n")
@@ -271,7 +271,7 @@ test "component-gen: dollar escaping ($$), inline same-line fields, and trailing
 }
 
 test "driver cache-dir, list, clean, and doctor in isolated TempDir" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.DefaultTls } {
       provide { std.sys.Stdio.Capture } {
         let tmp = std.r#test.TempDir.with_prefix("tf-cli-driver")?
         defer tmp.close_quiet()
@@ -406,7 +406,7 @@ test "driver cache-dir, list, clean, and doctor in isolated TempDir" {
 }
 
 test "driver clean rejects empty, root, relative, and symlinked cache directories without deleting targets" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, thirtyfour.DefaultTls } {
       provide { std.sys.Stdio.Capture } {
         // Empty, root, and relative paths must fail with non-zero exit code.
         assert run_cli(["driver", "clean", "--cache-dir", ""]) == EXIT_USAGE
@@ -442,7 +442,7 @@ test "driver clean rejects empty, root, relative, and symlinked cache directorie
 }
 
 test "probe against ephemeral loopback HTTP /status server and version/help/usage exit codes" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.DefaultTls } {
       provide { std.sys.Stdio.Capture } {
         // version, help, unknown command
         std.sys.Stdio.Capture.clear_stdout()

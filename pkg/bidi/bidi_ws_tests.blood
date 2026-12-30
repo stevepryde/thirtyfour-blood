@@ -57,7 +57,7 @@ priv fn bidi_test_accept_before(listener: std.os.Fd, dl: u64) -> std.os.Fd
 }
 
 priv fn bidi_ws_handshake(mut sock: http.Socket, dl: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let client_key: str = ""
     loop {
@@ -82,7 +82,7 @@ priv fn bidi_ws_handshake(mut sock: http.Socket, dl: u64) -> str
 }
 
 priv fn bidi_ws_send_text(mut sock: http.Socket, text: str, dl: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error } {
     let raw_bytes: Vec<u8> = std.bytes.of_str(text)
     let frame: std.bytes.Bytes = http.ws_encode_frame(
@@ -95,7 +95,7 @@ priv fn bidi_ws_send_text(mut sock: http.Socket, text: str, dl: u64)
 }
 
 priv fn bidi_ws_send_ping(mut sock: http.Socket, payload: str, dl: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error } {
     let raw_bytes: Vec<u8> = std.bytes.of_str(payload)
     let frame: std.bytes.Bytes = http.ws_encode_frame(
@@ -113,7 +113,7 @@ priv fn bidi_mock_server_inner(
     mode: u32,
     state: std.sync.Shared<std.sync.Mutex<MockBidiWsState>>,
 ) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.json.Bad } {
     let fd: std.os.Fd = bidi_test_accept_before(listener, dl)?
     let sock: http.Socket = http.Socket.from_fd(move fd)?
@@ -287,7 +287,7 @@ priv fn bidi_mock_server(
     mode: u32,
     state: std.sync.Shared<std.sync.Mutex<MockBidiWsState>>,
 ) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     try { bidi_mock_server_inner(listener, dl, mode, state)? } catch {
         std.sys.IoError { kind, path } => "server io: ${std.text.show(std.sys.IoError { kind, path })}",
         std.io.TooLong { .. } => "server line too long",
@@ -297,12 +297,13 @@ priv fn bidi_mock_server(
             | tls.Error.Alert { .. }
             | tls.Error.Protocol { .. }
             | tls.Error.Truncated { .. }
-            | tls.Error.Io { .. } => "server tls error",
+            | tls.Error.Io { .. }
+            | tls.Error.Disabled => "server tls error",
     }
 }
 
 test "Session.connect_ws loopback: correlation, FIFO events, refcounted subscribe/unsubscribe, errors, malformed success, ping/pong, clean close" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited } {
         let listener: std.os.Fd = std.sys.Net.listen(
             std.sys.SocketAddr.localhost(0u16),
             std.sys.ListenOptions { backlog: 4i32 },
@@ -488,7 +489,7 @@ test "Session.connect_ws loopback: correlation, FIFO events, refcounted subscrib
 }
 
 test "Session.connect_ws bounded FIFO eviction for max_buffered_events=2 and max_buffered_events=0" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited } {
         // Case A: max_buffered_events = 2 drops oldest 2 of 4 events, retaining timestamps 3 & 4
         let l1: std.os.Fd = std.sys.Net.listen(
             std.sys.SocketAddr.localhost(0u16),

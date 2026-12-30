@@ -2,7 +2,7 @@
 namespace thirtyfour.cli
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.DefaultTls } {
         let args: Vec<str> = std.os.args()
         run_cli(args)
     }

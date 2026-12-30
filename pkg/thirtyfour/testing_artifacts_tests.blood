@@ -5,7 +5,7 @@ test "run_browser_test matrix: success, setup error, body error, cleanup error, 
     // 1. Success -> Ok(42) and DELETE /session/s1 sent once
     let m_ok: MockHttp = MockHttp.new()
     m_ok.push_ok_null()
-    provide { std.sys.Host, MockWebDriverHttp(m_ok.state) } {
+    provide { std.sys.Host, MockWebDriverHttp(m_ok.state), thirtyfour.DefaultTls } {
         let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
             || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s1")) },
             |mut _d: WebDriver| -> Result<u64, str> { .Ok(42u64) },
@@ -19,7 +19,7 @@ test "run_browser_test matrix: success, setup error, body error, cleanup error, 
     // 2. Setup failure -> Setup(e) and test body NEVER invoked
     let m_setup: MockHttp = MockHttp.new()
     let body_called: bool = false
-    provide { std.sys.Host, MockWebDriverHttp(m_setup.state) } {
+    provide { std.sys.Host, MockWebDriverHttp(m_setup.state), thirtyfour.DefaultTls } {
         let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
             || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> {
                 .Err(.SessionCreateError { msg: "no chrome" })
@@ -38,7 +38,7 @@ test "run_browser_test matrix: success, setup error, body error, cleanup error, 
     // 3. Body failure + clean quit -> Body(e), DELETE still sent
     let m_body: MockHttp = MockHttp.new()
     m_body.push_ok_null()
-    provide { std.sys.Host, MockWebDriverHttp(m_body.state) } {
+    provide { std.sys.Host, MockWebDriverHttp(m_body.state), thirtyfour.DefaultTls } {
         let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
             || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s2")) },
             |mut _d: WebDriver| -> Result<u64, str> { .Err("assertion failed") },
@@ -58,7 +58,7 @@ test "run_browser_test matrix: success, setup error, body error, cleanup error, 
     // 4. Clean body + quit failure -> Cleanup(e)
     let m_clean: MockHttp = MockHttp.new()
     m_clean.push_err(.RequestFailed { msg: "quit refused" })
-    provide { std.sys.Host, MockWebDriverHttp(m_clean.state) } {
+    provide { std.sys.Host, MockWebDriverHttp(m_clean.state), thirtyfour.DefaultTls } {
         let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
             || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s3")) },
             |mut _d: WebDriver| -> Result<u64, str> { .Ok(7u64) },
@@ -77,7 +77,7 @@ test "run_browser_test matrix: success, setup error, body error, cleanup error, 
     // 5. Body failure + quit failure -> BodyAndCleanup retaining BOTH
     let m_both: MockHttp = MockHttp.new()
     m_both.push_err(.RequestFailed { msg: "driver died" })
-    provide { std.sys.Host, MockWebDriverHttp(m_both.state) } {
+    provide { std.sys.Host, MockWebDriverHttp(m_both.state), thirtyfour.DefaultTls } {
         let res: Result<u64, BrowserTestError<str>> = run_browser_test<u64, str>(
             || -> Result<WebDriver, thirtyfour.protocol.WebDriverError> { .Ok(mock_driver("s4")) },
             |mut _d: WebDriver| -> Result<u64, str> { .Err("checkout button missing") },
@@ -282,7 +282,7 @@ test "WebDriver.run_and_quit preserves BodyAndCleanup and Cleanup errors" {
     let m: MockHttp = MockHttp.new()
     defer m.release()
     m.push_err(.RequestFailed { msg: "quit boom" })
-    provide { std.sys.Host, MockWebDriverHttp(m.state) } {
+    provide { std.sys.Host, MockWebDriverHttp(m.state), thirtyfour.DefaultTls } {
         let d: WebDriver = mock_driver("s9")
         let res: Result<u64, WebDriverRunError<str>> = WebDriver.run_and_quit<u64, str>(
             move d,

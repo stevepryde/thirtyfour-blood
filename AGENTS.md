@@ -1,10 +1,10 @@
 # Agent Instructions — Thirtyfour for Blood
 
-Thirtyfour for Blood is a full port of the Rust [thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) W3C WebDriver, CDP, WebDriver BiDi, driver-manager, testing, and component-tooling ecosystem to [Blood `0.0.26`](https://github.com/anomalyco/blood).
+Thirtyfour for Blood is a full port of the Rust [thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) W3C WebDriver, CDP, WebDriver BiDi, driver-manager, testing, and component-tooling ecosystem to [Blood `0.0.27`](https://github.com/anomalyco/blood).
 
 ## Non-Negotiable Invariants
 
-1. **100% Pure Blood (Zero Custom C FFI):** All HTTP, HTTPS/TLS, WebSockets, JSON, regex, ZIP/TAR/GZIP archive extraction, process supervision, and CLI tooling use Blood `0.0.26`'s `std` and first-party `.Blood` packages (`http`, `regex`, `zip`, `tar`). Never introduce custom C FFI or `allow_ffi`.
+1. **100% Pure Blood (Zero Custom C FFI):** All HTTP, HTTPS/TLS, WebSockets, JSON, regex, ZIP/TAR/GZIP archive extraction, process supervision, and CLI tooling use Blood `0.0.27`'s `std` and first-party `.Blood` packages (`http`, `regex`, `zip`, `tar`). Never introduce custom C FFI or `allow_ffi`.
 2. **Strict Capability Isolation (`ARCH-1`, `ARCH-2`):**
    - `thirtyfour.protocol` (`pkg/protocol`) has `caps: []` (zero I/O, zero network, zero clock, zero filesystem). It owns all wire types, W3C commands, capabilities, errors, actions, cookies, keys, print params, `StringMatch`, JS snippets, and config.
    - `thirtyfour.cdp` (`pkg/cdp`) owns typed Chrome DevTools Protocol commands/events (12 curated domains + raw escape hatch), HTTP `goog/cdp/execute` bridge helpers, and WebSocket flat-mode `CdpSession` (`caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler]`).
@@ -20,7 +20,8 @@ Thirtyfour for Blood is a full port of the Rust [thirtyfour](https://github.com/
    - CDP commands with empty params serialize as JSON object `{}`, never `null`.
    - Closed protocol string enums provide a forward-compatible `Unknown(str)` variant.
 5. **Localhost HTTP/WS Opt-In (`ARCH-5`):** Blood's `http.ClientFetchConfig` and `http.WsDialConfig` default to blocking cleartext HTTP and private IPs. Local/WebDriver transport layers explicitly set `allow_http: true` / `allow_insecure: true` and `allow_private_ips: true` while keeping download clients (`thirtyfour.manager`) HTTPS-only by default.
-6. **Reliable AI-Friendly Defaults (`AI-AUTO-*`, `AI-RUN-*`, `AI-ART-*`):**
+6. **Explicit TLS backend (`D-17`):** Blood `0.0.27` requires `needs { tls.Tls }` on HTTP/WS I/O and has no default TLS layer. Provide `thirtyfour.DefaultTls` once at `main`/`test` (`thirtyfour.Managed` already includes it). `DefaultTls` is `{ tls.Unaudited }` until Blood ships `tls.awslc`; do not depend on `tls.openssl` (`allow_ffi`, Linux-only). Packages that name `tls.Tls` or provide `tls.Unaudited` take `Dep { name: "tls", source: .Blood, caps: [.Fs] }` — do not add workspace `Grant { via: ["http", "tls"], ... }`.
+7. **Reliable AI-Friendly Defaults (`AI-AUTO-*`, `AI-RUN-*`, `AI-ART-*`):**
    - Prefer `WebDriver.managed(...)`, polling `query(...)` with `.desc(...)` and deliberate cardinality (`single()` / `first()`), stable `By.Testid(...)` selectors, `run_browser_test(...)` cleanup guarantees, and bounded UTF-8-safe `FailureArtifactCollector` reports that never dump screenshot bytes/base64.
 
 ## Verification Commands
@@ -29,17 +30,17 @@ Run from the repository root (`/Users/steve/Projects/thirtyfour-blood`):
 
 ```sh
 blood pkg fetch                                 # Fetch locked .Blood packages on a fresh checkout
-blood check                                     # Type-check & ownership verify workspace
-blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour thirtyfour.cli
+blood check --all-errors                        # Type-check & ownership verify workspace
+blood lint --all-errors thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour thirtyfour.cli
 blood test                                      # Run all unit/mock tests across workspace
 blood test thirtyfour.protocol                  # Run a single package's tests
 BLOOD_NO_VERDICT_CACHE=1 blood test <pkg>       # Bypass verdict cache when debugging
 blood build thirtyfour.cli.main -o out/thirtyfour
 ```
 
-## Blood `0.0.26` Engineering Discipline
+## Blood `0.0.27` Engineering Discipline
 
 - Prefer `blood guide <topic>` and `blood map --sig` over guessing stdlib or `http`/`zip`/`tar`/`regex` signatures.
 - Keep modules cohesive (split before ~600 LoC where distinct concerns emerge).
-- Follow Blood `0.0.26` idioms: `pub`/`priv` visibility, dot paths (no `::`), `let` mutable by default, `mut`/`move` at call sites, `.len()` method, `@derive(Copy)` only on <= 64-byte value structs, `get_view`/`at_view` to avoid hidden clones, `defer`/`errdefer` for cleanup.
+- Follow Blood `0.0.27` idioms: `pub`/`priv` visibility, dot paths (no `::`), `let` mutable by default, `mut`/`move` at call sites, `.len()` method, `@derive(Copy)` only on <= 64-byte value structs, `get_view`/`at_view` to avoid hidden clones, `defer`/`errdefer` for cleanup.
 - Never commit `.blood/`, `.local/`, or `out/`.

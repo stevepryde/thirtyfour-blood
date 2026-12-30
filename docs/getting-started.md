@@ -1,13 +1,13 @@
 # Getting Started
 
-This guide walks through installing Blood `0.0.26`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
+This guide walks through installing Blood `0.0.27`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
 
 ## Prerequisites
 
-1. **Blood `0.0.26` toolchain:**
+1. **Blood `0.0.27` toolchain:**
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh
-   BLOOD_VERSION=0.0.26 sh install.sh
+   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.sh
+   BLOOD_VERSION=0.0.27 sh install.sh
    export PATH="$HOME/.blood/bin:$PATH"
    blood --version
    ```
@@ -18,16 +18,15 @@ This guide walks through installing Blood `0.0.26`, declaring `thirtyfour` in yo
 
 ## Workspace & Package Configuration
 
-In your `workspace.blood`, include the three capability grants required by Blood's first-party `http` package:
+In your `workspace.blood`, include the Blood `0.0.27` `http` grants (`source:` is required on every root `Grant`). Do **not** add `Grant { via: ["http", "tls"], ... }`: packages that name `tls.Tls` or provide `tls.Unaudited` / `thirtyfour.DefaultTls` must take a direct `Dep { name: "tls", source: .Blood, caps: [.Fs] }` instead.
 
 ```blood
 Workspace {
-    toolchain: "0.0.26"
+    toolchain: "0.0.27"
     members: ["pkg/*"]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 ```
@@ -96,10 +95,28 @@ pub fn main() -> u8 {
 
 ### What Happened
 
-1. `provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed }` wires Blood's host services, task pool, and `thirtyfour.Managed` (`DirectRuntime.Live` + `WebDriverHttp.Managed`), routing `direct://` in-process over CDP and `http(s)://` over `http.ClientFetch`.
+1. `provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed }` wires Blood's host services, task pool, and `thirtyfour.Managed` (`DirectRuntime.Live` + `WebDriverHttp.Managed` + `thirtyfour.DefaultTls`), routing `direct://` in-process over CDP and `http(s)://` over `http.ClientFetch`. Blood `0.0.27` has no default TLS layer; `DefaultTls` currently provides `tls.Unaudited` (see [TLS backend](#tls-backend)).
 2. `thirtyfour.run_managed(raw_caps, ...)` detects Chrome and launches it directly via `thirtyfour.chrome` (zero `chromedriver`). Pass `ManagedOptions.default().with_force_webdriver(true)` to `thirtyfour.run_managed_with(...)` if you want classic `chromedriver` instead.
 3. `driver.query(...).desc(...).single()?` polls until exactly one matching element appears (failing with a descriptive diagnostic if 0 or >1 match).
 4. `thirtyfour.run_managed(...)` unconditionally runs `WebDriver.quit(move driver)` on both success and failure, preserving both body and cleanup errors in `BrowserTestError.BodyAndCleanup`.
+
+## TLS backend
+
+Blood `0.0.27` moved TLS onto an explicit `tls.Tls` capability. `http.ClientFetch`, `http.WsConn`, and `http.Socket` now `needs { tls.Tls }`, and there is no default layer on `std.sys.Host`.
+
+Provide the backend **once** at `main` / `test` (or via `thirtyfour.Managed`):
+
+| Entry | How TLS is provided |
+| --- | --- |
+| `thirtyfour.Managed` | Includes `thirtyfour.DefaultTls` |
+| CLI / custom `main` | `provide { ..., thirtyfour.DefaultTls }` or `tls.Unaudited` |
+| Package tests without `thirtyfour` | `provide { ..., tls.Unaudited }` |
+
+`thirtyfour.DefaultTls` is the one-line switch. Blood `0.0.27` does **not** ship `tls.awslc` (that backend is a draft in [anomalyco/blood#12067](https://github.com/anomalyco/blood/pull/12067)). `tls.openssl` exists but is Linux-only and requires `allow_ffi: true`, which this workspace forbids (`D-2`). Until AWS-LC lands, `DefaultTls` is `{ tls.Unaudited }` (pure Blood, Linux + macOS).
+
+Thread `needs { tls.Tls }` through helpers; do not wrap individual helpers in their own `provide { tls.Unaudited }` (handles are scoped per `provide` block).
+
+Silent Blood `0.0.27` HTTP change that matters for WebDriver clients: cross-origin redirects no longer re-attach sensitive headers such as `Authorization` after they are stripped.
 
 ## Next Steps
 

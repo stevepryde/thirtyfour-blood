@@ -61,7 +61,7 @@ pub fn run_browser_test<T, E>(
     setup_fn: () -> Result<WebDriver, thirtyfour.protocol.WebDriverError>,
     test_fn: (mut WebDriver) -> Result<T, E>,
 ) -> Result<T, BrowserTestError<E>>
-    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let driver: WebDriver = match setup_fn() {
         .Ok(d) => move d,
         .Err(err) => return .Err(.Setup(move err)),
@@ -88,7 +88,7 @@ priv fn managed_finish_cleanup<T, E>(
     move driver: WebDriver,
     move body_res: Result<T, E>,
 ) -> Result<T, BrowserTestError<E>>
-    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { WebDriverHttp, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let quit_err: Option<thirtyfour.protocol.WebDriverError> = try {
         WebDriver.quit(move driver)?
         .None
@@ -121,7 +121,7 @@ pub fn run_managed_with<T, E>(
     move options: ManagedOptions,
     test_fn: (mut WebDriver) -> Result<T, E>,
 ) -> Result<T, BrowserTestError<E>>
-    needs { DirectRuntime, WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { DirectRuntime, WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let rt: Runtime = DirectRuntime.runtime()
     let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> = try {
         WebDriver.managed_auto(rt, capabilities, move options)?
@@ -148,7 +148,7 @@ pub fn run_managed<T, E>(
     capabilities: thirtyfour.protocol.Capabilities,
     test_fn: (mut WebDriver) -> Result<T, E>,
 ) -> Result<T, BrowserTestError<E>>
-    needs { DirectRuntime, WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { DirectRuntime, WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     let rt: Runtime = DirectRuntime.runtime()
     let launch_res: Result<WebDriver, thirtyfour.protocol.WebDriverError> = try {
         WebDriver.managed_auto(rt, capabilities, ManagedOptions.default())?
@@ -180,7 +180,7 @@ pub fn run_managed<T, E>(
 pub fn with_managed_runtime<T, E>(
     op: (Runtime) -> Result<T, E>,
 ) -> Result<T, BrowserTestError<E>>
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     let rt: Runtime = Runtime.new()
     let body_res: Result<T, E> = op(rt)
     let cleanup_res: Result<(), thirtyfour.protocol.WebDriverError> = try {

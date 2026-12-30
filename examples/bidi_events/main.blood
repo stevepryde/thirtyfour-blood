@@ -12,7 +12,7 @@ priv fn log_out(line: str) needs { std.sys.Stdio } {
 priv fn run_bidi_demo(
     mut driver: thirtyfour.WebDriver,
 ) -> Result<(), thirtyfour.protocol.WebDriverError>
-    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    needs { thirtyfour.WebDriverHttp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     let bidi: thirtyfour.bidi.Session = try {
         driver.bidi_connect()?
     } catch {

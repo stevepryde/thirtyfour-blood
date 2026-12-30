@@ -218,7 +218,7 @@ test "capabilities CDP WS URL resolution priority, BiDi webSocketUrl ignored, an
     assert (try parse_version_ws_url(b"{\"Browser\":\"Chrome/126\"}")) is .Err(.NotFound { .. })
 
     // 6. Real loopback HTTP /json/version resolution via goog:chromeOptions and ms:edgeOptions
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited } {
         let expected_ws: str = "ws://127.0.0.1:9222/devtools/browser/LOOPBACK-UUID"
         let (srv, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.bind(
             http.ServerConfig { drain_ms: 200u64 },

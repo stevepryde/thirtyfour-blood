@@ -2,7 +2,7 @@
 
 > **Using Rust?** See the original Rust crate at [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour).
 
-**Thirtyfour** — a complete W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed browser driver, testing, and component-automation library and CLI toolkit ported to [Blood `0.0.26`](https://github.com/anomalyco/blood).
+**Thirtyfour** — a complete W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed browser driver, testing, and component-automation library and CLI toolkit ported to [Blood `0.0.27`](https://github.com/anomalyco/blood).
 
 Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with **100% pure Blood (zero custom C FFI)**, strict package-level capability isolation, and explicit linear resource ownership.
 
@@ -73,7 +73,7 @@ pub fn main() -> u8 {
 | `thirtyfour.bidi` | `pkg/bidi` | Net/FS/Clock | Typed W3C WebDriver BiDi (11 modules, 63 commands, 24 events) + WebSocket event multiplexer |
 | `thirtyfour.manager` | `pkg/manager` | Net/FS/Process/Env | Auto-download, cache, spawn, `/status` readiness, startup-retry, and graceful shutdown for `chromedriver` / `geckodriver` / `msedgedriver` |
 | `thirtyfour.chrome` | `pkg/chrome` | Net/FS/Process/Env | Default direct Chrome/Chromium/Edge CDP backend (zero `chromedriver`), temp profile lifecycle, in-process W3C-to-CDP dispatcher, Playwright-style `BrowserContext` isolation |
-| `thirtyfour` | `pkg/thirtyfour` | Full client | Pluggable `WebDriverHttp` (`Live`, `Auto`, `Managed`), `Runtime`, `ManagedOptions`, linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_managed`, `run_managed_with`, `run_browser_test`, `FailureArtifactCollector` |
+| `thirtyfour` | `pkg/thirtyfour` | Full client | Pluggable `WebDriverHttp` (`Live`, `Auto`, `Managed`), `DefaultTls` (`tls.Unaudited` until Blood ships `tls.awslc`), `Runtime`, `ManagedOptions`, linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_managed`, `run_managed_with`, `run_browser_test`, `FailureArtifactCollector` |
 | `thirtyfour.cli` | `pkg/cli` | CLI | `thirtyfour` binary: `component-gen`, `doctor`, `driver`, `probe`, `version`, `help` |
 
 ## CLI Usage
@@ -123,8 +123,8 @@ All 7 example packages under [`examples/`](examples/) are workspace members chec
 
 ```sh
 blood pkg fetch
-blood check
-blood lint thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour.chrome thirtyfour thirtyfour.cli
+blood check --all-errors
+blood lint --all-errors thirtyfour.protocol thirtyfour.cdp thirtyfour.bidi thirtyfour.manager thirtyfour.chrome thirtyfour thirtyfour.cli
 blood test
 blood build thirtyfour.cli.main -o out/thirtyfour
 ```

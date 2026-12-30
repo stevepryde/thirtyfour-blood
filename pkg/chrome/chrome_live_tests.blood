@@ -110,7 +110,7 @@ priv fn dispatch_ok(
     path: str,
     body: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let (status, resp_body): (u16, str) = sess.dispatch(method, path, body)
     if status != 200u16 {
@@ -140,7 +140,7 @@ priv fn dispatch_expect_err(
     body: Option<str>,
     expected_status: u16,
     expected_code: str,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let (status, resp_body): (u16, str) = sess.dispatch(method, path, body)
     if status != expected_status {
@@ -199,7 +199,7 @@ priv fn read_be_u32(bytes: Vec<u8>, off: u64) -> u32 {
 
 priv fn with_live_chrome_server(
     phase: u32,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks }
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, tls.Tls }
   fails { std.sys.IoError, thirtyfour.protocol.WebDriverError } {
     let tmp = std.r#test.TempDir.with_prefix("tf-chrome-upload")?
     defer tmp.close_quiet()
@@ -344,7 +344,7 @@ priv fn run_e2e_phase_1(
     base_url: str,
     upload_file_path: str,
     upload_file_path_2: str,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let sid: str = sess.session_id.clone()
     let neg_caps = sess.negotiated_capabilities()
@@ -679,7 +679,7 @@ priv fn run_e2e_phase_2(
     mut sess: DirectSession,
     base_url: str,
     alt_base_url: str,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let sid: str = sess.session_id.clone()
     let index_url: str = "${base_url}/index"
@@ -1019,19 +1019,19 @@ priv fn run_e2e_phase_2(
 }
 
 test "DirectSession E2E 1: navigation, dedup, shadow isolation, implicit waits, hit-testing, atoms, and JS marshaling" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited } {
         with_live_chrome_server(1u32)?
     }
 }
 
 test "DirectSession E2E 2: windows, cross-origin frames, scoped cookies, sync alerts, screenshot dims, actions, CDP events, and contexts" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited } {
         with_live_chrome_server(2u32)?
     }
 }
 
 test "DirectSession fails fast with sanitized diagnostics on real crashing script and deep-merges caller Preferences" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Unaudited } {
         let tmp = std.r#test.TempDir.with_prefix("tf-chrome-crash-prefs")?
         defer tmp.close_quiet()
 

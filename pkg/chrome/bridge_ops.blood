@@ -9,7 +9,7 @@ priv const CM_PER_INCH: f64 = 2.54f64
 pub fn clear_frame_stack_until(
     mut s: DirectSession,
     deadline_opt: Option<u64>,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let old: Vec<FrameEntry> = std.mem.replace(
         mut s.frame_stack,
         Vec.new<FrameEntry>(),
@@ -44,7 +44,7 @@ pub fn clear_frame_stack_until(
 
 /// Clear active iframe stack (detaching any owned OOPIF iframe sessions best-effort).
 pub fn clear_frame_stack(mut s: DirectSession)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     clear_frame_stack_until(mut s, .None)
 }
 
@@ -105,7 +105,7 @@ priv fn send_nav_cmd_or_dialog(
     deadline_opt: Option<u64>,
     timeout_label: str,
 ) -> Option<std.json.Value>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let rem_opt: Option<u64> = nav_remaining_ms(deadline_opt, timeout_label)?
     let out: thirtyfour.cdp.SendOrDialog = try {
@@ -137,7 +137,7 @@ priv fn wait_for_page_load(
     deadline_opt: Option<u64>,
     timeout_label: str,
     main_frame_id: Option<str>,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     loop {
         s.drain_internal_events()
         if s.active_dialog is .Some(_) {
@@ -190,7 +190,7 @@ priv fn wait_for_page_load(
 pub fn eval_page_str(
     mut s: DirectSession,
     expr: str,
-) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let cmd = thirtyfour.cdp.RuntimeEvaluate {
         expression: expr.clone(),
         return_by_value: .Some(true),
@@ -220,7 +220,7 @@ pub fn handle_navigate(
     mut s: DirectSession,
     body_opt: Option<str>,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let body: std.json.Value = parse_body_obj(body_opt)?
     let url: str = match body.get_view("url") {
@@ -284,7 +284,7 @@ pub fn handle_history_step(
     mut s: DirectSession,
     delta: i64,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let eff_nav_timeout: Option<u64> =
         effective_nav_timeout_opt(s.timeouts.page_load, s.active_request_timeout_ms)
@@ -349,7 +349,7 @@ pub fn handle_history_step(
 pub fn handle_refresh(
     mut s: DirectSession,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let eff_nav_timeout: Option<u64> =
         effective_nav_timeout_opt(s.timeouts.page_load, s.active_request_timeout_ms)
@@ -386,7 +386,7 @@ pub fn handle_refresh(
 /// List all `"page"` target IDs as W3C window handles.
 pub fn list_page_handles(
     mut s: DirectSession,
-) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let targets: Vec<thirtyfour.cdp.TargetInfo> = try {
         s.cdp.target_get_targets()?
     } catch {
@@ -407,7 +407,7 @@ pub fn list_page_handles(
 pub fn switch_to_target(
     mut s: DirectSession,
     handle: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let handles: Vec<str> = list_page_handles(mut s)?
     if !handles.contains(handle) {
         fail bridge_err(404u16, "no such window", "window handle '$handle' not found")
@@ -475,7 +475,7 @@ priv fn bounds_to_w3c_rect(b: thirtyfour.cdp.WindowBounds) -> std.json.Value {
 /// Get window rect (`GET /window/rect`).
 pub fn handle_window_rect_get(
     mut s: DirectSession,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let res: thirtyfour.cdp.WindowForTargetResult = try {
         s.cdp.browser_get_window_for_target(.Some(s.active_target_id.clone()))?
     } catch {
@@ -488,7 +488,7 @@ pub fn handle_window_rect_get(
 pub fn handle_window_rect_set(
     mut s: DirectSession,
     body_opt: Option<str>,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let body: std.json.Value = parse_body_obj(body_opt)?
     let cur: thirtyfour.cdp.WindowForTargetResult = try {
         s.cdp.browser_get_window_for_target(.Some(s.active_target_id.clone()))?
@@ -523,7 +523,7 @@ pub fn handle_window_rect_set(
 pub fn handle_window_state(
     mut s: DirectSession,
     state: thirtyfour.cdp.WindowState,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let cur: thirtyfour.cdp.WindowForTargetResult = try {
         s.cdp.browser_get_window_for_target(.Some(s.active_target_id.clone()))?
     } catch {
@@ -548,7 +548,7 @@ priv fn describe_iframe_child_frame_id(
     mut s: DirectSession,
     cdp_sid: thirtyfour.cdp.SessionId,
     iframe_oid: thirtyfour.cdp.RemoteObjectId,
-) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let cmd = thirtyfour.cdp.DomDescribeNode {
         object_id: .Some(iframe_oid.clone()),
         depth: .Some(1i32),
@@ -624,7 +624,7 @@ priv fn await_live_frame_context(
     sid: thirtyfour.cdp.SessionId,
     frame_id: str,
 ) -> Option<thirtyfour.cdp.ExecutionContextId>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let fkey: str = "${sid.id}|${frame_id}"
     s.drain_internal_events()
     let ctx_opt: Option<thirtyfour.cdp.ExecutionContextId> = s.frame_contexts.lookup(fkey)
@@ -674,7 +674,7 @@ priv fn push_resolved_frame(
     mut s: DirectSession,
     parent_sid: thirtyfour.cdp.SessionId,
     child_fid: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     s.drain_internal_events()
     // 1. Check if this iframe is an out-of-process iframe (OOPIF) target.
     let targets_res: Result<Vec<thirtyfour.cdp.TargetInfo>, thirtyfour.cdp.Error> = try {
@@ -751,7 +751,7 @@ priv fn push_resolved_frame(
 pub fn handle_switch_frame(
     mut s: DirectSession,
     body_opt: Option<str>,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let body: std.json.Value = parse_body_obj(body_opt)?
     let id_val: std.json.Value = match body.get_view("id") {
         .Some(v) => v.to_owned(),
@@ -931,7 +931,7 @@ priv fn cookie_domain_matches_host(doc_host: str, cookie_domain: str) -> bool {
 /// otherwise), returning `.None` if the document is not on an `http://` or `https://` origin.
 pub fn active_document_http_origin(
     mut s: DirectSession,
-) -> Option<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> Option<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let cur_url: str = if s.frame_stack.is_empty() {
         eval_page_str(mut s, "window.location.href")?
     } else {
@@ -964,7 +964,7 @@ pub fn active_document_http_origin(
 pub fn handle_add_cookie(
     mut s: DirectSession,
     body_opt: Option<str>,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let body: std.json.Value = parse_body_obj(body_opt)?
     let cval: std.json.Value = match body.get_view("cookie") {
         .Some(v) => v.to_owned(),
@@ -1028,7 +1028,7 @@ pub fn handle_execute_script(
     mut s: DirectSession,
     body_opt: Option<str>,
     is_async: bool,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let body: std.json.Value = parse_body_obj(body_opt)?
     let script: str = match body.get_view("script") {
         .Some(sv) => match sv.as_str() {
@@ -1159,7 +1159,7 @@ pub fn handle_execute_script(
 pub fn handle_print_pdf(
     mut s: DirectSession,
     body_opt: Option<str>,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let body: std.json.Value = parse_body_obj(body_opt)?
     let params: thirtyfour.protocol.PrintParameters = try {
         thirtyfour.protocol.PrintParameters.from_json(body)?

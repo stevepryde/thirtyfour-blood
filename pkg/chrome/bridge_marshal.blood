@@ -106,7 +106,7 @@ pub fn marshal_packed_result(
     packed: thirtyfour.cdp.RemoteObject,
     sentinel: str,
 ) -> std.json.Value
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { BridgeError } {
     let oid: thirtyfour.cdp.RemoteObjectId = match packed.object_id {
         .Some(id) => id.clone(),

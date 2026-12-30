@@ -26,7 +26,7 @@ pub fn resolve_cache_dir(explicit: Option<str>) -> str needs { std.sys.Env } {
 
 priv fn print_usage() needs { std.sys.Stdio } {
     let b = std.text.Builder.new()
-    b.push_str("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.26)\n\n")
+    b.push_str("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.27)\n\n")
     b.push_str("USAGE:\n")
     b.push_str("  thirtyfour <command> [options]\n\n")
     b.push_str("COMMANDS:\n")
@@ -350,7 +350,7 @@ pub fn sanitize_probe_url(raw_url: str) -> str {
 
 pub fn cmd_probe(
     args: Vec<str>,
-) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     let url_opt: Option<str> = .None
     let timeout_ms: u64 = 5_000u64
     let as_json: bool = false
@@ -447,7 +447,7 @@ pub fn cmd_probe(
 /// Dispatch CLI arguments and return process exit code (`0` OK, `1` runtime error, `2` usage error).
 pub fn run_cli(
     args: Vec<str>,
-) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     if args.is_empty() {
         print_usage()
         return EXIT_USAGE
@@ -458,7 +458,7 @@ pub fn run_cli(
         "driver" => cmd_driver(args),
         "probe" => cmd_probe(args),
         "version" | "--version" | "-V" => {
-            write_stdout("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.26)\n")
+            write_stdout("thirtyfour ${thirtyfour.protocol.VERSION} (blood 0.0.27)\n")
             EXIT_OK
         },
         "help" | "--help" | "-h" => {

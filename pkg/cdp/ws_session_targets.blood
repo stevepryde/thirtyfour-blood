@@ -19,7 +19,7 @@ pub fn Session.enable_domain_for_until(
     sid: Option<SessionId>,
     enable_method: str,
     deadline_ns: u64,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let key: str = session_domain_key(sid)
     if s.enabled_domains.get_view(key) is .Some(existing) {
         if existing.contains_str(enable_method) {
@@ -51,7 +51,7 @@ pub fn Session.enable_domain_for(
     mut s: Session,
     sid: Option<SessionId>,
     enable_method: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let key: str = session_domain_key(sid)
     if s.enabled_domains.get_view(key) is .Some(existing) {
         if existing.contains_str(enable_method) {
@@ -97,7 +97,7 @@ pub fn Session.drain_buffered_events(mut s: Session) -> Vec<RawEvent> {
 pub fn Session.attach_target(
     mut s: Session,
     target_id: TargetId,
-) -> SessionId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> SessionId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = TargetAttachToTarget.flat(target_id)
     let raw: std.json.Value = s.send_root_raw(TargetAttachToTarget.method(), cmd.to_json())?
     AttachToTargetResult.from_json(raw)?.session_id
@@ -108,7 +108,7 @@ pub fn Session.detach_session_with_timeout_opt(
     mut s: Session,
     sid: SessionId,
     timeout_ms: Option<u64>,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = TargetDetachFromTarget { session_id: .Some(sid.clone()) }
     let raw: std.json.Value = s.send_to_session_raw_with_timeout_opt(
         .None,
@@ -130,14 +130,14 @@ pub fn Session.detach_session_with_timeout_opt(
 pub fn Session.detach_session(
     mut s: Session,
     sid: SessionId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     s.detach_session_with_timeout_opt(sid, .Some(s.command_timeout_ms))?
 }
 
 /// Create an isolated browser context (root `Target.createBrowserContext`).
 pub fn Session.create_browser_context(
     mut s: Session,
-) -> BrowserContextId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> BrowserContextId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_root_raw(
         TargetCreateBrowserContext.method(),
         thirtyfour.protocol.obj_empty(),
@@ -149,7 +149,7 @@ pub fn Session.create_browser_context(
 pub fn Session.dispose_browser_context(
     mut s: Session,
     id: BrowserContextId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = TargetDisposeBrowserContext { browser_context_id: id.clone() }
     let raw: std.json.Value = s.send_root_raw(TargetDisposeBrowserContext.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -158,7 +158,7 @@ pub fn Session.dispose_browser_context(
 /// List all active browser context IDs (root `Target.getBrowserContexts`).
 pub fn Session.get_browser_contexts(
     mut s: Session,
-) -> Vec<BrowserContextId> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> Vec<BrowserContextId> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_root_raw(
         TargetGetBrowserContexts.method(),
         thirtyfour.protocol.obj_empty(),
@@ -171,7 +171,7 @@ pub fn Session.create_target_in_context(
     mut s: Session,
     url: str,
     browser_context_id: Option<BrowserContextId>,
-) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     s.create_target_with_options(url, browser_context_id, .None)?
 }
 
@@ -182,7 +182,7 @@ pub fn Session.create_target_with_options(
     url: str,
     browser_context_id: Option<BrowserContextId>,
     new_window: Option<bool>,
-) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> TargetId needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = TargetCreateTarget {
         url: url.clone(),
         browser_context_id: browser_context_id.clone(),
@@ -196,7 +196,7 @@ pub fn Session.create_target_with_options(
 pub fn Session.activate_target(
     mut s: Session,
     target_id: TargetId,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = TargetActivateTarget { target_id: target_id.clone() }
     let raw: std.json.Value = s.send_root_raw(TargetActivateTarget.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -206,7 +206,7 @@ pub fn Session.activate_target(
 pub fn Session.close_target_root(
     mut s: Session,
     target_id: TargetId,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = TargetCloseTarget { target_id: target_id.clone() }
     let raw: std.json.Value = s.send_root_raw(TargetCloseTarget.method(), cmd.to_json())?
     CloseTargetResult.from_json(raw)?.success
@@ -215,7 +215,7 @@ pub fn Session.close_target_root(
 /// Close the browser gracefully at the root level (root `Browser.close`).
 pub fn Session.browser_close_root(
     mut s: Session,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_root_raw(BrowserClose.method(), thirtyfour.protocol.obj_empty())?
     let _ = Empty.from_json(raw)?
 }
@@ -227,7 +227,7 @@ pub fn Session.browser_close_root(
 pub fn Session.browser_get_window_for_target(
     mut s: Session,
     target_id: Option<TargetId>,
-) -> WindowForTargetResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> WindowForTargetResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = BrowserGetWindowForTarget { target_id: target_id.clone() }
     let raw: std.json.Value = match target_id {
         .Some(_) => s.send_root_raw(BrowserGetWindowForTarget.method(), cmd.to_json())?,
@@ -240,7 +240,7 @@ pub fn Session.browser_get_window_for_target(
 pub fn Session.browser_get_window_bounds(
     mut s: Session,
     window_id: i64,
-) -> WindowBounds needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> WindowBounds needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = BrowserGetWindowBounds { window_id }
     let raw: std.json.Value = s.send_root_raw(BrowserGetWindowBounds.method(), cmd.to_json())?
     GetWindowBoundsResult.from_json(raw)?.bounds
@@ -251,7 +251,7 @@ pub fn Session.browser_set_window_bounds(
     mut s: Session,
     window_id: i64,
     bounds: WindowBounds,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = BrowserSetWindowBounds { window_id, bounds: bounds.clone() }
     let raw: std.json.Value = s.send_root_raw(BrowserSetWindowBounds.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -265,7 +265,7 @@ pub fn Session.browser_set_window_bounds(
 pub fn Session.dom_get_content_quads(
     mut s: Session,
     cmd: DomGetContentQuads,
-) -> Vec<Vec<f64>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> Vec<Vec<f64>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomGetContentQuads.method(), cmd.to_json())?
     GetContentQuadsResult.from_json(raw)?.quads
 }
@@ -274,7 +274,7 @@ pub fn Session.dom_get_content_quads(
 pub fn Session.dom_set_file_input_files(
     mut s: Session,
     cmd: DomSetFileInputFiles,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomSetFileInputFiles.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -283,7 +283,7 @@ pub fn Session.dom_set_file_input_files(
 pub fn Session.dom_get_outer_html(
     mut s: Session,
     cmd: DomGetOuterHtml,
-) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomGetOuterHtml.method(), cmd.to_json())?
     GetOuterHtmlResult.from_json(raw)?.outer_html
 }
@@ -292,7 +292,7 @@ pub fn Session.dom_get_outer_html(
 pub fn Session.dom_focus(
     mut s: Session,
     cmd: DomFocus,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(DomFocus.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -301,7 +301,7 @@ pub fn Session.dom_focus(
 pub fn Session.page_handle_javascript_dialog(
     mut s: Session,
     cmd: PageHandleJavaScriptDialog,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PageHandleJavaScriptDialog.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }
@@ -309,7 +309,7 @@ pub fn Session.page_handle_javascript_dialog(
 /// `Page.getNavigationHistory` over `Session`.
 pub fn Session.page_get_navigation_history(
     mut s: Session,
-) -> NavigationHistoryResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> NavigationHistoryResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(
         PageGetNavigationHistory.method(),
         thirtyfour.protocol.obj_empty(),
@@ -321,7 +321,7 @@ pub fn Session.page_get_navigation_history(
 pub fn Session.page_navigate_to_history_entry(
     mut s: Session,
     entry_id: i64,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let cmd = PageNavigateToHistoryEntry { entry_id }
     let raw: std.json.Value = s.send_raw(PageNavigateToHistoryEntry.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
@@ -330,7 +330,7 @@ pub fn Session.page_navigate_to_history_entry(
 /// `Page.getFrameTree` over `Session`.
 pub fn Session.page_get_frame_tree(
     mut s: Session,
-) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(PageGetFrameTree.method(), thirtyfour.protocol.obj_empty())?
     GetFrameTreeResult.from_json(raw)?.frame_tree
 }
@@ -339,7 +339,7 @@ pub fn Session.page_get_frame_tree(
 pub fn Session.network_get_cookies(
     mut s: Session,
     cmd: NetworkGetCookies = NetworkGetCookies {},
-) -> Vec<Cookie> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> Vec<Cookie> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkGetCookies.method(), cmd.to_json())?
     GetCookiesResult.from_json(raw)?.cookies
 }
@@ -348,7 +348,7 @@ pub fn Session.network_get_cookies(
 pub fn Session.network_set_cookie(
     mut s: Session,
     cmd: NetworkSetCookie,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkSetCookie.method(), cmd.to_json())?
     SetCookieResult.from_json(raw)?.success
 }
@@ -357,7 +357,7 @@ pub fn Session.network_set_cookie(
 pub fn Session.network_delete_cookies(
     mut s: Session,
     cmd: NetworkDeleteCookies,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error } {
     let raw: std.json.Value = s.send_raw(NetworkDeleteCookies.method(), cmd.to_json())?
     let _ = Empty.from_json(raw)?
 }

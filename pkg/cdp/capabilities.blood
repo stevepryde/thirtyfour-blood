@@ -190,7 +190,7 @@ pub fn validate_debugger_address(addr: str) fails { thirtyfour.protocol.WebDrive
 pub fn resolve_cdp_ws_url(
     caps: thirtyfour.protocol.Capabilities,
 ) -> str
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     if lookup_static_cdp_ws_url(caps) is .Some(url) {
         return move url

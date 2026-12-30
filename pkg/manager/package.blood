@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "thirtyfour.protocol", source: .Path { path: "../protocol" } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "zip", source: .Blood }
         Dep { name: "tar", source: .Blood }
     ]
