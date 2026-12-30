@@ -34,7 +34,7 @@ priv fn slot_remove(mut slots: Vec<DirectSlot>, key: str) -> Option<DirectSlot> 
 
 priv fn drop_session_opt(
     move opt: Option<thirtyfour.chrome.DirectSession>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     if move opt is .Some(sess) {
         try {
             thirtyfour.chrome.DirectSession.close(move sess)?
@@ -48,7 +48,7 @@ priv fn drop_session_opt(
 
 priv fn release_session_cell(
     move cell: std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     std.sync.Shared.release_mutex_with<Option<thirtyfour.chrome.DirectSession>>(
         move cell,
         |move opt: Option<thirtyfour.chrome.DirectSession>| {
@@ -65,7 +65,7 @@ priv fn release_session_cell(
 /// `with_managed_runtime(...)` or `Runtime.shutdown(move rt)`.
 priv fn drop_direct_registry(
     move reg: DirectRegistry,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     let DirectRegistry { next_id: _, slots } = move reg
     slots.drain_with(|move slot: DirectSlot| {
         let DirectSlot { key: _, profile_dir: _, cell } = move slot
@@ -141,7 +141,7 @@ pub fn Runtime.share(rt: Runtime) -> Runtime {
 /// `Runtime.shutdown(move rt)` for fallible `ARCH-3` cleanup error propagation.
 pub fn Runtime.release_ref(
     move rt: Runtime,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     let Runtime { reg } = move rt
     std.sync.Shared.release_mutex_with<DirectRegistry>(move reg, |move st: DirectRegistry| {
         drop_direct_registry(move st)
@@ -210,7 +210,7 @@ pub fn Runtime.dispatch_direct(
     body: Option<str>,
     timeout_ms: u64 = 120_000u64,
 ) -> WireResponse
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { thirtyfour.protocol.WebDriverError } {
     let cell: std.sync.Shared<std.sync.Mutex<Option<thirtyfour.chrome.DirectSession>>> =
         match lookup_session_cell(rt, key) {
@@ -356,7 +356,7 @@ pub fn Runtime.dispatch_direct(
 pub fn Runtime.close_session(
     rt: Runtime,
     key: str,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let slot_opt: Option<DirectSlot> = std.sync.Shared.with_mutex<DirectRegistry, Option<DirectSlot>>(
         rt.reg,
@@ -385,7 +385,7 @@ pub fn Runtime.close_session(
 pub fn Runtime.drain_session_logs(
     rt: Runtime,
     key: str,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     if lookup_session_cell(rt, key) is .Some(cell) {
         std.sync.Shared.with_mutex<Option<thirtyfour.chrome.DirectSession>, ()>(
             cell,
@@ -408,7 +408,7 @@ pub fn Runtime.drain_session_logs(
 /// errors (`ARCH-3`).
 pub fn Runtime.shutdown(
     move rt: Runtime,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random }
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls }
   fails { thirtyfour.protocol.WebDriverError } {
     let Runtime { reg } = move rt
     let remaining: Vec<DirectSlot> = std.sync.Shared.with_mutex<DirectRegistry, Vec<DirectSlot>>(
@@ -493,7 +493,7 @@ pub fn parse_direct_url(
 /// - Routes `direct://<key>/<path>` in-process to `rt.dispatch_direct(...)` (zero HTTP, zero `chromedriver`).
 /// - Routes `http://` and `https://` over Blood's native `http.ClientFetch`.
 pub layer WebDriverHttp.Auto(rt: Runtime): WebDriverHttp
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
         if std.text.lower(req.url).starts_with("direct://") {
             let (key, path): (str, str) = parse_direct_url(req.url)?
@@ -512,7 +512,7 @@ pub service DirectRuntime {
 
 priv fn release_runtime_quiet(
     move rt: Runtime,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     rt.release_ref()
 }
 
@@ -525,7 +525,7 @@ priv fn release_runtime_quiet(
 /// as the fallible `ARCH-3` cleanup boundary; `DirectRuntime.Live`'s `defer` drop is a
 /// panic/drop last-resort fallback only.
 pub layer DirectRuntime.Live: DirectRuntime
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, tls.Tls } {
     let rt: Runtime = Runtime.new()
     defer release_runtime_quiet(move rt)
 
@@ -544,7 +544,7 @@ pub layer DirectRuntime.With(rt: Runtime): DirectRuntime {
 /// Hybrid `WebDriverHttp` layer backed by the ambient `DirectRuntime` service:
 /// routes `direct://` sessions in-process over CDP and `http(s)://` over `http.ClientFetch`.
 pub layer WebDriverHttp.Managed: WebDriverHttp
-    needs { DirectRuntime, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { DirectRuntime, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     fn send(req: WireRequest) -> WireResponse fails { thirtyfour.protocol.WebDriverError } {
         if std.text.lower(req.url).starts_with("direct://") {
             let (key, path): (str, str) = parse_direct_url(req.url)?

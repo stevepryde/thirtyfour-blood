@@ -142,7 +142,7 @@ priv fn cmd_driver_list(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
 
 priv fn cmd_driver_install(
     args: Vec<str>,
-) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     if args.len() < 3u64 {
         write_stderr_line("usage: thirtyfour driver install <chrome|firefox|edge> [--version latest|match-local|<exact>] [--cache-dir DIR] [--offline]")
         return EXIT_USAGE
@@ -491,7 +491,7 @@ priv fn cmd_driver_clean(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, 
 
 pub fn cmd_driver(
     args: Vec<str>,
-) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     if args.len() < 2u64 {
         write_stderr_line("usage: thirtyfour driver <cache-dir|list|install|clean> [options]")
         return EXIT_USAGE

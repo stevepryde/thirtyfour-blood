@@ -238,7 +238,7 @@ priv fn dispatch_key_down_session(
     def: CdpKeyDef,
     unmodified_text: str,
     modifiers: u32,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let suppress_text: bool = (modifiers & (MOD_CONTROL | MOD_ALT | MOD_META)) != 0u32
     let has_text: bool = !def.text.is_empty() && !suppress_text
     let kind: thirtyfour.cdp.KeyEventType = if has_text { .KeyDown } else { .RawKeyDown }
@@ -260,7 +260,7 @@ priv fn dispatch_key_up_session(
     mut s: DirectSession,
     def: CdpKeyDef,
     modifiers: u32,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let cmd = thirtyfour.cdp.InputDispatchKeyEvent {
         kind: .KeyUp,
         modifiers: .Some(modifiers),
@@ -276,7 +276,7 @@ priv fn dispatch_key_up_session(
 priv fn release_modifier_mask_session(
     mut s: DirectSession,
     mut mods: u32,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     if (mods & MOD_SHIFT) != 0u32 {
         mods = mods & (~MOD_SHIFT)
         if lookup_w3c_key(0xE008u32) is .Some(d) {
@@ -310,7 +310,7 @@ priv fn release_modifier_mask_session(
 pub fn send_typing_text_on(
     mut s: DirectSession,
     text: str,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let mods: u32 = 0u32
     let n: u64 = text.len()
     let i: u64 = 0u64
@@ -487,7 +487,7 @@ priv fn abs_f64(v: f64) -> f64 {
 priv fn clear_source_modifiers_on_null(
     mut s: DirectSession,
     src_id: str,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let ks: KeySourceState = s.key_states.lookup(src_id) ?? KeySourceState {}
     let mod_cps: Vec<u32> = Vec.new<u32>()
     let remaining_keys: Vec<u32> = Vec.new<u32>()
@@ -708,7 +708,7 @@ priv fn validate_w3c_actions(actions_json: std.json.Value) -> u64 fails { Bridge
 pub fn perform_w3c_actions(
     mut s: DirectSession,
     actions_json: std.json.Value,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     let max_ticks: u64 = validate_w3c_actions(actions_json)?
     let src_count: u64 = actions_json.len()
     for tick in 0u64..max_ticks {
@@ -1013,7 +1013,7 @@ pub fn perform_w3c_actions(
 /// after its release dispatch completes so interrupted releases preserve remaining items.
 pub fn release_w3c_actions(
     mut s: DirectSession,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { BridgeError } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BridgeError } {
     while !s.pressed_inputs.is_empty() {
         let last_idx: u64 = s.pressed_inputs.len() - 1u64
         match s.pressed_inputs[last_idx].clone() {

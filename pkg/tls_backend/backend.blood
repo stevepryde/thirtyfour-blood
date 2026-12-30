@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace thirtyfour.tls_backend
+
+/// Workspace `tls.Tls` backend.
+///
+/// Blood 0.0.27 does not ship an AWS-LC (`awslc` / `aws-lc`) layer. The only
+/// first-party backends are `tls.Unaudited` (pure Blood, Linux + macOS),
+/// `tls.openssl.Live` (Linux-only OpenSSL 3 FFI), and fail-closed `tls.Disabled`.
+/// This workspace forbids custom C FFI, and CI runs on Ubuntu and macOS, so
+/// `tls.Unaudited` is the backend that can actually build.
+///
+/// AWS-LC lives in draft anomalyco/blood#12067 (`pkg/tls/awslc`), not tag v0.0.27.
+/// Switch this one line when a Blood release ships that `tls.Tls` layer.
+pub layer TlsBackend = { tls.Unaudited }

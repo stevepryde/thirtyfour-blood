@@ -129,7 +129,7 @@ pub fn probe_driver_status_within(
     port: u16,
     timeout_ms: u64,
 ) -> bool
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     if timeout_ms == 0u64 {
         return false
     }
@@ -184,7 +184,7 @@ pub fn probe_driver_status(
     host: str,
     port: u16,
 ) -> bool
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls } {
     probe_driver_status_within(host, port, READY_PROBE_CAP_MS)
 }
 
@@ -501,7 +501,7 @@ pub fn wait_until_ready(
     host: str,
     port: u16,
     timeout_ms: u64,
-) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
   fails { Error } {
     let start_ns: u64 = std.sys.Clock.now()
     let budget_ns: u64 = std.u64.saturating_mul(timeout_ms, 1_000_000u64)
@@ -709,7 +709,7 @@ priv fn spawn_driver_at_port(
     status_sink: StatusSink,
     log_sink: DriverLogSink,
 ) -> ManagedDriverProcess
-    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let args: Vec<str> = build_driver_args(browser, config.host, port, config.extra_args)
     let cmd: std.sys.Command = std.sys.command(binary)
@@ -1040,7 +1040,7 @@ pub fn ManagedDriverProcess.spawn(
     status_sink: StatusSink,
     log_sink: DriverLogSink,
 ) -> ManagedDriverProcess
-    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
     fails { Error } {
     let port_attempts: u32 = 1u32
     let retried_readiness: bool = false
@@ -1090,7 +1090,7 @@ pub fn ManagedDriverProcess.spawn(
 pub fn ManagedDriverProcess.shutdown_with_budget(
     move proc: ManagedDriverProcess,
     budget_ms: u64,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, tls.Tls }
   fails { Error } {
     let ManagedDriverProcess {
         driver_id,

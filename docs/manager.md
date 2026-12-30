@@ -8,7 +8,7 @@ When you run managed local browsers via `thirtyfour.Managed` + `thirtyfour.run_m
 - **Managed W3C WebDriver (`thirtyfour.manager`, automatic fallback):** Automatically used for **Firefox**, **Safari**, sessions requesting **W3C BiDi (`caps.enable_bidi()` / `webSocketUrl`)**, sessions specifying **`debuggerAddress`**, remote server URLs (`WebDriver.new`), or when you explicitly opt in via `ManagedOptions.default().with_force_webdriver(true)`.
 
 ```blood
-provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
+provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
     let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
     caps.set_headless()
     let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()

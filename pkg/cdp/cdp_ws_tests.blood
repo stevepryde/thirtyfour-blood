@@ -54,7 +54,7 @@ priv fn cdp_test_accept_before(listener: std.os.Fd, dl: u64) -> std.os.Fd
 }
 
 priv fn ws_server_handshake(mut sock: http.Socket, dl: u64) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let client_key: str = ""
     loop {
@@ -79,7 +79,7 @@ priv fn ws_server_handshake(mut sock: http.Socket, dl: u64) -> str
 }
 
 priv fn ws_server_send_text(mut sock: http.Socket, text: str, dl: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error } {
     let raw_bytes: Vec<u8> = std.bytes.of_str(text)
     let frame: std.bytes.Bytes = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, raw_bytes.view_of(), .None)
@@ -92,7 +92,7 @@ priv fn cdp_mock_ws_server_inner(
     mode: u32,
     state: std.sync.Shared<std.sync.Mutex<MockWsServerState>>,
 ) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, std.json.Bad } {
     let fd: std.os.Fd = cdp_test_accept_before(listener, dl)?
     let sock: http.Socket = http.Socket.from_fd(move fd)?
@@ -308,7 +308,7 @@ priv fn cdp_mock_ws_server(
     mode: u32,
     state: std.sync.Shared<std.sync.Mutex<MockWsServerState>>,
 ) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     try { cdp_mock_ws_server_inner(listener, dl, mode, state)? } catch {
         std.sys.IoError { kind, path } => "server io: ${std.text.show(std.sys.IoError { kind, path })}",
         std.io.TooLong { .. } => "server line too long",
@@ -318,12 +318,13 @@ priv fn cdp_mock_ws_server(
             | tls.Error.Alert { .. }
             | tls.Error.Protocol { .. }
             | tls.Error.Truncated { .. }
-            | tls.Error.Io { .. } => "server tls error",
+            | tls.Error.Io { .. }
+            | tls.Error.Disabled => "server tls error",
     }
 }
 
 test "Session.connect_ws end-to-end loopback: flat attach, interleaved FIFO events, idempotent enable, error, and detach" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(
             std.sys.SocketAddr.localhost(0u16),
             std.sys.ListenOptions { backlog: 4i32 },
@@ -468,7 +469,7 @@ test "Session.connect_ws end-to-end loopback: flat attach, interleaved FIFO even
 }
 
 test "Session.connect_ws aborts cleanly when no page target exists and bounds FIFO event queue" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         // Part A: bootstrap failure when only worker targets exist
         let l1: std.os.Fd = std.sys.Net.listen(
             std.sys.SocketAddr.localhost(0u16),
@@ -576,7 +577,7 @@ test "Session.connect_ws aborts cleanly when no page target exists and bounds FI
 }
 
 test "Session.poll_events_once(0) drains burst frames, replies to Ping, and pop_matching_events_fifo preserves arrival order" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(
             std.sys.SocketAddr.localhost(0u16),
             std.sys.ListenOptions { backlog: 4i32 },

@@ -1,10 +1,10 @@
 # AI/LLM Quickstart
 
-Use this page as the compact source of truth when writing or reviewing `thirtyfour` browser automation in Blood `0.0.26`. It collects the reliable defaults in one place and links to deeper guides when needed.
+Use this page as the compact source of truth when writing or reviewing `thirtyfour` browser automation in Blood `0.0.27`. It collects the reliable defaults in one place and links to deeper guides when needed.
 
 ## Minimal Setup
 
-Declare `thirtyfour` and `thirtyfour.protocol` in `package.blood`, provide `std.sys.Host`, `std.tasks.PoolTasks`, and `thirtyfour.Managed`, and launch local browsers via `thirtyfour.run_managed(caps, ...)` (which launches Chrome/Chromium/Edge directly via CDP with zero `chromedriver`, and automatically routes Firefox, Safari, BiDi, `debuggerAddress`, or `ManagedOptions.default().with_force_webdriver(true)` through `thirtyfour.manager`). Use `WebDriver.new(server_url, caps)` or `WebDriver.builder(server_url, caps)` only when an external Selenium or Grid service owns the driver lifecycle.
+Declare `thirtyfour`, `thirtyfour.protocol`, `tls`, and `thirtyfour.tls_backend` in `package.blood`, provide `std.sys.Host`, `thirtyfour.tls_backend.TlsBackend`, `std.tasks.PoolTasks`, and `thirtyfour.Managed` once at the root, and launch local browsers via `thirtyfour.run_managed(caps, ...)` (which launches Chrome/Chromium/Edge directly via CDP with zero `chromedriver`, and automatically routes Firefox, Safari, BiDi, `debuggerAddress`, or `ManagedOptions.default().with_force_webdriver(true)` through `thirtyfour.manager`). Use `WebDriver.new(server_url, caps)` or `WebDriver.builder(server_url, caps)` only when an external Selenium or Grid service owns the driver lifecycle.
 
 ## Starter Test
 
@@ -12,7 +12,7 @@ Declare `thirtyfour` and `thirtyfour.protocol` in `package.blood`, provide `std.
 namespace my_app.tests
 
 pub fn saves_profile_settings() -> Result<(), thirtyfour.BrowserTestError<thirtyfour.protocol.WebDriverError>>
-    needs { thirtyfour.DirectRuntime, thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    needs { thirtyfour.DirectRuntime, thirtyfour.WebDriverHttp, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, tls.Tls } {
     let caps = thirtyfour.protocol.DesiredCapabilities.chrome()
     caps.set_headless()
     let raw_caps: thirtyfour.protocol.Capabilities = caps.into_capabilities()

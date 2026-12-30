@@ -14,4 +14,4 @@ pub const MAGIC_SHADOW_ROOT_ID: str = "shadow-6066-11e4-a52e-4f735466cecf"
 pub const LEGACY_ELEMENT_ID: str = "ELEMENT"
 
 /// Default User-Agent header value for WebDriver HTTP requests.
-pub const DEFAULT_USER_AGENT: str = "thirtyfour/0.38.3 (blood/0.0.26)"
+pub const DEFAULT_USER_AGENT: str = "thirtyfour/0.38.3 (blood/0.0.27)"

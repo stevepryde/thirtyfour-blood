@@ -6,5 +6,7 @@ Package {
     deps: [
         Dep { name: "thirtyfour", source: .Path { path: "../../pkg/thirtyfour" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler] }
         Dep { name: "thirtyfour.protocol", source: .Path { path: "../../pkg/protocol" } }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "thirtyfour.tls_backend", source: .Path { path: "../../pkg/tls_backend" }, caps: [.Fs] }
     ]
 }
