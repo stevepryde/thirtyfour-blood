@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 Package {
     name: "thirtyfour.tls_backend"
-    caps: [.Fs]
+    caps: [.Fs, .Random]
     deps: [
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
     ]
 }

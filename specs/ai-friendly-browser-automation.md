@@ -1,6 +1,6 @@
 # AI-Friendly Browser Automation (Blood Port Contract)
 
-This specification carries forward the full reliability contract of upstream `thirtyfour`'s `specs/ai-friendly-browser-automation.md` into Blood `0.0.27`.
+This specification carries forward the full reliability contract of upstream `thirtyfour`'s `specs/ai-friendly-browser-automation.md` into Blood `0.0.28`.
 
 ## Core Requirements
 

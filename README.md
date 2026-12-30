@@ -2,9 +2,9 @@
 
 > **Using Rust?** See the original Rust crate at [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour).
 
-**Thirtyfour** — a complete W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed browser driver, testing, and component-automation library and CLI toolkit ported to [Blood `0.0.27`](https://github.com/anomalyco/blood).
+**Thirtyfour** — a complete W3C WebDriver Classic, Chrome DevTools Protocol (CDP), W3C WebDriver BiDi, auto-managed browser driver, testing, and component-automation library and CLI toolkit ported to [Blood `0.0.28`](https://github.com/anomalyco/blood).
 
-Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with **100% pure Blood (zero custom C FFI)**, strict package-level capability isolation, and explicit linear resource ownership.
+Ported from [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with **Blood-first-party packages (zero custom C FFI; TLS via Blood's shipped AWS-LC `tls.awslc`)**, strict package-level capability isolation, and explicit linear resource ownership.
 
 ## Why is it called "thirtyfour" ?
 
@@ -69,7 +69,7 @@ pub fn main() -> u8 {
 | Package | Path | Capabilities | Purpose |
 | --- | --- | --- | --- |
 | `thirtyfour.protocol` | `pkg/protocol` | `[]` (pure) | W3C commands, capabilities (Chrome, Chromium, Firefox, Edge, Safari, Opera, IE), actions, keys, cookies, print, errors, `StringMatch` |
-| `thirtyfour.tls_backend` | `pkg/tls_backend` | `[.Fs]` | Workspace `tls.Tls` layer (`TlsBackend`). Blood 0.0.27 has no AWS-LC backend, so this is `tls.Unaudited` (one-line switch when Blood ships AWS-LC). Provide it once at `main`/`test`. |
+| `thirtyfour.tls_backend` | `pkg/tls_backend` | `[.Fs, .Random]` | Workspace `tls.Tls` layer (`TlsBackend` = `{ tls.awslc.Sys, tls.awslc.Live }`). Provide it once at `main`/`test`. |
 | `thirtyfour.cdp` | `pkg/cdp` | Net/FS/Clock | Typed Chrome DevTools Protocol (12 curated domains) + HTTP & WebSocket flat-mode `Session` |
 | `thirtyfour.bidi` | `pkg/bidi` | Net/FS/Clock | Typed W3C WebDriver BiDi (11 modules, 63 commands, 24 events) + WebSocket event multiplexer |
 | `thirtyfour.manager` | `pkg/manager` | Net/FS/Process/Env | Auto-download, cache, spawn, `/status` readiness, startup-retry, and graceful shutdown for `chromedriver` / `geckodriver` / `msedgedriver` |
@@ -77,9 +77,9 @@ pub fn main() -> u8 {
 | `thirtyfour` | `pkg/thirtyfour` | Full client | Pluggable `WebDriverHttp` (`Live`, `Auto`, `Managed`), `Runtime`, `ManagedOptions`, linear `WebDriver`, `WebElement`, `Alert`, `SwitchTo`, `ActionChain`, `ElementQuery`, `ElementWaiter`, `Component`/`SelectElement`/`ElementResolver`, `CdpClient`, `FirefoxTools`, `ChromeDevTools`, `run_managed`, `run_managed_with`, `run_browser_test`, `FailureArtifactCollector` |
 | `thirtyfour.cli` | `pkg/cli` | CLI | `thirtyfour` binary: `component-gen`, `doctor`, `driver`, `probe`, `version`, `help` |
 
-## TLS backend (Blood 0.0.27)
+## TLS backend (Blood 0.0.28 / AWS-LC)
 
-Blood 0.0.27 made TLS a capability: `http.ClientFetch`, `http.WsConn`, and related HTTPS/WSS entry points `needs { tls.Tls }`. Provide the workspace layer **once** at `main` / `test`:
+Blood requires a `tls.Tls` layer: `http.ClientFetch`, `http.WsConn`, and related HTTPS/WSS entry points `needs { tls.Tls }`. Provide the workspace layer **once** at `main` / `test`:
 
 ```blood
 provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed } {
@@ -87,9 +87,9 @@ provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std
 }
 ```
 
-`thirtyfour.tls_backend.TlsBackend` currently aliases `tls.Unaudited` (pure Blood, Linux + macOS). Blood 0.0.27 does **not** ship an AWS-LC (`awslc` / `aws-lc`) `tls.Tls` layer; the only other first-party backends are Linux-only FFI `tls.openssl.Live` (forbidden here: zero custom C FFI, and CI is Ubuntu + macOS) and fail-closed `tls.Disabled`. When Blood adds AWS-LC, change the one line in [`pkg/tls_backend/backend.blood`](pkg/tls_backend/backend.blood).
+`thirtyfour.tls_backend.TlsBackend` is `{ tls.awslc.Sys, tls.awslc.Live }` — Blood 0.0.28's first-party AWS-LC backend (statically linked, SHA-256-pinned archives; TLS 1.3 client and server; Linux and macOS). `tls.awslc` is Blood-shipped native code (`allow_ffi: true` on that edge and on local path deps that reach it); custom C FFI remains forbidden (`D-2`). AWS-LC does not support `RsaPssPss*` signature schemes (this workspace never requests them). If `crypto.Crypto` is needed, use `crypto.awslc`.
 
-`tls.Unaudited` scopes connection handles per `provide` block — do not wrap individual HTTP helpers in a fresh `tls.Unaudited` (typechecks, then fails at runtime). `http.ClientTls` and `tls.UnauditedStore` were removed in 0.0.27.
+`TlsBackend` scopes connection handles per `provide` block — do not wrap individual HTTP helpers in a fresh `tls.awslc.Live` (typechecks, then fails at runtime). Do not nest `TlsBackend` inside `thirtyfour.Managed`. `http.ClientTls` and `tls.UnauditedStore` were removed in 0.0.27.
 
 Silent HTTP change that matters to a WebDriver client: when `strip_sensitive_cross_origin` strips `Authorization`, `Proxy-Authorization`, or `Cookie` on a **cross-origin** redirect, `Client.Bearer` / `Client.DefaultHeader` no longer re-attach those headers on follow-up hops.
 

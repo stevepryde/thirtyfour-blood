@@ -1,14 +1,14 @@
 # Agent Instructions — Thirtyfour for Blood
 
-Thirtyfour for Blood is a full port of the Rust [thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) W3C WebDriver, CDP, WebDriver BiDi, driver-manager, testing, and component-tooling ecosystem to [Blood `0.0.27`](https://github.com/anomalyco/blood).
+Thirtyfour for Blood is a full port of the Rust [thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) W3C WebDriver, CDP, WebDriver BiDi, driver-manager, testing, and component-tooling ecosystem to [Blood `0.0.28`](https://github.com/anomalyco/blood).
 
 ## Non-Negotiable Invariants
 
-1. **100% Pure Blood (Zero Custom C FFI):** All HTTP, HTTPS/TLS, WebSockets, JSON, regex, ZIP/TAR/GZIP archive extraction, process supervision, and CLI tooling use Blood `0.0.27`'s `std` and first-party `.Blood` packages (`http`, `regex`, `zip`, `tar`, `tls`). Never introduce custom C FFI or `allow_ffi`.
-2. **Workspace TLS backend (`D-17`):** Blood 0.0.27 made TLS a capability (`needs { tls.Tls }`). Provide `thirtyfour.tls_backend.TlsBackend` once at every `main` / `test` root next to `std.sys.Host`. The layer is one line in `pkg/tls_backend/backend.blood` (`pub layer TlsBackend = { tls.Unaudited }`). Blood 0.0.27 does not ship AWS-LC; `tls.openssl.Live` is Linux-only FFI and is forbidden here. Do not nest `tls.Unaudited` inside `thirtyfour.Managed` (handles are per-`provide` block).
+1. **Blood-first, zero custom C FFI (`D-2`):** All HTTP, WebSockets, JSON, regex, ZIP/TAR/GZIP archive extraction, process supervision, and CLI tooling use Blood `0.0.28`'s `std` and first-party `.Blood` packages (`http`, `regex`, `zip`, `tar`, `tls`, `tls.awslc`). Never introduce custom C FFI. `allow_ffi: true` is allowed **only** on Blood's shipped `tls.awslc` / `crypto.awslc` edges and on local path deps that transitively reach `thirtyfour.tls_backend` (so Blood can compile the AWS-LC shim). Do not add any other FFI package.
+2. **Workspace TLS backend is AWS-LC (`D-17`):** HTTPS/WSS callers `needs { tls.Tls }`. Blood 0.0.28 ships `tls.awslc` (statically linked, SHA-256-pinned AWS-LC archives; TLS 1.3 client+server; Linux and macOS). Provide `thirtyfour.tls_backend.TlsBackend` once at every `main` / `test` root next to `std.sys.Host`. The layer is one line in `pkg/tls_backend/backend.blood` (`pub layer TlsBackend = { tls.awslc.Sys, tls.awslc.Live }`). Packages that `provide TlsBackend` must also `Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }` (Blood only lets `main`/`test` provide a C service from a direct FFI dep). If `crypto.Crypto` is needed, use `crypto.awslc` the same way. Do not nest `TlsBackend` inside `thirtyfour.Managed` (handles are per-`provide` block). AWS-LC does not support `RsaPssPss*`.
 3. **Strict Capability Isolation (`ARCH-1`, `ARCH-2`):**
    - `thirtyfour.protocol` (`pkg/protocol`) has `caps: []` (zero I/O, zero network, zero clock, zero filesystem). It owns all wire types, W3C commands, capabilities, errors, actions, cookies, keys, print params, `StringMatch`, JS snippets, and config.
-   - `thirtyfour.tls_backend` (`pkg/tls_backend`) owns the workspace `tls.Tls` layer (`TlsBackend`). HTTP/WS callers `needs { tls.Tls }` and roots `provide` this layer once.
+   - `thirtyfour.tls_backend` (`pkg/tls_backend`) owns the workspace `tls.Tls` layer (`TlsBackend` = `{ tls.awslc.Sys, tls.awslc.Live }`). HTTP/WS callers `needs { tls.Tls }` and roots `provide` this layer once. Package caps are `[.Fs, .Random]`.
    - `thirtyfour.cdp` (`pkg/cdp`) owns typed Chrome DevTools Protocol commands/events (12 curated domains + raw escape hatch), HTTP `goog/cdp/execute` bridge helpers, and WebSocket flat-mode `CdpSession` (`caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler]`).
    - `thirtyfour.bidi` (`pkg/bidi`) owns typed W3C WebDriver BiDi commands/events (11 modules + raw escape hatch) and WebSocket request/event multiplexer (`caps: [.Fs, .Net, .Process, .Clock, .Random, .Scheduler]`).
    - `thirtyfour.manager` (`pkg/manager`) owns browser version detection, Chrome for Testing / geckodriver / msedgedriver archive download/extraction/cache, process spawning, `/status` readiness, Chromium startup retry, graceful shutdown, and process log ring capture.
@@ -39,9 +39,9 @@ BLOOD_NO_VERDICT_CACHE=1 blood test <pkg>       # Bypass verdict cache when debu
 blood build thirtyfour.cli.main -o out/thirtyfour
 ```
 
-## Blood `0.0.27` Engineering Discipline
+## Blood `0.0.28` Engineering Discipline
 
 - Prefer `blood guide <topic>` and `blood map --sig` over guessing stdlib or `http`/`zip`/`tar`/`regex` signatures.
 - Keep modules cohesive (split before ~600 LoC where distinct concerns emerge).
-- Follow Blood `0.0.27` idioms: `pub`/`priv` visibility, dot paths (no `::`), `let` mutable by default, `mut`/`move` at call sites, `.len()` method, `@derive(Copy)` only on <= 64-byte value structs, `get_view`/`at_view` to avoid hidden clones, `defer`/`errdefer` for cleanup.
+- Follow Blood `0.0.28` idioms: `pub`/`priv` visibility, dot paths (no `::`), `let` mutable by default, `mut`/`move` at call sites, `.len()` method, `@derive(Copy)` only on <= 64-byte value structs, `get_view`/`at_view` to avoid hidden clones, `defer`/`errdefer` for cleanup.
 - Never commit `.blood/`, `.local/`, or `out/`.
