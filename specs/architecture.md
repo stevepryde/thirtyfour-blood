@@ -24,7 +24,7 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 | Package | Path | Capabilities | External Deps | Responsibility |
 | --- | --- | --- | --- | --- |
 | `thirtyfour.protocol` | `pkg/protocol` | `[]` | `regex` | W3C WebDriver Classic wire types, commands, capabilities, actions, cookies, keys, print, errors, `StringMatch`, JS snippets, config |
-| `thirtyfour.tls_backend` | `pkg/tls_backend` | `[.Fs, .Random]` | `tls`, `tls.awslc` | Workspace `tls.Tls` layer (`TlsBackend` = `{ tls.awslc.Sys, tls.awslc.Live }`). Blood 0.0.28 ships AWS-LC as pinned static archives; custom C FFI remains forbidden (`D-2`) |
+| `thirtyfour.tls_backend` | `pkg/tls_backend` | `[.Fs, .Random]` | `tls`, `tls.awslc` | Workspace `tls.Tls` layer (`TlsBackend` = `{ tls.awslc.Sys, tls.awslc.Live }`). Blood 0.0.29 ships AWS-LC as pinned static archives; custom C FFI remains forbidden (`D-2`) |
 | `thirtyfour.cdp` | `pkg/cdp` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http`, `tls`, `tls.awslc` | Typed CDP commands & events (12 curated domains), `CdpError`, `CdpIds`, HTTP `goog/cdp/execute` helpers, WebSocket `CdpSession` |
 | `thirtyfour.bidi` | `pkg/bidi` | `[.Fs, .Net, .Process, .Clock, .Random, .Scheduler]` | `http`, `tls`, `tls.awslc` | Typed W3C WebDriver BiDi commands & events (11 modules), `BidiError`, `BidiIds`, WebSocket request/event multiplexer |
 | `thirtyfour.manager` | `pkg/manager` | `[.Fs, .Net, .Process, .Env, .Clock, .Random, .Scheduler]` | `http`, `zip`, `tar`, `tls`, `tls.awslc` | Browser detection, driver download/extraction/cache, process lifecycle, `/status` readiness, Chromium startup retry, graceful shutdown, log ring |
@@ -65,7 +65,7 @@ No circular dependencies. Pure protocol serialization, W3C commands, capability 
 - Managed local Chrome/Chromium/Edge sessions default to Direct Chrome CDP when no BiDi (`webSocketUrl`), `debuggerAddress`, or `ManagedOptions.force_webdriver: true` opt-in is requested; Firefox, Safari, BiDi, `debuggerAddress`, remote URLs, and `force_webdriver: true` automatically use W3C WebDriver (`chromedriver`/`geckodriver`/`msedgedriver`/remote server).
 - `layer WebDriverHttp.Mock` (in tests) records outgoing requests and replays scripted responses deterministically without opening sockets.
 - `thirtyfour.manager` download HTTP calls use HTTPS-enforced `http.ClientFetchConfig` (private IPs blocked unless explicitly configured for test endpoints).
-- Blood 0.0.28 requires `needs { tls.Tls }` on `http.ClientFetch`, `http.WsConn`, and related HTTPS/WSS paths. Roots `provide { thirtyfour.tls_backend.TlsBackend }` once next to `std.sys.Host` (`D-17`). `TlsBackend` is `{ tls.awslc.Sys, tls.awslc.Live }` and scopes handles per `provide` block — do not wrap individual helpers or nest it inside `Managed`.
+- Blood 0.0.29 requires `needs { tls.Tls }` on `http.ClientFetch`, `http.WsConn`, and related HTTPS/WSS paths. Roots `provide { thirtyfour.tls_backend.TlsBackend }` once next to `std.sys.Host` (`D-17`). `TlsBackend` is `{ tls.awslc.Sys, tls.awslc.Live }` and scopes handles per `provide` block — do not wrap individual helpers or nest it inside `Managed`.
 - Silent HTTP change: when `strip_sensitive_cross_origin` strips `Authorization`, `Proxy-Authorization`, or `Cookie` on a cross-origin redirect, `Client.Bearer` / `Client.DefaultHeader` no longer re-attach those headers on follow-up hops.
 
 ## Concurrency & Polling (`ARCH-6`)
