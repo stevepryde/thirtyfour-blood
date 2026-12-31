@@ -3,7 +3,7 @@ namespace thirtyfour.tls_backend
 
 /// Workspace `tls.Tls` backend.
 ///
-/// Blood 0.0.28 ships first-party AWS-LC (`tls.awslc`) as pinned, SHA-256-verified,
+/// Blood 0.0.29 ships first-party AWS-LC (`tls.awslc`) as pinned, SHA-256-verified,
 /// symbol-prefixed static archives (`Ffi.archives`) — TLS 1.3 client and server,
 /// Linux and macOS (and the other `tls.awslc` archive targets). Consumers opt in
 /// with `Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }` and
@@ -13,7 +13,8 @@ namespace thirtyfour.tls_backend
 /// `main` / `test` next to `std.sys.Host`. Do not nest it inside `thirtyfour.Managed`
 /// (handles are per-`provide` block). Custom C FFI and `tls.openssl` remain forbidden
 /// (`D-2`); Blood's shipped `tls.awslc` / `crypto.awslc` are the allowed native TLS
-/// path.
+/// path. `tls.awslc` still requires `caps: [.Fs, .Random]`. If using `crypto.awslc`
+/// directly, grant `caps: [.Random]` on that `Dep`/`Grant` (Blood 0.0.29).
 ///
 /// AWS-LC does not implement `RsaPssPss*` signature schemes (rejected if passed
 /// explicitly). This workspace never requests those schemes.
