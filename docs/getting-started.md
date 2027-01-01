@@ -1,17 +1,18 @@
 # Getting Started
 
-This guide walks through installing Blood `0.0.29`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
+This guide walks through installing Blood `0.0.30`, declaring `thirtyfour` in your workspace and package manifests, and running your first managed browser test.
 
 ## Prerequisites
 
-1. **Blood `0.0.29` toolchain:**
+1. **Blood `0.0.30` toolchain:**
    ```sh
-   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.29/tools/install/install.sh
-   BLOOD_VERSION=0.0.29 sh install.sh
+   curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh
+   BLOOD_VERSION=0.0.30 sh install.sh
    export PATH="$HOME/.blood/bin:$PATH"
    blood --version
    ```
-2. **A local browser:** Install Google Chrome (default), Chromium, Microsoft Edge, or Firefox.
+2. **C compiler:** Blood needs Clang 16+ on `PATH`. Targeting non-Windows arm64 (Linux arm64, macOS arm64) needs Apple Clang 17+ or upstream Clang 18+.
+3. **A local browser:** Install Google Chrome (default), Chromium, Microsoft Edge, or Firefox.
    - **Chrome, Chromium, and Edge** run directly over Chrome DevTools Protocol (`thirtyfour.chrome`) by default via `thirtyfour.run_managed(...)` — **zero `chromedriver` or `msedgedriver` download required**, faster startup, and Playwright-style `BrowserContext` isolation.
    - **Firefox, Safari, W3C BiDi (`caps.enable_bidi()`), `debuggerAddress`, and explicit `ManagedOptions.default().with_force_webdriver(true)`** automatically route through `thirtyfour.manager` (auto-downloading and caching `geckodriver` / `chromedriver` / `msedgedriver` as needed).
    - **Remote Selenium / Grid URLs** are externally managed (not owned by `thirtyfour.manager`) — connect to them with `WebDriver.new(server_url, caps)` or `WebDriver.builder(server_url, caps)`.
@@ -22,7 +23,7 @@ In your `workspace.blood`, include the capability grants required by Blood's fir
 
 ```blood
 Workspace {
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     members: ["pkg/*"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

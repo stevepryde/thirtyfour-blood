@@ -1044,7 +1044,7 @@ pub fn Session.detach(
 /// Close the underlying WebSocket with an explicit close-handshake timeout.
 ///
 /// Propagates prior observed WebSocket transport/protocol failures (`last_ws_err`),
-/// zero-budget aborts, and close-handshake deadline expiry. Blood `0.0.29`'s
+/// zero-budget aborts, and close-handshake deadline expiry. Blood `0.0.30`'s
 /// `http.WsConn.close` is infallible (`-> ()`) and internally aborts on peer-side
 /// errors during the closing handshake.
 pub fn Session.close_with_timeout(

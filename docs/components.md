@@ -17,7 +17,7 @@ Page-object **Components** encapsulate a UI region around a single base `WebElem
 
 ## `thirtyfour component-gen` CLI (`D-8`)
 
-Blood `0.0.29` `@derive(...)` supports built-in compiler derives only, so `thirtyfour.cli component-gen` provides the full equivalent of Rust `thirtyfour-macros` (`#[derive(Component)]`) with identical validation rules.
+Blood `0.0.30` `@derive(...)` supports built-in compiler derives only, so `thirtyfour.cli component-gen` provides the full equivalent of Rust `thirtyfour-macros` (`#[derive(Component)]`) with identical validation rules.
 
 ### Annotating Component Structs
 
