@@ -1,17 +1,17 @@
 # Migration Guide (Rust `thirtyfour`, Selenium, & Playwright → Blood `thirtyfour`)
 
-This guide maps familiar concepts from Rust `thirtyfour`, Selenium, and Playwright to Blood `0.0.29`'s `thirtyfour` API, calling out Blood-specific ownership and architectural differences explicitly.
+This guide maps familiar concepts from Rust `thirtyfour`, Selenium, and Playwright to Blood `0.0.30`'s `thirtyfour` API, calling out Blood-specific ownership and architectural differences explicitly.
 
 ## 1. From Rust `thirtyfour` (`v0.38.3`)
 
 | Rust `thirtyfour` | Blood `thirtyfour` | Notes |
 | --- | --- | --- |
-| `#[tokio::main]` + `.await?` | `provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed }` + `?` | Direct-style effects (`needs { ... } fails { ... }`); Blood 0.0.29 requires a `tls.Tls` layer at `main`/`test` (`TlsBackend` = AWS-LC) |
+| `#[tokio::main]` + `.await?` | `provide { std.sys.Host, thirtyfour.tls_backend.TlsBackend, std.tasks.Tasks = std.tasks.PoolTasks, thirtyfour.Managed }` + `?` | Direct-style effects (`needs { ... } fails { ... }`); Blood 0.0.30 requires a `tls.Tls` layer at `main`/`test` (`TlsBackend` = AWS-LC) |
 | `WebDriver::managed(caps).await?` | `thirtyfour.run_managed(caps, \|mut driver\| => ...)` | Defaults to Direct Chrome CDP (zero `chromedriver`) for Chrome/Edge; auto-routes Firefox/Safari/BiDi/`force_webdriver: true` to `thirtyfour.manager` |
 | `driver.quit().await?` | `thirtyfour.WebDriver.quit(move driver)?` | `WebDriver` is a `linear struct` (`ARCH-3`, `D-4`); compiler enforces explicit `quit`, `leak`, `run_managed`, or `run_browser_test` |
 | `By::Testid("x")` / `By::Css("...")` | `thirtyfour.protocol.By.Testid("x")` / `By.Css("...")` | Dot paths instead of `::` |
 | `elem.send_keys("abc").await?` | `elem.send_keys(TypingData.from_str("abc"))?` or `elem.send_keys_str("abc")?` | Explicit `TypingData` or `send_keys_str` helper |
-| `query.and_filter(\|el\| ...)` | Built-in `ElementCondition` filters or inline `query.first_where(\|el\| ...)` / `query.all_where(\|el\| ...)` | Blood `0.0.29` closures are second-class (`D-6`) |
+| `query.and_filter(\|el\| ...)` | Built-in `ElementCondition` filters or inline `query.first_where(\|el\| ...)` / `query.all_where(\|el\| ...)` | Blood `0.0.30` closures are second-class (`D-6`) |
 | `#[derive(Component)]` (`thirtyfour-macros`) | `/// @component` + `thirtyfour component-gen` CLI | Identical selector & mutual-exclusion validation rules (`D-8`) |
 | `ElementResolver<WebElement>` / `ElementResolver<Vec<WebElement>>` | `ElementResolverSingle` / `ElementResolverMulti` | Descriptor-driven `QuerySpec` + explicit `.release()` (`D-7`) |
 | `driver.set_config(...)` mutates `Arc<Mutex<...>>` | `driver.set_config(...)` updates newly created handles; sync pre-existing elements via `D-13` helpers | See `D-13` section below |
@@ -20,13 +20,13 @@ This guide maps familiar concepts from Rust `thirtyfour`, Selenium, and Playwrig
 
 ### Linear Ownership (`D-4`)
 
-Blood 0.0.29 `http` no longer re-attaches `Authorization`, `Proxy-Authorization`, or `Cookie` after a cross-origin redirect that stripped them (`strip_sensitive_cross_origin`). Remote WebDriver clients that followed HTTPS redirects with `Client.Bearer` / default Authorization headers must send those headers on the post-redirect request themselves if the new origin still needs them.
+Blood 0.0.30 `http` no longer re-attaches `Authorization`, `Proxy-Authorization`, or `Cookie` after a cross-origin redirect that stripped them (`strip_sensitive_cross_origin`). Remote WebDriver clients that followed HTTPS redirects with `Client.Bearer` / default Authorization headers must send those headers on the post-redirect request themselves if the new origin still needs them.
 
 Unlike Rust's `Drop` (which cannot run async cleanup reliably), Blood's `WebDriver`, `thirtyfour.cdp.Session`, and `thirtyfour.bidi.Session` are `linear struct` types. Every control-flow path must consume them explicitly (`WebDriver.quit(move driver)`, `WebDriver.leak(move driver)`, `run_browser_test`, `Session.detach(move s)`, `Session.close(move s)`). Shared-cache helpers (`ElementResolverSingle`, `ElementResolverMulti`, `FailureArtifactCollector`, `StatusSink`, `DriverLogSink`) provide `.release()` for deterministic `defer` cleanup.
 
 ### Pre-Existing `WebElement` Config Sync (`D-13`)
 
-In Blood `0.0.29`, `Shared<T>` is strictly linear. Storing a shared mutex inside `SessionHandle` would force every `WebElement` and `Vec<WebElement>` to be linear. Instead, `SessionHandle` is a plain value type:
+In Blood `0.0.30`, `Shared<T>` is strictly linear. Storing a shared mutex inside `SessionHandle` would force every `WebElement` and `Vec<WebElement>` to be linear. Instead, `SessionHandle` is a plain value type:
 
 - Calling `driver.set_config(cfg)` or `driver.set_poller(poller)` automatically applies to all **newly returned** handles and elements from `driver`.
 - For **pre-existing** `WebElement` values captured before updating `driver`'s config, use the explicit sync helpers:

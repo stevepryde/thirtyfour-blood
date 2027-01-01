@@ -1,11 +1,11 @@
 # Thirtyfour for Blood — Documentation
 
-**Thirtyfour for Blood** is a complete Blood (`0.0.29`) port of [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with AWS-LC TLS, strict capability isolation, explicit linear resource ownership, auto-managed local drivers, 12 curated CDP domains, and 11 W3C WebDriver BiDi modules.
+**Thirtyfour for Blood** is a complete Blood (`0.0.30`) port of [stevepryde/thirtyfour](https://github.com/stevepryde/thirtyfour) (`v0.38.3`) with AWS-LC TLS, strict capability isolation, explicit linear resource ownership, auto-managed local drivers, 12 curated CDP domains, and 11 W3C WebDriver BiDi modules.
 
 ## Guides
 
 ### Getting Started & AI Automation
-- [Getting Started](./getting-started.md) — Blood `0.0.29` setup, `package.blood` dependencies and `grants`, and your first managed browser test.
+- [Getting Started](./getting-started.md) — Blood `0.0.30` setup, `package.blood` dependencies and `grants`, and your first managed browser test.
 - [AI/LLM Quickstart](./ai-quickstart.md) — Compact source of truth for AI coding agents writing `thirtyfour` Blood automation.
 - [Reliable AI-Generated Tests](./reliable-tests.md) — Copyable agent review checklist, linear `WebDriver` ownership, and `BrowserTestError` 2×2 error precedence.
 - [Task-Oriented Recipes](./recipes.md) — All 12 copyable Blood recipes: login, search, modal/dialog, iframes, shadow DOM, file upload, screenshot-on-failure, table/list assertions, browser/driver logs, CDP cache/network, BiDi event subscription, and isolated `BrowserContext`s.
